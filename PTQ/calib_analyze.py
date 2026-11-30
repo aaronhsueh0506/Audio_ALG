@@ -361,6 +361,19 @@ def load_artifact(path, graph=None, threads=1):
     raise ValueError('expected a .npz file or a BIN directory: %s' % path)
 
 
+def segment_starts(art, state):
+    """Frame 0 and every frame where all tensors of ``state`` are exactly
+    zero: where a recording starts from a fresh state."""
+    n = art.frames
+    zero = np.ones(n, dtype=bool)
+    for name in state:
+        zero &= ~art.arrays[name].reshape(n, -1).any(axis=1)
+    starts = [int(i) for i in np.flatnonzero(zero)]
+    if not starts or starts[0] != 0:
+        starts = [0] + starts
+    return starts
+
+
 def detect_segments(art):
     """Frame indices where a new source file began, plus a reliability flag.
 
@@ -368,15 +381,9 @@ def detect_segments(art):
     is a frame where every one of them is exactly zero again.  Trusted only if
     the count equals the number of recorded source files.
     """
-    n = art.frames
     if not art.state:
         return [0], False, 'no tensor starts from an all-zero state'
-    zero = np.ones(n, dtype=bool)
-    for name in art.state:
-        zero &= ~art.arrays[name].reshape(n, -1).any(axis=1)
-    starts = [int(i) for i in np.flatnonzero(zero)]
-    if not starts or starts[0] != 0:
-        starts = [0] + starts
+    starts = segment_starts(art, art.state)
     sources = art.report.get('source_files') or []
     reliable = len(starts) == len(sources)
     note = ('%d state resets match %d source files' % (len(starts), len(sources))
@@ -583,6 +590,33 @@ def _check_at(index):
     return index == 0 or index & (index - 1) == 0
 
 
+def with_outputs(model, names):
+    """A copy of ``model`` that also outputs ``names`` (those not already
+    graph outputs)."""
+    import onnx
+
+    out = onnx.ModelProto()
+    out.CopyFrom(model)
+    heads = {value.name for value in out.graph.output}
+    out.graph.output.extend(onnx.ValueInfoProto(name=name)
+                            for name in names if name not in heads)
+    return out
+
+
+def make_session(model):
+    """A one-thread onnxruntime CPU session over ``model`` with graph
+    optimisation off, so no node the replay measures is fused away."""
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.graph_optimization_level = \
+        ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    options.intra_op_num_threads = 1
+    options.log_severity_level = 3
+    return ort.InferenceSession(model.SerializeToString(), options,
+                                providers=['CPUExecutionProvider'])
+
+
 class _Replay:
     """Per-frame minimum and maximum of every tensor inside a graph.
 
@@ -595,9 +629,6 @@ class _Replay:
     outputs must match. ``threads`` sessions share a block's frames."""
 
     def __init__(self, path, specs, report, bands, threads=1):
-        import onnx
-        import onnxruntime as ort
-
         model = _load_graph(path)
         self.path = path
         self.feed, self.confirmed = _check_graph(
@@ -608,18 +639,9 @@ class _Replay:
         self.ops = {name: node.op_type for node in model.graph.node
                     if node.op_type not in UNFOLLOWED_OPS
                     for name in node.output if name}
-        probe = onnx.ModelProto()
-        probe.CopyFrom(model)
-        probe.graph.output.extend(onnx.ValueInfoProto(name=name)
-                                  for name in self.ops if name not in self.heads)
-        options = ort.SessionOptions()
-        options.graph_optimization_level = \
-            ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-        options.intra_op_num_threads = 1
-        options.log_severity_level = 3
-        self._make = [lambda proto=proto: ort.InferenceSession(
-            proto, options, providers=['CPUExecutionProvider'])
-            for proto in (model.SerializeToString(), probe.SerializeToString())]
+        probe = with_outputs(model, self.ops)
+        self._make = [lambda graph=graph: make_session(graph)
+                      for graph in (model, probe)]
         self.threads = max(1, threads)
         self._plain = None          # the unchanged graph, for the comparison
         self._sessions = []         # one probe session per thread

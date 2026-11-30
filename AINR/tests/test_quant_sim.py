@@ -1,0 +1,317 @@
+"""``PTQ/quant_sim.py``: the float graph against its min/max-quantised copy."""
+
+import json
+import os
+import sys
+
+import numpy as np
+import pytest
+
+from calibration_io import write_calibration_artifact
+
+onnx = pytest.importorskip('onnx')
+ort = pytest.importorskip('onnxruntime')
+
+from onnx import TensorProto, helper, numpy_helper  # noqa: E402
+
+_PTQ = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__)))), 'PTQ')
+if _PTQ not in sys.path:
+    sys.path.insert(0, _PTQ)
+
+import calib_analyze as ca  # noqa: E402
+import quant_sim as qs  # noqa: E402
+
+FRAMES = 30         # per source
+TINY, LARGE, BIAS = 0.01, 50.0, 0.1
+
+
+def _save(nodes, inputs, outputs, inits, path, props=None):
+    graph = helper.make_graph(nodes, 'sim', inputs, outputs, inits)
+    model = helper.make_model(graph,
+                              opset_imports=[helper.make_opsetid('', 17)])
+    model.ir_version = 8
+    if props:
+        helper.set_model_props(model, props)
+    onnx.save(model, str(path))
+    return str(path)
+
+
+def _graph(path, out='h_out', handoff=False):
+    """z = Relu(x) + mean(h) (the head); cat = Concat(0.01 x, 50 Relu(x));
+    ``out`` = Concat(h[:, 1:], mean(x) + 0.1), the state h continues
+    (named in a ``state_handoff`` metadata entry with ``handoff``)."""
+    f = TensorProto.FLOAT
+    nodes = [
+        helper.make_node('Relu', ['x'], ['y']),
+        helper.make_node('ReduceMean', ['h'], ['hm'], axes=[1], keepdims=1),
+        helper.make_node('Add', ['y', 'hm'], ['z']),
+        helper.make_node('Mul', ['x', 'tiny'], ['small']),
+        helper.make_node('Mul', ['y', 'large'], ['big']),
+        helper.make_node('Concat', ['small', 'big'], ['cat'], axis=1),
+        helper.make_node('ReduceMean', ['x'], ['xm'], axes=[1], keepdims=1),
+        helper.make_node('Add', ['xm', 'bias'], ['xb']),
+        helper.make_node('Slice', ['h', 'one', 'two', 'axis'], ['tail']),
+        helper.make_node('Concat', ['tail', 'xb'], [out], axis=1),
+    ]
+    inits = [numpy_helper.from_array(np.float32(TINY), 'tiny'),
+             numpy_helper.from_array(np.float32(LARGE), 'large'),
+             numpy_helper.from_array(np.float32(BIAS), 'bias')] + [
+        numpy_helper.from_array(np.array([v], dtype=np.int64), name)
+        for name, v in (('one', 1), ('two', 2), ('axis', 1))]
+    return _save(nodes,
+                 [helper.make_tensor_value_info('x', f, [1, 4]),
+                  helper.make_tensor_value_info('h', f, [1, 2])],
+                 [helper.make_tensor_value_info('z', f, [1, 4]),
+                  helper.make_tensor_value_info('cat', f, [1, 8]),
+                  helper.make_tensor_value_info(out, f, [1, 2])],
+                 inits, path,
+                 {'state_handoff': json.dumps({'h': out})} if handoff else None)
+
+
+def _stream(x, sources=2):
+    """The state h each frame of ``x`` records, as a capture carries it:
+    zero at the start of each source."""
+    h = np.zeros((len(x), 1, 2), dtype=np.float32)
+    per = len(x) // sources
+    for t in range(len(x)):
+        if t % per:
+            h[t, 0, 0] = h[t - 1, 0, 1]
+            h[t, 0, 1] = x[t - 1].mean(dtype=np.float32) + np.float32(BIAS)
+    return h
+
+
+def _x(seed=0, sources=2):
+    rng = np.random.default_rng(seed)
+    x = (0.5 * rng.standard_normal((sources * FRAMES, 1, 4))).astype(
+        np.float32)
+    x[0] = 0.0          # a silent first frame is not a state
+    return x
+
+
+def _artifact(tmp_path, name, x, h=None, sources=2, **graph):
+    out = tmp_path / (name + '.npz')
+    h = _stream(x, sources) if h is None else h
+    write_calibration_artifact(
+        out, {'x': x, 'h': h},
+        {'frames': len(x),
+         'source_files': ['s%d.wav' % k for k in range(sources)]}, 'npz')
+    _graph(tmp_path / (name + '.onnx'), **graph)
+    return ca.load_artifact(str(out))
+
+
+def _run(cal, target=None, **kwargs):
+    return qs.run(cal, target or cal, ca.graph_path(cal), **kwargs)
+
+
+def _col(result, name):
+    return result['names'].index(name)
+
+
+def _check(result, label):
+    return next(c for c in result['checks'] if c.label == label)
+
+
+@pytest.mark.parametrize('kind', ['asym', 'sym', 'pow2'])
+def test_the_inserted_nodes_quantise_as_calib_analyze_models(tmp_path, kind):
+    path = _save([helper.make_node('Relu', ['x'], ['y'])],
+                 [helper.make_tensor_value_info('x', TensorProto.FLOAT,
+                                                [64])],
+                 [helper.make_tensor_value_info('y', TensorProto.FLOAT,
+                                                [64])],
+                 [], tmp_path / 'relu.onnx')
+    lo, hi = ca.grid_range(-0.7, 1.3, kind)
+    ylo, yhi = ca.grid_range(0.0, 0.9, kind)   # y is clipped above 0.9
+    ranges = qs.Ranges({'x': lo, 'y': ylo}, {'x': hi, 'y': yhi},
+                       {'x': kind, 'y': kind}, {})
+    session = ca.make_session(qs.quantised_graph(onnx.load(path), ranges,
+                                             ['x', 'y'], 8))
+    x = np.random.default_rng(1).uniform(-1.5, 1.5, 64).astype(np.float32)
+    xq, yq = session.run(['x' + qs.SUFFIX, 'y' + qs.SUFFIX], {'x': x})
+    want_x = ca.quantize(x.astype(np.float64), lo, hi, 8, kind)
+    want_y = ca.quantize(np.maximum(want_x, 0), ylo, yhi, 8, kind)
+    np.testing.assert_allclose(xq, want_x, atol=1e-6)
+    np.testing.assert_allclose(yq, want_y, atol=1e-6)
+    assert np.abs(xq - x).max() > 1e-3      # it does quantise
+
+
+def test_a_wide_width_keeps_the_float_result(tmp_path):
+    art = _artifact(tmp_path, 'pool', _x())
+    result = _run(art, bits=(24,))
+    check = result['checks'][0]
+    assert check.chain.min() > 1 - 1e-6
+    assert check.own.min() > 1 - 1e-6
+    assert check.stream.min() > 1 - 1e-6
+    assert check.clip.max() == 0
+
+
+def test_one_outlier_frame_costs_the_others_and_trim_gives_it_back(tmp_path):
+    x = _x()
+    cal_x = x.copy()
+    cal_x[7] *= 1e4
+    cal = _artifact(tmp_path, 'cal', cal_x)
+    target = _artifact(tmp_path, 'held', x)
+    result = _run(cal, target, bits=(8,), trim=2.0, share=False)
+    col = _col(result, 'y')
+    plain, trimmed = _check(result, '8-bit'), _check(result, '8-bit trimmed')
+    assert np.median(plain.own[:, col]) < 0.9
+    assert np.median(plain.steps(result['rms'])[:, col]) < 2
+    assert plain.clip[:, col].max() == 0
+    assert trimmed.own[1:, col].min() > 0.999
+    assert trimmed.ranges.hi['y'] < plain.ranges.hi['y'] / 100
+
+
+def test_a_frame_past_the_range_is_clipped(tmp_path):
+    x = _x()
+    loud = x.copy()
+    loud[11] = np.abs(loud[11]) * 3 + 2.0     # every value above the range
+    cal = _artifact(tmp_path, 'cal', x)
+    result = _run(cal, _artifact(tmp_path, 'held', loud), bits=(16,),
+                  share=False)
+    check, col = result['checks'][0], _col(result, 'y')
+    assert check.clip[11, col] == 1.0
+    assert check.clip[np.arange(len(x)) != 11, col].max() == 0
+    assert check.own[11, col] < 0.999
+
+
+def test_a_concat_puts_its_inputs_on_one_range(tmp_path):
+    art = _artifact(tmp_path, 'pool', _x())
+    shared = _run(art, bits=(8,))
+    alone = _run(art, bits=(8,), share=False)
+    r, a = shared['checks'][0].ranges, alone['checks'][0].ranges
+    assert (r.lo['small'], r.hi['small']) == (r.lo['cat'], r.hi['cat'])
+    assert r.hi['small'] == pytest.approx(a.hi['big'])
+    assert a.hi['small'] < a.hi['big'] / 100
+    col = _col(shared, 'small')
+    assert np.median(shared['checks'][0].own[1:, col]) < 0.9
+    assert np.median(alone['checks'][0].own[1:, col]) > 0.99
+    # The state's group (h, its slice, the new value, h_out) needs zero
+    # point 0; without sharing only the ports themselves do.
+    for name in ('h', 'tail', 'xb', 'h_out'):
+        assert r.scheme[name] == 'sym'
+    assert r.scheme['y'] == r.scheme['xm'] == 'asym'
+    assert a.scheme['h'] == a.scheme['h_out'] == 'sym'
+    assert a.scheme['xb'] == 'asym'
+
+
+def test_the_stream_carries_the_quantised_state(tmp_path):
+    art = _artifact(tmp_path, 'pool', _x())
+    result = _run(art, bits=(3,))
+    assert result['stream_broken'] is None
+    check = result['checks'][0]
+    col = _col(result, 'z')
+    starts = [0, FRAMES]
+    # A source's first frame starts from the recorded (zero) state.
+    np.testing.assert_allclose(check.stream[starts, col],
+                               check.chain[starts, col], atol=1e-6)
+    # Later the carried state is this copy's own, not the recorded float one.
+    assert np.abs(check.stream[:, col] - check.chain[:, col]).max() > 1e-3
+    assert result['sources'][FRAMES + 2] == '%d s1.wav:2' % (FRAMES + 2)
+
+
+def test_the_state_comes_from_the_state_handoff_metadata(tmp_path):
+    named = _run(_artifact(tmp_path, 'named', _x(), out='h_next',
+                           handoff=True), bits=(8,))
+    assert named['checks'][0].stream is not None
+    assert named['checks'][0].ranges.scheme['h_next'] == 'sym'
+    # Without the entry an output that is not <name>_out continues nothing.
+    bare = _run(_artifact(tmp_path, 'bare', _x(), out='h_next'), bits=(8,))
+    assert bare['checks'][0].stream is None
+
+
+def test_frames_that_are_not_one_stream_get_no_stream_run(tmp_path):
+    x = _x()
+    h = _stream(x)
+    h[5, 0, 1] += 0.5
+    broken = _run(_artifact(tmp_path, 'broken', x, h), bits=(8,))
+    assert broken['stream_broken'] == 5
+    assert broken['checks'][0].stream is None
+    part = _run(_artifact(tmp_path, 'pool', x), bits=(8,), frames=[3, 4, 9])
+    assert part['checks'][0].stream is None
+    assert part['stream_broken'] is None
+    assert part['checks'][0].chain.shape == (3, len(part['names']))
+    assert part['sources'] == ['3 s0.wav:3', '4 s0.wav:4', '9 s0.wav:9']
+
+
+def test_the_command_line(tmp_path, capsys):
+    _artifact(tmp_path, 'cal', _x())
+    _artifact(tmp_path, 'held', _x(seed=2))
+    cal, held = str(tmp_path / 'cal.npz'), str(tmp_path / 'held.npz')
+    saved = tmp_path / 'out.npz'
+    assert qs.main([cal, '--against', held, '--trim', '2', '--trim-only',
+                    'y', '--save', str(saved)]) == 0
+    text = capsys.readouterr().out
+    assert 'output z' in text and '16-bit trimmed' in text
+    assert 'stream' in text and 'y ' in text.split('trimmed ranges')[1]
+    data = np.load(saved)
+    assert data['16bit_chain'].shape == (2 * FRAMES, len(data['names']))
+    assert '8bit_trimmed_stream' in data
+    for argv in ([cal, '--trim-only', 'y'], [cal, '--trim', '60'],
+                 [cal, '--trim', '1', '--trim-only', 'nothing'],
+                 [cal, '--frames', '0:999']):
+        with pytest.raises(SystemExit) as stop:
+            qs.main(argv)
+        assert stop.value.code == 2
+
+
+@pytest.mark.parametrize('kind', ['asym', 'sym', 'pow2'])
+def test_the_grid_levels_are_the_values_quantize_reaches(kind):
+    lo, hi = ca.grid_range(-0.7, 1.3, kind)
+    step, low, high = qs.grid_levels(lo, hi, kind, 8)
+    far = ca.quantize(np.array([-50.0, 50.0]), lo, hi, 8, kind)
+    np.testing.assert_allclose(far, [low * step, high * step])
+    # Rounding passes the top level only half a step above it.
+    edge = np.array([(high + 0.49) * step, (high + 0.51) * step])
+    np.testing.assert_allclose(ca.quantize(edge, lo, hi, 8, kind),
+                               [high * step, high * step])
+    assert ca.quantize(np.array([(high - 0.51) * step]), lo, hi, 8,
+                       kind)[0] < high * step
+
+
+def test_a_pow2_state_group_stays_pow2(tmp_path):
+    art = _artifact(tmp_path, 'pool', _x())
+    shared = _run(art, bits=(8,), scheme='pow2')['checks'][0].ranges
+    alone = _run(art, bits=(8,), scheme='pow2', share=False)['checks'][0]
+    for name in ('h', 'tail', 'xb', 'h_out'):
+        assert shared.scheme[name] == 'pow2'
+    assert alone.ranges.scheme['h'] == 'pow2'
+    assert alone.ranges.scheme['h_out'] == 'sym'
+
+
+def _single(tmp_path, nodes, out='y', outputs=None, opset=17):
+    x = _x()
+    write_calibration_artifact(tmp_path / 'one.npz', {'x': x},
+                               {'frames': len(x)}, 'npz')
+    f = TensorProto.FLOAT
+    graph = helper.make_graph(
+        nodes, 'one', [helper.make_tensor_value_info('x', f, [1, 4])],
+        outputs or [helper.make_tensor_value_info(out, f, [1, 4])])
+    model = helper.make_model(graph,
+                              opset_imports=[helper.make_opsetid('', opset)])
+    model.ir_version = 8 if opset >= 11 else 5
+    onnx.save(model, str(tmp_path / 'one.onnx'))
+    return ca.load_artifact(str(tmp_path / 'one.npz'))
+
+
+def test_a_head_behind_a_layout_operator_and_a_graph_without_state(tmp_path,
+                                                                   capsys):
+    art = _single(tmp_path, [helper.make_node('Relu', ['x'], ['y']),
+                             helper.make_node('Identity', ['y'], ['out'])],
+                  out='out')
+    result = _run(art, bits=(8,))
+    assert result['head'] == 'y' and not result['stateful']
+    assert result['checks'][0].stream is None
+    qs.print_report(result)
+    assert 'the graph has no state input' in capsys.readouterr().out
+
+
+def test_graphs_the_copy_cannot_hold_are_refused(tmp_path):
+    half = _single(tmp_path, [
+        helper.make_node('Cast', ['x'], ['wide'], to=TensorProto.DOUBLE),
+        helper.make_node('Cast', ['wide'], ['y'], to=TensorProto.FLOAT)])
+    with pytest.raises(ValueError, match='float32 tensors only: wide'):
+        _run(half, bits=(8,))
+    old = onnx.load(str(tmp_path / 'one.onnx'))
+    old.opset_import[0].version = 10
+    with pytest.raises(ValueError, match='opset 11'):
+        qs.quantised_graph(old, None, [], 8)

@@ -55,6 +55,20 @@ each recording as the deployed stream does (audiolib `AcStft` at center 0: the
 first frame's left half is zeros, the last partial hop is completed with
 zeros), not with the training's centred `torch.stft`.
 
+`PTQ/quant_sim.py` estimates what the converter's min/max ranges lose. The
+ranges come from the calibration artifact given to the converter, and it
+compares the float graph with a copy that quantises every tensor, on the
+calibration frames or on another capture (`--against`):
+
+    python3 PTQ/quant_sim.py calib/model --against calib/bad.npz --trim 0.5
+
+It lists the tensors and frames that lose the most and where on a frame the
+loss starts. For each one it says whether the tensor's own grid is too coarse
+for that frame (a range stretched by values elsewhere) or the frame goes past
+the range. Capture the recordings to check without `--select` (`--frames`
+large enough for all of them); then the quantised copy also runs as a stream
+on its own state.
+
 `export_onnx.py` remains available for a graph-only export:
 
     python3 export_onnx.py \

@@ -3,6 +3,29 @@
 `Audio_ALG/pipelines`（含它建置的 `AINR`、`AIAEC` C 程式）的重要改動記錄在此，格式依
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。README 只寫現況，改動經過寫在這裡。
 
+## [Unreleased] — 2026-11-30 — PTQ: what min/max quantisation keeps, per tensor and frame
+
+- **New tool (`PTQ/quant_sim.py`).** `python3 PTQ/quant_sim.py CALIB [--against TARGET]` sets every graph input and float tensor inside the graph to the min/max range of the calibration frames given to the converter. Tensors joined by Concat, Slice, Split, Pad, Gather or a layout operator share one range; a group holding a state port takes a symmetric grid; `--no-share` keeps each tensor on its own range.
+  - It runs each checked frame through the float graph and through a copy that quantises every one of those tensors (`--bits`, default 8 and 16).
+  - Per tensor and frame it reports `own` (this tensor's grid alone), `chain` (accumulated from the inputs), the RMS in grid steps and the clipped share.
+  - On whole-recording captures it also carries the quantised copy's own state from frame to frame (`stream`).
+  - `--trim PCT` (with `--trim-only`) repeats the check with ranges set without the most extreme calibration frames and prints them for the converter's manual ranges.
+  - It does not model weight quantisation, operator fusion or table-based activations.
+- **State inputs are the graph's.** They come from the `state_handoff` metadata the exporters write; without it, they are the inputs with a `<name>_out` output. A recording that starts in digital silence is therefore not taken for state, as `calib_analyze.py` still does when its report lists no state.
+- **`PTQ/calib_analyze.py`, no change in behaviour.** `make_session()` (one thread, graph optimisation off), `with_outputs()` and `segment_starts()` are now module functions that the replay, `detect_segments()` and the new tool share.
+- **Tests.** `AINR/tests/test_quant_sim.py`:
+  - the inserted nodes equal `calib_analyze.quantize` on the three grids;
+  - a wide width keeps the float result;
+  - an outlier calibration frame costs the other frames and `--trim` restores them;
+  - a frame past the range is clipped;
+  - the grid levels against `calib_analyze.quantize`;
+  - Concat sharing and the symmetric state group (a pow2 state group stays pow2);
+  - the state taken from `state_handoff`;
+  - an output behind a layout operator, a graph without state, and the refusal of non-float32 tensors and opset below 11;
+  - the stream run and its refusal on non-contiguous frames;
+  - the command line.
+- **Docs.** `AIAEC/reference/export.md`.
+
 ## [Unreleased] — 2026-11-26 — DeepVQE-S: cross-layer equalization before PTQ
 
 - **New tool (`AIAEC/DeepVQE_S/equalize.py`, solver `AIAEC/_equalize.py`).** `python3 equalize.py checkpoint.pth -o checkpoint_cle.pth` rescales channels between consecutive layers so that the channels of each 8-bit weight tensor span similar ranges (Nagel et al. 2019, arXiv 1906.04721). It covers skip convs, residual sums, the encoder concatenation, the delay attention (value, and query against key) and the GRU input columns, with ranges taken on the weights as the graph carries them (BatchNorm and the three-vector map folded). It refuses ELU, holds every channel's total scale to 1/16..16 (`MAX_SCALE`; a near-dead channel, tiny gain and real bias, would otherwise grow its activation and state about a thousandfold), and checks that the FP32 output is unchanged to 1e-4 of its peak before it writes a checkpoint (contract and weights, no optimizer state; nothing is written if the source file changed while it was read). On a random input it prints the output SNR with 8-bit weights before and after, for one scale per tensor and per channel, and the internal tensors whose peak grew most (a channel scaled up raises its activation and its state, bias included).
