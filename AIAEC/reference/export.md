@@ -83,6 +83,10 @@ on its own state.
       --checkpoint checkpoint.pth \
       --output output/model.onnx --verify
 
+DeepVQE-S has `check_export.py`, which runs one recording through the
+trained model and through the exported graph in FP32 and prints how far apart
+they are (see `DeepVQE_S/README.md`).
+
 DeepVQE-S also has `equalize.py`, an optional cross-layer equalization of
 the checkpoint for 8-bit weights. Export and calibrate from the checkpoint it
 writes, since its state inputs carry the rescaled channels. See

@@ -3,6 +3,12 @@
 `Audio_ALG/pipelines`（含它建置的 `AINR`、`AIAEC` C 程式）的重要改動記錄在此，格式依
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。README 只寫現況，改動經過寫在這裡。
 
+## [Unreleased] — 2026-12-01 — AIAEC: DeepVQE-S export checked against the trained model on a recording
+
+- **New `AIAEC/DeepVQE_S/check_export.py`.** One recording, framed as the board frames it, runs through the training forward, the streaming forward and the exported graph (ONNX Runtime, FP32, one frame per call) followed by the host CCM, and each pair's difference is printed in dB. The export's `--verify` compares the graph with the export wrapper on random inputs; this compares it with the trained model on audio, through the folded three-vector map, the folded BatchNorms and the window states.
+- It checks the first 1000 frames unless `--frames` says otherwise (the training forward holds every frame's delay stacks), measures an enhanced frame against the microphone frames its taps read, notes a graph exported from another checkpoint file or at another delay depth, and exits 1 when a pair is above -100 dB.
+- **Tests.** `AIAEC/tests/test_deepvqe_check_export.py`: an exported checkpoint with distinct PReLU slopes and trained-looking decoder BatchNorms agrees below -100 dB on every pair; a ccm_up weight changed after the export moves only the graph pairs; a graph of two frames per call is refused.
+
 ## [Unreleased] — 2026-12-01 — PTQ: quant_sim reports the error as an amount and where it comes from
 
 - **`PTQ/quant_sim.py` prints the float RMS and the error.** Beside each cosine it gives the frame's float RMS and the RMS of the quantised copy's tensor minus the float one, in the tensor's units (`rms`, `err`; the stream run has its own error). On a frame whose values are near zero the cosine drops while the error stays small, so a frame the cosine flags can be told from one that loses audible content.

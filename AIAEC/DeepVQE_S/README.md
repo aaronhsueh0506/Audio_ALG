@@ -51,6 +51,21 @@ recordings at a time; the result is the same): it writes the COUNT calls a
 selection keeps and an analysis page, as `PTQ/calib_analyze.py analyze` would
 choose them from a capture of every call (see `AIAEC/reference/export.md`).
 
+### Checking the export against the trained model
+
+`check_export.py` runs one recording, framed as the board frames it, through
+the training forward (the whole sequence), the streaming forward and the
+exported graph (ONNX Runtime, FP32) followed by the host CCM, and prints how
+far apart they are, over the recording and on its worst frame (the first
+1000 frames unless `--frames` says otherwise). Float rounding stays below
+about -100 dB; a larger number means the graph does not compute the trained
+model, and the exit status is then 1. It takes a graph of one frame per call:
+
+```bash
+python3 check_export.py --checkpoint checkpoint.pth \
+  --onnx calib/deepvqe_s.onnx --mic mic.wav --far far.wav
+```
+
 ### Cross-layer equalization (optional, before PTQ)
 
 `equalize.py` rescales channels between consecutive layers so that the

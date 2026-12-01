@@ -37,6 +37,8 @@ Every retained model directory owns these user-facing files:
 - export_onnx.py
 - equalize.py (DeepVQE-S only: cross-layer equalization before PTQ, see
   `export.md`)
+- check_export.py (DeepVQE-S only: the exported graph against the trained
+  model in FP32 on a recording, see `export.md`)
 
 Shared training/checkpoint and signal utilities remain under AIAEC/; modules
 whose filename starts with an underscore are implementation details, not
