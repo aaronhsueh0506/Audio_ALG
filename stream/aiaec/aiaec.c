@@ -157,8 +157,8 @@ static void aiaec_set_out(StreamTensorOut *t, float *data, unsigned int b, unsig
 }
 
 #if AIAEC_ENABLE_DEEPVQE_S
-/* mic/far are [1, 2 (real plane, imaginary plane), N, n_bins]; the CCM taps are
- * [1, N, n_bins, TIME_ORDER * FREQ_TAPS * 2], oldest frame first along the second axis. */
+/* mic/far are [1, 2 (real plane, imaginary plane), N, n_bins]; the head is
+ * [1, HEAD_CHANNELS, N, (n_bins + 1) / 2], oldest frame first along the third axis. */
 static void aiaec_block_fill_deepvqe(const DeepVqeGrid *grid, const DeepVqePrepostInputs *in,
                                      const DeepVqePrepostOutputs *out, unsigned int generation,
                                      StreamWork *work)
@@ -170,7 +170,8 @@ static void aiaec_block_fill_deepvqe(const DeepVqeGrid *grid, const DeepVqePrepo
     aiaec_set_in(&work->inputs[0], in->mic, 1u, 2u, nn, bins);
     aiaec_set_in(&work->inputs[1], in->far, 1u, 2u, nn, bins);
     work->input_count = 2;
-    aiaec_set_out(&work->outputs[0], out->taps, 1u, nn, bins, (unsigned int)(DEEPVQE_TIME_ORDER * DEEPVQE_FREQ_TAPS * 2));
+    aiaec_set_out(&work->outputs[0], out->head, 1u, (unsigned int)DEEPVQE_HEAD_CHANNELS, nn,
+                  (unsigned int)deepvqe_head_bins(grid->n_bins));
     work->output_count = 1;
     work->state_generation = generation;
 }
@@ -364,6 +365,11 @@ static int aiaec_core_init(const AiaecConfig *cfg, AiaecFamily family, void *poo
     if (status != AIAEC_OK) return status;
     status = aiaec_core_mem_size(cfg, family, &req);
     if (status != AIAEC_OK) return status;
+#if AIAEC_ENABLE_DEEPVQE_S
+    /* What the inner init would refuse, reported as its own code before the pool's. */
+    if (AIAEC_BOUND_MODEL_ID == AIAEC_MODEL_ID_DEEPVQE_S && !deepvqe_ccm_up_weights_valid(cfg->ccm_up_weights))
+        return AIAEC_ERR_CCM_UP_WEIGHTS;
+#endif
     if (pool_bytes < (size_t)req.bytes) return AIAEC_ERR_POOL;
     if (((uintptr_t)pool % (uintptr_t)req.alignment) != 0u) return AIAEC_ERR_POOL;
 
@@ -382,6 +388,7 @@ static int aiaec_core_init(const AiaecConfig *cfg, AiaecFamily family, void *poo
         if (total != (size_t)req.bytes) return AIAEC_ERR_POOL;
 
         aiaec_deepvqe_stream_cfg(family, &dgrid, &scfg);
+        scfg.ccm_up_weights = cfg->ccm_up_weights;
         core->u.deepvqe.inner = deepvqe_stream_init(&scfg, inner_pool, inner_bytes);
         if (!core->u.deepvqe.inner) return AIAEC_ERR_POOL;
         core->u.deepvqe.grid = dgrid;
@@ -692,6 +699,7 @@ const char *aiaec_status_text(int code)
     case AIAEC_ERR_SEQUENCE: return "preprocess/postprocess called out of sequence";
     case AIAEC_ERR_INPUT_KIND: return "block input kind does not match the product's model";
     case AIAEC_ERR_INPUT_SIZE: return "block input sample/event count does not match this ctx";
+    case AIAEC_ERR_CCM_UP_WEIGHTS: return "DeepVQE-S ccm_up weights missing or not finite";
     case AIAEC_ERR_NONFINITE_INPUT: return "non-finite input (NaN/Inf spectrum bin, or a residual or far sample that is NaN/Inf or beyond AIAEC_PCM_LIMIT_BITS); refused, state untouched";
     default: return "unknown aiaec status";
     }

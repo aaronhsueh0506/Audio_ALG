@@ -3,13 +3,15 @@
  *   - a pool of exactly get_mem_size() bytes between two canary zones initialises, 16 bytes less is refused; its size
  *     is the pinned one and the full stream's less the FFT, two STFT, one ISTFT and the scratch slab, as audiolib's own
  *     size queries give them;
- *   - a run through the _freq entries (model failure, NaN / Inf / 3e30 / unwritten taps, an overflowing enhanced bin, resets
+ *   - a run through the _freq entries (model failure, NaN / Inf / 3e30 / unwritten head, an overflowing enhanced bin, resets
  *     between packets and inside one, calls out of order) returns, packet for packet, the codes, job tensors, generation and
  *     spectra of a full stream fed the same; a NaN input bin is DEEPVQE_STREAM_ERR_RANGE on both, with no job;
  *   - the canary zones are intact afterwards;
  *   - the PCM entries (packet and one-hop) return -1 and change nothing (pool bytes, generation, io, PCM); a due _freq
  *     packet survives them;
- *   - a descriptor of the other kind of stream is refused in both directions; any non-zero freq_only is the same build. */
+ *   - a descriptor of the other kind of stream is refused in both directions; any non-zero freq_only is the same build;
+ *   - the ccm_up weights are required on a freq_only stream too: init refuses NULL and a non-finite weight, sizing does not read
+ *     them. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -20,15 +22,19 @@
 #include "fft_wrapper.h"
 #include "audio_stft.h"
 #include "utility/mem_align.h"
+#include "../../tests/deepvqe_test_weights.h"
+
+/* Dense weights: every head channel and window frame reaches every tap. */
+static float g_ccm_up[DEEPVQE_CCM_UP_WEIGHTS];
 
 typedef struct Row { int sr, fft, depth, n; size_t slim_bytes; } Row;
 
 /* The pinned bytes are host (LP64) numbers. */
 static const Row ROWS[] = {
-    { 16000, 256, 63, 1, 16064 },
-    { 16000, 256, 63, 8, 102720 },
-    { 16000, 512, 32, 1, 31424 },
-    { 16000, 512, 32, 8, 204096 },
+    { 16000, 256, 63, 1, 68064 },
+    { 16000, 256, 63, 8, 147952 },
+    { 16000, 512, 32, 1, 133600 },
+    { 16000, 512, 32, 8, 292336 },
 };
 
 #define GUARD 4096u
@@ -56,20 +62,26 @@ static int guards_intact(const unsigned char *raw, size_t bytes) {
 
 static uint32_t lcg_next(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s; }
 
-/* Writes the taps of job `t` and returns the job status. kind 1: fails after writing, 2: one NaN, 3: one -Inf,
- * 4: one 3e30, 5: nothing written, 6: taps of 2 on bin 3 of frame `frame` (an enhanced bin overflows over a 3e38 mic bin). */
-static int fill_taps(float *taps, size_t elements, int t, int kind, int frame, size_t bins) {
+/* Writes the head of job `t` and returns the job status. kind 1: fails after writing, 2: one NaN, 3: one -Inf,
+ * 4: one 3e30, 5: nothing written, 6: 3e38 over every channel of frame `frame` (the taps are huge, so an enhanced bin overflows
+ * over the 3e38 mic bin). */
+static int fill_head(float *head, size_t elements, int t, int kind, int frame, size_t head_bins) {
     uint32_t h = 2654435761u * (uint32_t)(t + 1);
     size_t i;
     if (kind == 5) return 0;
     for (i = 0; i < elements; ++i) {
         lcg_next(&h);
-        taps[i] = 0.08f * ((float)((h >> 8) & 0xffff) / 32768.0f - 1.0f) + (i % 18u == 8u ? 0.6f : 0.0f);
+        head[i] = 0.5f * ((float)((h >> 8) & 0xffff) / 32768.0f - 1.0f);
     }
-    if (kind == 2) taps[(2u * elements) / 3u] = (float)NAN;
-    if (kind == 3) taps[elements / 3u] = -INFINITY;
-    if (kind == 4) taps[5] = 3.0e30f;
-    if (kind == 6) for (i = 0; i < 9u; ++i) taps[((size_t)frame * bins + 3u) * 18u + 2u * i] = 2.0f;
+    if (kind == 2) head[(2u * elements) / 3u] = (float)NAN;
+    if (kind == 3) head[elements / 3u] = -INFINITY;
+    if (kind == 4) head[5] = 3.0e30f;
+    if (kind == 6) {
+        const size_t frames = elements / ((size_t)DEEPVQE_HEAD_CHANNELS * head_bins), c_stride = frames * head_bins;
+        size_t c, b;
+        for (c = 0; c < (size_t)DEEPVQE_HEAD_CHANNELS; ++c)
+            for (b = 0; b < head_bins; ++b) head[c * c_stride + (size_t)frame * head_bins + b] = 3.0e38f;
+    }
     return kind == 1 ? -1 : 0;
 }
 
@@ -80,12 +92,12 @@ static int job_kind(int t) {
 static int same_job(const DeepVqeHopIO *a, const DeepVqeHopIO *b) {
     const size_t n = a->inputs.spectrum_ri_elements;
     if (a->state_generation != b->state_generation || n != b->inputs.spectrum_ri_elements ||
-        a->outputs.taps_elements != b->outputs.taps_elements || !a->inputs.mic || !b->inputs.mic ||
-        !a->inputs.far || !b->inputs.far || !a->outputs.taps || !b->outputs.taps)
+        a->outputs.head_elements != b->outputs.head_elements || !a->inputs.mic || !b->inputs.mic ||
+        !a->inputs.far || !b->inputs.far || !a->outputs.head || !b->outputs.head)
         return 0;
     return memcmp(a->inputs.mic, b->inputs.mic, n * sizeof(float)) == 0 &&
            memcmp(a->inputs.far, b->inputs.far, n * sizeof(float)) == 0 &&
-           memcmp(a->outputs.taps, b->outputs.taps, a->outputs.taps_elements * sizeof(float)) == 0;
+           memcmp(a->outputs.head, b->outputs.head, a->outputs.head_elements * sizeof(float)) == 0;
 }
 
 static void fill_spectra(uint32_t *seed, int h, float *mr, float *mi, float *fr, float *fi, size_t bins) {
@@ -98,7 +110,7 @@ static void fill_spectra(uint32_t *seed, int h, float *mr, float *mi, float *fr,
         fi[k] = 0.3f * ((float)(lcg_next(seed) >> 9) / 4194304.0f - 1.0f);
     }
     if (h % 97 == 40) mr[3] = (float)NAN;
-    if (h % 89 == 17) mr[3] = 3.0e38f;   /* finite, in range: the enhanced bin overflows under the taps of job kind 6 */
+    if (h % 89 == 17) mr[3] = 3.0e38f;   /* finite, in range: the enhanced bin overflows under the head of job kind 6 */
 }
 
 /* `slim` (freq_only) against `full`, packet for packet. Returns the number of differing calls. */
@@ -151,8 +163,8 @@ static int run_pair(DeepVqeStream *slim, DeepVqeStream *full, const DeepVqeGrid 
         }
         ++jobs;
         kind = huge_frame >= 0 ? 6 : job_kind(jobs);
-        srm = fill_taps(sio.outputs.taps, sio.outputs.taps_elements, jobs, kind, huge_frame, nb);
-        frm = fill_taps(fio.outputs.taps, fio.outputs.taps_elements, jobs, kind, huge_frame, nb);
+        srm = fill_head(sio.outputs.head, sio.outputs.head_elements, jobs, kind, huge_frame, (size_t)deepvqe_head_bins(g->n_bins));
+        frm = fill_head(fio.outputs.head, fio.outputs.head_elements, jobs, kind, huge_frame, (size_t)deepvqe_head_bins(g->n_bins));
         if (t == HOPS / 3 || t == (2 * HOPS) / 3) {   /* reset with the packet due: it is dropped */
             deepvqe_stream_reset(slim);
             deepvqe_stream_reset(full);
@@ -210,7 +222,7 @@ static void check_pcm_refused(DeepVqeStream *slim, const unsigned char *pool, si
           "%s: PCM post_process accepted", label);
     for (k = 0; k < n * hop; ++k) untouched &= pcm[k] == (int16_t)(1234 + (int)k);
     CHECK(untouched && memcmp(snap, pool, bytes) == 0, "%s: a refused PCM post_process wrote PCM or the pool", label);
-    if (pre == 1) fill_taps(io.outputs.taps, io.outputs.taps_elements, 1, 0, 0, nb);
+    if (pre == 1) fill_head(io.outputs.head, io.outputs.head_elements, 1, 0, 0, (size_t)deepvqe_head_bins(g->n_bins));
     CHECK(deepvqe_stream_post_process_packet_freq(slim, 0, z, z + n * nb) == 1, "%s: the due _freq packet was lost",
           label);
     CHECK(deepvqe_stream_hop_size(slim) == g->hop, "%s: hop size", label);
@@ -248,7 +260,9 @@ static void run_row(const Row *r) {
     if (deepvqe_grid_make(&g, &spec) != DEEPVQE_GRID_OK) { fprintf(stderr, "%s: grid_make\n", label); exit(2); }
 
     memset(&cfull, 0, sizeof cfull);
+    deepvqe_test_dense_weights(g_ccm_up);
     cfull.grid = g;
+    cfull.ccm_up_weights = g_ccm_up;
     cslim = cfull;
     cslim.freq_only = 1;
     cseven = cfull;
@@ -265,6 +279,29 @@ static void run_row(const Row *r) {
           (unsigned long long)(rfull.bytes - rslim.bytes), framing_bytes(&g));
 
     if (posix_memalign(&fpool, 16, (size_t)rfull.bytes) != 0) exit(2);
+    {   /* required weights: NULL and a non-finite weight are refused by a freq_only and a full stream alike */
+        static const float bad[3] = { (float)NAN, (float)INFINITY, -(float)INFINITY };
+        DeepVqeStreamConfig none = cslim, noneful = cfull;
+        DeepVqeStreamMemReq rnone;
+        int kind, which;
+        none.ccm_up_weights = NULL;
+        noneful.ccm_up_weights = NULL;
+        CHECK(deepvqe_stream_get_mem_size(&none, &rnone) == 0 && memcmp(&rnone, &rslim, sizeof rslim) == 0,
+              "%s: sizing reads the weights", label);
+        CHECK(deepvqe_stream_init(&none, fpool, (size_t)rfull.bytes) == NULL &&
+              deepvqe_stream_init_ex(&none, fpool, (size_t)rfull.bytes, &rslim) == NULL &&
+              deepvqe_stream_init(&noneful, fpool, (size_t)rfull.bytes) == NULL, "%s: init accepted NULL weights", label);
+        for (kind = 0; kind < 3; ++kind)
+            for (which = 0; which < 2; ++which) {
+                const size_t i = which ? (size_t)DEEPVQE_CCM_UP_WEIGHTS - 1u : 0u;
+                const float keep = g_ccm_up[i];
+                g_ccm_up[i] = bad[kind];
+                CHECK(deepvqe_stream_init(&cslim, fpool, (size_t)rfull.bytes) == NULL &&
+                      deepvqe_stream_init(&cfull, fpool, (size_t)rfull.bytes) == NULL,
+                      "%s: init accepted a non-finite weight (kind %d, index %zu)", label, kind, i);
+                g_ccm_up[i] = keep;
+            }
+    }
     pool = guarded_pool((size_t)rslim.bytes, &raw);
     CHECK(deepvqe_stream_init_ex(&cslim, fpool, (size_t)rfull.bytes, &rfull) == NULL,
           "%s: freq_only init took a full descriptor", label);

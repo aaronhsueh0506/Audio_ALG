@@ -75,7 +75,7 @@ LIB_OBJECTS := $(OBJ_DIR)/aiaec.o
 VPATH := .
 
 .PHONY: all lib print-lib-path print-cflags print-sources test deepvqe-lib ulcnet-lib \
-	test-aiaec-catalog test-aiaec-block test-aiaec-freq test-aiaec-nonfinite test-aiaec-product test-aiaec-packet test-aiaec-graph-io link-only-aiaec \
+	test-aiaec-catalog test-aiaec-block test-aiaec-freq test-aiaec-nonfinite test-aiaec-product test-aiaec-packet test-aiaec-graph-io check-ccm-up-file link-only-aiaec \
 	bind-dumpers graph-io-dumper packet-driver test-single-model audit-no-stdio clean _cfg_guard
 
 all: lib
@@ -205,6 +205,15 @@ test-aiaec-graph-io: $(TEST_DEPS) tests/test_aiaec_graph_io.c graph_io_deepvqes.
 	  "$(OBJ_DIR)/test_aiaec_graph_io_$$tag"; \
 	done
 
+# check-ccm-up-file: the sample-side ccm_up weights file reader (deepvqe_ccm_up_file.h): a good file round-trips, a wrong header, a
+# short file and a trailing byte are refused, and a loaded non-finite weight is refused by aiaec_init. DeepVQE-S product.
+$(OBJ_DIR)/check_ccm_up_file: tests/check_ccm_up_file.c deepvqe_ccm_up_file.h $(TEST_DEPS) | _cfg_guard
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -DAIAEC_PRODUCT_MODEL_ID=1 \
+	  tests/check_ccm_up_file.c $(TEST_SOURCES) "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$@"
+
+check-ccm-up-file: $(OBJ_DIR)/check_ccm_up_file
+	"$(OBJ_DIR)/check_ccm_up_file"
+
 # graph-io-dumper: tests/dump_graph_io.c prints the rows of both model-config headers and their layout constants;
 # AIAEC/tests/test_aiaec_bind_info_pin.py compares them with a fresh export. Prints the binary path.
 $(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_deepvqes.h graph_io_alignulcnet.h ../common/graph_io.h ../common/stream_bind.c ../common/stream_bind.h | _cfg_guard
@@ -280,7 +289,7 @@ link-only-aiaec: $(LINK_ONLY_AIAEC_BIN)
 # single-model `test` runs only `lib` (confirms aiaec.o itself still compiles clean under this
 # variant) and says plainly what covers that variant's contract: test-single-model.
 ifeq ($(AIAEC_MODEL),both)
-test: test-aiaec-catalog test-aiaec-block test-aiaec-freq test-aiaec-nonfinite test-aiaec-product test-aiaec-packet test-aiaec-graph-io link-only-aiaec ulcnet-lib
+test: test-aiaec-catalog test-aiaec-block test-aiaec-freq test-aiaec-nonfinite test-aiaec-product test-aiaec-packet test-aiaec-graph-io check-ccm-up-file link-only-aiaec ulcnet-lib
 else
 test: lib
 	@echo "test: AIAEC_MODEL=$(AIAEC_MODEL) -- the per-product tests and link-only-aiaec assume both models and are skipped; run 'make test-single-model' for this variant's coverage (built with AIAEC_MODEL=both, which exercises AIAEC_MODEL=deepvqe and =align internally)."

@@ -48,16 +48,16 @@ static inline void build_dfn2(StreamWiring *w, int full, unsigned n, unsigned df
     if (full) add_state(w, 1, 64, 5, df_bins);
 }
 
-/* DeepVQE-S: mic, far; output; 16 states. */
+/* DeepVQE-S: mic, far; the head (the input of the host's last conv); 15 states. */
 static inline void build_deepvqe(StreamWiring *w, unsigned n, unsigned bins) {
     unsigned f1 = (bins + 1) / 2, f2 = (f1 + 1) / 2, d = bins > 129 ? 32u : 63u;
     int i;
     memset(w, 0, sizeof(*w));
     add_in(w, 1, 2, n, bins);
     add_in(w, 1, 2, n, bins);
-    add_out(w, 1, n, bins, 18);
+    add_out(w, 1, 32, n, f1);
     end_signals(w);
-    for (i = 0; i < 16; ++i) {
+    for (i = 0; i < 15; ++i) {
         unsigned c = 1u + (unsigned)(i % 4) * 8u, h = 4u + (unsigned)(i % 3), ww = (i % 2) ? f2 : d;
         if (i == 8) { c = 1u; h = 1u; ww = 192u; }
         add_state(w, 1, c, h, ww);

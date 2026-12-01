@@ -1,7 +1,7 @@
 """Equivalence and contract gates for the DeepVQE-S pre/post class.
 
-``lib/aiaec/deepvqe_s/deepvqe_prepost.c`` owns no signal processing: it composes the CCM
-kernel (``deepvqe_process.c``) behind per-frame functions (pre_frame, views,
+``lib/aiaec/deepvqe_s/deepvqe_prepost.c`` owns no signal processing: it composes the ccm_up conv
+and the CCM kernel (``deepvqe_process.c``) behind per-frame functions (pre_frame, views,
 validate_run, post_frame, zero_state), and the call sequence belongs to the
 stream. The driver sequences a call with ``deepvqe_lifecycle_driver.h`` (the
 stream's order over the per-frame functions, with the return numbers listed in
@@ -15,7 +15,7 @@ with envelope-normalised synthesis; the application's contract is
 AC_OLA_ACCUMULATE. Both paths use the same synthesis, but the hop-0 checks
 (nothing is written on hop 0) hold only for the envelope-normalised mode, so
 the mode is part of the verdict. The recurrent state is the
-application's too: the driver is a float host that owns the sixteen NaN-filled
+application's too: the driver is a float host that owns the fifteen NaN-filled
 buffers of every instance and registers them; the state shapes are a table of
 the driver (the library knows none), pinned to the exported graph below.
 
@@ -24,7 +24,8 @@ Cases, all in ONE driver selected by argv[1], the grid by argv[2]
 for the module):
 
   equiv      the class vs a rolling analysis + one hand-held in-place state
-             buffer set + deepvqe_ccm_process + a hand-built AcIstft
+             buffer set + deepvqe_ccm_up_process + deepvqe_ccm_process + a
+             hand-built AcIstft
   stalepool  the stale-pool gate accepts the matching MemReq and refuses every
              mismatched one; the pool follows the grid, not D
   lifecycle  _create/_destroy against _init on a caller pool
@@ -39,7 +40,7 @@ for the module):
   inplace    one buffer per state tensor (input and output are the same pointer,
              the registered buffer, stable for the instance's life), only the
              head NaN-prefilled, and a non-finite write to the newest frame of
-             any state tensor zeroes all sixteen and leaves the next frame
+             any state tensor zeroes all fifteen and leaves the next frame
              healthy
   whole      commit checks the whole of every registered buffer; a non-finite
              value in the newest, an older or the dropped frame is refused
@@ -58,13 +59,16 @@ for the module):
   board      nothing registered (the accelerator owns the state): empty state
              views, generation 0 at init, a refused commit advances it by one
              and the next hop recovers, the pool fences stay intact
-  registration  all sixteen state pairs or none: every partial registration is
+  registration  all fifteen state pairs or none: every partial registration is
              refused and changes nothing, then the full one is accepted and runs
   grid       deepvqe_grid_make / deepvqe_grid_validate: each documented status
 
 The accelerator stand-in is deterministic and input-dependent (it sums both
-signal inputs and all sixteen state tensors and writes its next state back in
-place), so a state handoff that failed to happen diverges rather than agrees.
+signal inputs and all fifteen state tensors, writes the head -- the input of
+the host's ccm_up conv -- and its next state back in place), so a state handoff
+that failed to happen diverges rather than agrees. The conv weights are dense
+(deepvqe_test_dense_weights): every tap follows every head channel of every
+frame in the conv window.
 
 THE SKIP POLICY IS DELIBERATE: stream 0 is the RAW microphone, not a residual,
 so a pass-through would emit the full uncancelled echo; ``frame_bypass`` emits
@@ -86,6 +90,7 @@ _DEEPVQE_DIR = os.path.join(_AIAEC_DIR, '..', 'lib', 'aiaec', 'deepvqe_s')
 # deepvqe_*.c/.h moved to lib/aiaec/deepvqe_s/ in the single-model-release restructuring;
 # the training configs (the Python training side) stayed at AIAEC/DeepVQE_S/.
 _DEEPVQE_PY_DIR = os.path.join(_AIAEC_DIR, 'DeepVQE_S')
+_TEST_HELPER_DIR = os.path.join(_AIAEC_DIR, '..', 'stream', 'aiaec', 'tests')
 _AC_DIR = os.path.abspath(
     os.path.join(_THIS_DIR, '..', '..', '..', 'audiolib', 'common'))
 _AC_INCLUDE = os.path.join(_AC_DIR, 'include')
@@ -129,6 +134,7 @@ _DRIVER = r'''
 #include "audio_stft.h"
 #include "deepvqe_prepost.h"
 #include "deepvqe_lifecycle_driver.h"
+#include "deepvqe_test_weights.h"
 
 #define CHECK(x) do { if (!(x)) { \
     fprintf(stderr, "CHECK failed at line %d: %s\n", __LINE__, #x); \
@@ -147,6 +153,19 @@ _DRIVER = r'''
 #define N_FFT_MAX  1024
 
 #define TAPS_PER_BIN (DEEPVQE_TIME_ORDER * DEEPVQE_FREQ_TAPS * 2)
+#define HEAD_BINS_MAX ((BINS_MAX + 1) / 2)
+#define UP_WINDOW_MAX (DEEPVQE_CCM_UP_WINDOW * DEEPVQE_HEAD_CHANNELS * (HEAD_BINS_MAX + 2))
+#define UP_SCRATCH_MAX (DEEPVQE_CCM_UP_OUTPUTS * HEAD_BINS_MAX)
+
+/* The ccm_up conv's weights of every instance here: dense, so every tap follows every head channel of every frame in
+ * the conv window. */
+static float g_weights[DEEPVQE_CCM_UP_WEIGHTS];
+
+static int cfg_defaults(DeepVqePrepostConfig *cfg, const DeepVqeGrid *grid) {
+    if (deepvqe_prepost_config_defaults(cfg, grid) != 0) return -1;
+    cfg->ccm_up_weights = g_weights;
+    return 0;
+}
 
 /* The grid under test (run-time): argument grid=<sample rate>,<n_fft>. */
 static DeepVqeGrid g_grid;
@@ -163,7 +182,7 @@ static DeepVqeGrid grid_with_depth(int depth) {
     return made;
 }
 
-/* BEGIN state table: the sixteen state tensors of the shipped graph at the grid under test, as
+/* BEGIN state table: the fifteen state tensors of the shipped graph at the grid under test, as
  * [1][channels][frames][width] (pinned to the exporter by test_deepvqe_prepost_c.py). */
 #define F0 (g_grid.n_bins)
 #define F1 ((F0 + 1) / 2)
@@ -180,7 +199,6 @@ static int state_dims(int id, int depth, int dims[4])
     case DEEPVQE_STATE_ALIGN_KEY_RING:      c = 4;  t = depth; f = F2; break;
     case DEEPVQE_STATE_ALIGN_VALUE_RING:    c = 24; t = depth; f = F2; break;
     case DEEPVQE_STATE_ALIGN_SCORE_HISTORY: c = 4;  t = SCORE_WINDOW; f = depth; break;
-    case DEEPVQE_STATE_CCM_UP_HISTORY:      c = 32; t = CONV_WINDOW; f = F1; break;
     case DEEPVQE_STATE_FAR1_HISTORY:        c = 2;  t = CONV_WINDOW; f = F0; break;
     case DEEPVQE_STATE_FAR2_HISTORY:        c = 8;  t = CONV_WINDOW; f = F1; break;
     case DEEPVQE_STATE_H_GRU:
@@ -254,7 +272,7 @@ static size_t dropped_element(int id) {
 }
 
 /* Deterministic stand-in for the accelerator. It satisfies the FULL-WRITE
- * contract -- every element of `taps` and of all sixteen state_out tensors --
+ * contract -- every element of `head` and of all fifteen state_out tensors --
  * and is made input-dependent on BOTH signal inputs and EVERY state tensor,
  * so a state handoff that did not happen (or happened when it should not
  * have) changes every later frame instead of going unnoticed.
@@ -279,14 +297,8 @@ static int fake_run(const DeepVqePrepostInputs *in,
         for (i = 0; i < in->state_elements[id]; ++i)
             acc += 1e-3 * (double)in->state[id][i];
 
-    for (i = 0; i < out->taps_elements; ++i) {
-        /* taps: [bin][time][freq -1,0,+1][re,im]. The centre tap is
-         * time 0 / freq 0, i.e. offsets 2 and 3 of each bin's 18. */
-        size_t slot = i % (size_t)TAPS_PER_BIN;
-        out->taps[i] = (slot == 2u || slot == 3u)
-            ? (float)(0.3 * sin(acc + (double)i))
-            : (float)(0.05 * cos(acc + (double)i));
-    }
+    /* The head, the input of the host's ccm_up conv: every element depends on acc and on its position. */
+    for (i = 0; i < out->head_elements; ++i) out->head[i] = (float)(0.3 * sin(acc + (double)i));
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id)
         for (i = 0; i < out->state_elements[id]; ++i)
             out->state_out[id][i] =
@@ -416,7 +428,7 @@ static void compress_ref(const float *re, const float *im, float *ri) {
     }
 }
 
-/* An instance with the application's sixteen state buffers (NaN-filled, so an
+/* An instance with the application's fifteen state buffers (NaN-filled, so an
  * instance that did not zero what it was handed shows up) registered. */
 typedef struct Inst {
     DeepVqePrepost *p;
@@ -432,7 +444,7 @@ static int inst_config(Inst *in, int depth) {
     size_t i;
     int id;
     memset(in, 0, sizeof *in);
-    if (grid.n_fft == 0 || deepvqe_prepost_config_defaults(&in->cfg, &grid) != 0) return -1;
+    if (grid.n_fft == 0 || cfg_defaults(&in->cfg, &grid) != 0) return -1;
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
         const size_t n = state_count(id, depth);
         in->buf[id] = (float *)malloc(n * sizeof(float));
@@ -575,7 +587,7 @@ static int case_compression(void) {
     far_re[3] = 1.0e4f;
 
     /* The front end needs no recurrent state: nothing registered. */
-    CHECK(deepvqe_prepost_config_defaults(&cfg, &g_grid) == 0);
+    CHECK(cfg_defaults(&cfg, &g_grid) == 0);
     CHECK(deepvqe_prepost_get_mem_size(&cfg, &req) == 0);
     pool = alloc_aligned(req.alignment, (size_t)req.bytes);
     CHECK(pool != NULL);
@@ -611,14 +623,17 @@ static int case_compression(void) {
 /* ---- equiv: the class vs the hand-composed reference path ------------ */
 
 static int case_equiv(FftHandle *fft) {
-    /* Path A -- the CCM kernel plus one in-place state buffer set held by
+    /* Path A -- the ccm_up conv and the CCM kernel plus one in-place state buffer set held by
      * hand. The class contributes nothing here, so this reference cannot be
      * circular. */
     static float hist_mic[N_FFT_MAX], hist_far[N_FFT_MAX];
     AcIstft *synthesis_a, *synthesis_b;
     static DeepVqeCcmState ccm;
+    static DeepVqeCcmUpState up;
     static float ring_re[DEEPVQE_TIME_ORDER * BINS_MAX], ring_im[DEEPVQE_TIME_ORDER * BINS_MAX];
+    static float up_window[UP_WINDOW_MAX], up_scratch[UP_SCRATCH_MAX];
     static float mic_ri[2 * BINS_MAX], far_ri[2 * BINS_MAX];
+    static float head_ref[DEEPVQE_HEAD_CHANNELS * HEAD_BINS_MAX];
     static float taps_ref[BINS_MAX * TAPS_PER_BIN];
     float *state[DEEPVQE_STATE_COUNT];
     size_t elements[DEEPVQE_STATE_COUNT];
@@ -634,6 +649,7 @@ static int case_equiv(FftHandle *fft) {
     memset(hist_mic, 0, sizeof hist_mic);
     memset(hist_far, 0, sizeof hist_far);
     CHECK(deepvqe_ccm_init(&ccm, g_grid.n_bins, ring_re, ring_im) == 0);
+    CHECK(deepvqe_ccm_up_init(&up, g_grid.n_bins, g_weights, up_window, up_scratch) == 0);
     synthesis_a = make_synthesis();
     synthesis_b = make_synthesis();
     CHECK(synthesis_a != NULL && synthesis_b != NULL);
@@ -660,8 +676,8 @@ static int case_equiv(FftHandle *fft) {
         inputs.mic = mic_ri;
         inputs.far = far_ri;
         inputs.spectrum_ri_elements = 2u * BINS;
-        outputs.taps = taps_ref;
-        outputs.taps_elements = deepvqe_prepost_taps_elements(&g_grid);
+        outputs.head = head_ref;
+        outputs.head_elements = deepvqe_prepost_head_elements(&g_grid);
         for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
             inputs.state[id] = state[id];
             inputs.state_elements[id] = elements[id];
@@ -670,6 +686,7 @@ static int case_equiv(FftHandle *fft) {
         }
         CHECK(fake_run(&inputs, &outputs) == 0);
 
+        deepvqe_ccm_up_process(&up, head_ref, (size_t)deepvqe_head_bins(g_grid.n_bins), taps_ref);
         deepvqe_ccm_process(&ccm, mic_re, mic_im, taps_ref, enh_re, enh_im);
         wrote = ac_istft_push_planar(synthesis_a, enh_re, enh_im, slot);
         /* The synthesis half-window trim, restated on the reference side. */
@@ -843,7 +860,7 @@ static int case_lifecycle(void) {
 
     /* _create refuses what _get_mem_size refuses, and allocates nothing. */
     CHECK(deepvqe_prepost_create(NULL) == NULL);
-    CHECK(deepvqe_prepost_config_defaults(&bad, &g_grid) == 0);
+    CHECK(cfg_defaults(&bad, &g_grid) == 0);   /* weights set: the refusal below is the depth's */
     bad.grid.delay_depth = 0;
     CHECK(deepvqe_prepost_create(&bad) == NULL);
 
@@ -915,6 +932,29 @@ static int case_reject(void) {
                                (size_t)req.bytes, &cfg) == NULL);
     CHECK(deepvqe_prepost_init(pool, (size_t)req.bytes, &cfg) != NULL);
 
+    /* The ccm_up weights: init refuses NULL and a non-finite weight (get_mem_size does not read them), and the same
+     * config with finite weights is accepted. */
+    {
+        static float weights[DEEPVQE_CCM_UP_WEIGHTS];
+        DeepVqePrepostConfig weighted = cfg;
+        DeepVqePrepostMemReq weighted_req;
+        memcpy(weights, g_weights, sizeof weights);
+        weighted.ccm_up_weights = NULL;
+        CHECK(deepvqe_prepost_get_mem_size(&weighted, &weighted_req) == 0);
+        CHECK(memcmp(&weighted_req, &req, sizeof req) == 0);
+        CHECK(deepvqe_prepost_init(pool, (size_t)req.bytes, &weighted) == NULL);
+        CHECK(deepvqe_prepost_create(&weighted) == NULL);
+        weighted.ccm_up_weights = weights;
+        CHECK(deepvqe_prepost_init(pool, (size_t)req.bytes, &weighted) != NULL);
+        weights[0] = NAN;
+        CHECK(deepvqe_prepost_init(pool, (size_t)req.bytes, &weighted) == NULL);
+        weights[0] = g_weights[0];
+        weights[DEEPVQE_CCM_UP_WEIGHTS - 1] = INFINITY;
+        CHECK(deepvqe_prepost_init(pool, (size_t)req.bytes, &weighted) == NULL);
+        weights[DEEPVQE_CCM_UP_WEIGHTS - 1] = g_weights[DEEPVQE_CCM_UP_WEIGHTS - 1];
+        CHECK(deepvqe_prepost_init(pool, (size_t)req.bytes, &weighted) != NULL);
+    }
+
     /* The per-frame calls on NULL and on a slot outside [0, N). */
     {
         DeepVqePrepost *p = deepvqe_prepost_init(pool, (size_t)req.bytes, &cfg);
@@ -953,7 +993,7 @@ static int case_reject(void) {
         CHECK(dvl_frame_open(p, &inputs, &outputs) == 0);
         /* A partial accelerator write is refused: the state restarts. */
         CHECK(fake_run(&inputs, &outputs) == 0);
-        outputs.taps[outputs.taps_elements / 3] = NAN;
+        outputs.head[outputs.head_elements / 3] = NAN;
         /* Teeth: the state is non-zero going in, so "zero" below is the
          * commit's doing. */
         CHECK(!all_zero(outputs.state_out[DEEPVQE_STATE_H_GRU],
@@ -964,7 +1004,7 @@ static int case_reject(void) {
             CHECK(all_zero(outputs.state_out[id], outputs.state_elements[id]));
 
         /* The same refusal when the hole is in the newest frame of ONE state
-         * tensor rather than in the taps -- the finite check walks the state,
+         * tensor rather than in the head -- the finite check walks the state,
          * not just the head. */
         CHECK(dvl_pre_process_freq(p, specs[1].mr, specs[1].mi,
                                                specs[1].fr, specs[1].fi) == 1);
@@ -1273,8 +1313,8 @@ static int case_inplace(void) {
                              inputs.state_elements[id] * sizeof(float)) == 0);
         }
         /* Only the head is NaN-prefilled; the state is left as the input. */
-        for (i = 0; i < outputs.taps_elements; ++i)
-            CHECK(isnan(outputs.taps[i]));
+        for (i = 0; i < outputs.head_elements; ++i)
+            CHECK(isnan(outputs.head[i]));
         for (id = 0; id < DEEPVQE_STATE_COUNT; ++id)
             for (i = 0; i < inputs.state_elements[id]; ++i)
                 CHECK(!isnan(inputs.state[id][i]));
@@ -1295,7 +1335,7 @@ static int case_inplace(void) {
 
     /* (2) MUTATION: one non-finite element in ONE state tensor, injected
      * through the in-place pointer, must make commit return -1, leave ALL
-     * sixteen tensors zero, not advance the CCM ring, and leave the next
+     * fifteen tensors zero, not advance the CCM ring, and leave the next
      * healthy frame working. Every tensor takes the injection in turn (first
      * and last element, NaN and Inf), and the same frame WITHOUT the
      * injection commits, so the refusal is attributable to the injection. */
@@ -1396,7 +1436,7 @@ static int case_inplace(void) {
 
 #define FRAMES_N_MAX 8
 
-/* An instance on the grid under test with `n` frames per call and the sixteen state buffers registered. */
+/* An instance on the grid under test with `n` frames per call and the fifteen state buffers registered. */
 static int frames_inst(Inst *in, int n) {
     const DeepVqeGridSpec spec = { .sample_rate = g_grid.sample_rate, .n_fft = g_grid.n_fft,
                                    .delay_depth = D, .frames_per_call = n };
@@ -1405,7 +1445,7 @@ static int frames_inst(Inst *in, int n) {
     size_t i;
     memset(in, 0, sizeof *in);
     if (deepvqe_grid_make(&grid, &spec) != DEEPVQE_GRID_OK) return -1;
-    if (deepvqe_prepost_config_defaults(&in->cfg, &grid) != 0) return -1;
+    if (cfg_defaults(&in->cfg, &grid) != 0) return -1;
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
         const size_t count = state_count(id, D);
         in->buf[id] = (float *)malloc(count * sizeof(float));
@@ -1420,11 +1460,12 @@ static int frames_inst(Inst *in, int n) {
     return 0;
 }
 
-/* Poison one element of a clean run and expect the refusal: -1, every registered buffer zero, generation +1. */
+/* Poison one element of a clean run (which < 0: the head) and expect the refusal: -1, every registered buffer zero,
+ * generation +1. */
 static int frames_refusal(DeepVqePrepost *p, const Inst *in, DeepVqePrepostOutputs *out, int which, int last) {
     const uint32_t gen = deepvqe_prepost_state_generation(p);
     int id;
-    if (which < 0) out->taps[last ? out->taps_elements - 1u : 0u] = NAN;
+    if (which < 0) out->head[last ? out->head_elements - 1u : 0u] = NAN;
     else out->state_out[which][last ? out->state_elements[which] - 1u : 0u] = (which & 1) ? INFINITY : NAN;
     if (deepvqe_prepost_validate_run(p) != -1) return 0;
     if (deepvqe_prepost_state_generation(p) != gen + 1u) return 0;
@@ -1440,16 +1481,19 @@ static int case_frames(void) {
     static float ref_re[FRAMES_N_MAX * BINS_MAX], ref_im[FRAMES_N_MAX * BINS_MAX];
     static float got_re[FRAMES_N_MAX * BINS_MAX], got_im[FRAMES_N_MAX * BINS_MAX];
     static float ring_re[DEEPVQE_TIME_ORDER * BINS_MAX], ring_im[DEEPVQE_TIME_ORDER * BINS_MAX];
+    static float up_window[UP_WINDOW_MAX], up_scratch[UP_SCRATCH_MAX];
+    static float taps_ref[BINS_MAX * TAPS_PER_BIN];
     int run;
 
     for (run = 0; run < 3; ++run) {
         const int n = ns[run];
         const size_t nb = BINS, plane = (size_t)n * nb;
-        const size_t taps_per_frame = nb * TAPS_PER_BIN;
+        const size_t head_bins = (size_t)deepvqe_head_bins(g_grid.n_bins);
         Inst in;
         DeepVqePrepostInputs inputs;
         DeepVqePrepostOutputs outputs;
         DeepVqeCcmState ccm;
+        DeepVqeCcmUpState up;
         float *mic_ri_before;
         uint32_t gen;
         int k, id, which;
@@ -1457,6 +1501,7 @@ static int case_frames(void) {
 
         CHECK(frames_inst(&in, n) == 0);
         CHECK(deepvqe_ccm_init(&ccm, g_grid.n_bins, ring_re, ring_im) == 0);
+        CHECK(deepvqe_ccm_up_init(&up, g_grid.n_bins, g_weights, up_window, up_scratch) == 0);
 
         /* pre_frame in reverse slot order: the window of a slot does not depend on the order. */
         for (k = n - 1; k >= 0; --k) {
@@ -1465,7 +1510,8 @@ static int case_frames(void) {
         }
         CHECK(deepvqe_prepost_views(in.p, &inputs, &outputs) == 0);
         CHECK(inputs.spectrum_ri_elements == 2u * plane);
-        CHECK(outputs.taps_elements == plane * TAPS_PER_BIN);
+        CHECK(outputs.head_elements == (size_t)DEEPVQE_HEAD_CHANNELS * (size_t)n * head_bins);
+        CHECK(outputs.head_elements == deepvqe_prepost_head_elements(&in.cfg.grid));
         for (k = 0; k < n; ++k) {
             const HopSpectra *h = &specs[10 + k];
             compress_ref(h->mr, h->mi, tmp);
@@ -1479,15 +1525,15 @@ static int case_frames(void) {
         CHECK(!all_zero(inputs.mic, 2u * plane));
 
         /* views: a clean NaN head every time, the state views are the registered buffers and are left alone. */
-        for (i = 0; i < outputs.taps_elements; ++i) CHECK(isnan(outputs.taps[i]));
+        for (i = 0; i < outputs.head_elements; ++i) CHECK(isnan(outputs.head[i]));
         for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
             CHECK(inputs.state[id] == in.buf[id] && outputs.state_out[id] == in.buf[id]);
             CHECK(inputs.state_elements[id] == state_count(id, D));
         }
-        for (i = 0; i < outputs.taps_elements; ++i) outputs.taps[i] = 1.0f;
+        for (i = 0; i < outputs.head_elements; ++i) outputs.head[i] = 1.0f;
         outputs.state_out[DEEPVQE_STATE_H_GRU][2] = 7.0f;
         CHECK(deepvqe_prepost_views(in.p, &inputs, &outputs) == 0);
-        for (i = 0; i < outputs.taps_elements; ++i) CHECK(isnan(outputs.taps[i]));
+        for (i = 0; i < outputs.head_elements; ++i) CHECK(isnan(outputs.head[i]));
         CHECK(outputs.state_out[DEEPVQE_STATE_H_GRU][2] == 7.0f);
         outputs.state_out[DEEPVQE_STATE_H_GRU][2] = 0.5f;
 
@@ -1510,14 +1556,15 @@ static int case_frames(void) {
         CHECK(deepvqe_prepost_post_frame(in.p, 0, specs[10].mr, specs[10].mi, NULL, got_im) == DEEPVQE_PREPOST_ERR_ARG);
         CHECK(bytes_are(got_re, 4u, 0x7Fu));
 
-        /* A run with the taps of an accelerator stand-in: post_frame x N equals N hand-driven CCM calls. */
-        for (i = 0; i < outputs.taps_elements; ++i) {
-            const size_t slot = i % (size_t)TAPS_PER_BIN;
-            outputs.taps[i] = 0.05f * (float)(((long)(i * 31u) % 17) - 8) / 8.0f + (slot == 8u ? 0.5f : 0.0f);
-        }
-        for (k = 0; k < n; ++k)
-            deepvqe_ccm_process(&ccm, specs[10 + k].mr, specs[10 + k].mi, outputs.taps + (size_t)k * taps_per_frame,
+        /* A run with the head of an accelerator stand-in (every channel and frame differs): post_frame x N equals N
+         * hand-driven ccm_up + CCM calls, the conv window carrying from one frame of the call to the next. */
+        for (i = 0; i < outputs.head_elements; ++i)
+            outputs.head[i] = 0.3f * (float)(((long)(i * 31u) % 17) - 8) / 8.0f;
+        for (k = 0; k < n; ++k) {
+            deepvqe_ccm_up_process(&up, outputs.head + (size_t)k * head_bins, (size_t)n * head_bins, taps_ref);
+            deepvqe_ccm_process(&ccm, specs[10 + k].mr, specs[10 + k].mi, taps_ref,
                                 ref_re + (size_t)k * nb, ref_im + (size_t)k * nb);
+        }
         gen = deepvqe_prepost_state_generation(in.p);
         CHECK(deepvqe_prepost_validate_run(in.p) == 0);
         CHECK(deepvqe_prepost_state_generation(in.p) == gen);
@@ -1529,23 +1576,25 @@ static int case_frames(void) {
         CHECK(!all_zero(got_re, plane));
 
         /* validate_run on every poisoned tensor: the first and the last element of the head and of each of the
-         * sixteen buffers, the state zeroed and the generation advanced once, whatever the call size. */
+         * fifteen buffers, the state zeroed and the generation advanced once, whatever the call size. */
         for (which = -1; which < DEEPVQE_STATE_COUNT; ++which) {
             int last;
             for (last = 0; last < 2; ++last) {
                 for (id = 0; id < DEEPVQE_STATE_COUNT; ++id)
                     for (i = 0; i < state_count(id, D); ++i) in.buf[id][i] = 0.25f;
-                for (i = 0; i < outputs.taps_elements; ++i) outputs.taps[i] = 0.01f;
+                for (i = 0; i < outputs.head_elements; ++i) outputs.head[i] = 0.01f;
                 CHECK(frames_refusal(in.p, &in, &outputs, which, last));
             }
         }
         CHECK(deepvqe_prepost_state_generation(in.p) == gen + 2u * (DEEPVQE_STATE_COUNT + 1));
 
-        /* post_frame: an enhanced bin that overflows is -2, the ring has advanced. */
-        for (i = 0; i < outputs.taps_elements; ++i) outputs.taps[i] = 0.0f;
+        /* post_frame: an enhanced bin that overflows is -2, the ring has advanced. A modest head on the same spectrum
+         * is accepted first, so the refusal is the head's size (finite, and the conv's taps stay finite). */
         memcpy(tmp, specs[10].mr, nb * sizeof(float));
         tmp[3] = 3.0e38f;
-        for (i = 0; i < 9u; ++i) outputs.taps[3u * TAPS_PER_BIN + 2u * i] = 2.0f;
+        for (i = 0; i < outputs.head_elements; ++i) outputs.head[i] = 0.01f;
+        CHECK(deepvqe_prepost_post_frame(in.p, 0, specs[10].mr, specs[10].mi, got_re, got_im) == DEEPVQE_PREPOST_OK);
+        for (i = 0; i < outputs.head_elements; ++i) outputs.head[i] = 1.0e30f;
         CHECK(deepvqe_prepost_post_frame(in.p, 0, tmp, specs[10].mi, got_re, got_im) == DEEPVQE_PREPOST_ERR_NONFINITE);
 
         /* zero_state: restart, generation +1, windows kept. */
@@ -1642,8 +1691,8 @@ static int case_whole(void) {
 
 /* ---- enhanced: a finite batch whose enhanced spectrum overflows ------- */
 
-/* A mic spectrum at the top of the float range and finite taps: every bin with a full set of taps overflows the
- * convolution. post_frame returns -2 and the call is closed like a refused one (generation +1 once, state zero, silent
+/* A mic spectrum at the top of the float range and a finite, large head (so finite taps): the CCM's convolution
+ * overflows. post_frame returns -2 and the call is closed like a refused one (generation +1 once, state zero, silent
  * frames), and the next frame is a cold start. */
 static int case_enhanced(void) {
     Inst inst, fresh;
@@ -1662,7 +1711,7 @@ static int case_enhanced(void) {
 
     CHECK(dvl_pre_process_freq(inst.p, big_re, big_im, g_re, g_im) == 1);
     CHECK(dvl_frame_open(inst.p, &inputs, &outputs) == 0);
-    for (i = 0; i < outputs.taps_elements; ++i) outputs.taps[i] = 0.5f;
+    for (i = 0; i < outputs.head_elements; ++i) outputs.head[i] = 1.0e30f;
     CHECK(dvl_frame_finish(inst.p) == -1);
     CHECK(deepvqe_prepost_state_generation(inst.p) == before + 1u);
     CHECK(inst_state_zero(&inst));
@@ -1713,7 +1762,7 @@ static int case_generation(void) {
 
     /* A refused commit advances it once. */
     CHECK(open_and_run(inst.p, &inputs, &outputs, 0.25f) == 0);
-    outputs.taps[outputs.taps_elements / 2] = NAN;
+    outputs.head[outputs.head_elements / 2] = NAN;
     CHECK(dvl_frame_finish(inst.p) == -1);
     CHECK(deepvqe_prepost_state_generation(inst.p) == 3u);
     CHECK(dvl_frame_bypass(inst.p) == 0);
@@ -1961,8 +2010,8 @@ static int views_empty(const DeepVqePrepostInputs *in, const DeepVqePrepostOutpu
     return 1;
 }
 
-/* One hop through a head-only stand-in (the taps depend on the hop only): returns frame_finish's
- * status, or 2 when the boundary itself is wrong. `poison` leaves one tap NaN. */
+/* One hop through a head-only stand-in (the head depends on the hop only): returns frame_finish's
+ * status, or 2 when the boundary itself is wrong. `poison` leaves one head element NaN. */
 static int head_hop(DeepVqePrepost *p, int hop, int empty, int poison) {
     DeepVqePrepostInputs in;
     DeepVqePrepostOutputs out;
@@ -1970,15 +2019,10 @@ static int head_hop(DeepVqePrepost *p, int hop, int empty, int poison) {
     if (dvl_pre_process_freq(p, specs[hop].mr, specs[hop].mi,
                                          specs[hop].fr, specs[hop].fi) != 1) return 2;
     if (dvl_frame_open(p, &in, &out) != 0) return 2;
-    for (i = 0; i < out.taps_elements; ++i) if (!isnan(out.taps[i])) return 2;
+    for (i = 0; i < out.head_elements; ++i) if (!isnan(out.head[i])) return 2;
     if (empty && !views_empty(&in, &out)) return 2;
-    for (i = 0; i < out.taps_elements; ++i) {
-        const size_t slot = i % (size_t)TAPS_PER_BIN;
-        out.taps[i] = (slot == 2u || slot == 3u)
-            ? (float)(0.3 * sin((double)(i + (size_t)hop)))
-            : (float)(0.05 * cos((double)(i + (size_t)hop)));
-    }
-    if (poison) out.taps[out.taps_elements / 3u] = NAN;
+    for (i = 0; i < out.head_elements; ++i) out.head[i] = (float)(0.3 * sin((double)(i + (size_t)hop)));
+    if (poison) out.head[out.head_elements / 3u] = NAN;
     return dvl_frame_finish(p);
 }
 
@@ -1995,7 +2039,7 @@ static int case_board(void) {
     unsigned char *raw;
     size_t bytes;
 
-    CHECK(deepvqe_prepost_config_defaults(&cfg, &g_grid) == 0);   /* nothing registered */
+    CHECK(cfg_defaults(&cfg, &g_grid) == 0);   /* nothing registered */
     CHECK(deepvqe_prepost_get_mem_size(&cfg, &req) == 0);
     bytes = (size_t)req.bytes;
     raw = (unsigned char *)alloc_aligned(req.alignment, bytes + 2u * FENCE);
@@ -2050,7 +2094,7 @@ static int case_fail_board(void) {
     unsigned char *raw;
     size_t bytes;
 
-    CHECK(deepvqe_prepost_config_defaults(&cfg, &g_grid) == 0);
+    CHECK(cfg_defaults(&cfg, &g_grid) == 0);
     CHECK(deepvqe_prepost_get_mem_size(&cfg, &req) == 0);
     bytes = (size_t)req.bytes;
     raw = (unsigned char *)alloc_aligned(req.alignment, bytes + 2u * FENCE);
@@ -2075,7 +2119,7 @@ static int case_fail_board(void) {
     return 0;
 }
 
-/* ---- registration: all sixteen pairs or none -------------------------- */
+/* ---- registration: all fifteen pairs or none -------------------------- */
 
 /* shape 0: only pair `id`; 1: its pointer without a count; 2: its count without a pointer; 3: all but it. */
 static void partial_registration(DeepVqePrepostConfig *cfg, int shape, int id) {
@@ -2264,6 +2308,7 @@ int main(int argc, char **argv) {
     }
     CHECK(g_grid.n_bins <= BINS_MAX && g_grid.hop <= HOP_MAX);
     dvl_use_grid(g_grid.frames_per_call, g_grid.n_bins);
+    deepvqe_test_dense_weights(g_weights);
     ac_window_build(window, N_FFT);
     fill_pcm(pcm_mic, pcm_far, (int)(HOPS * HOP));
 
@@ -2348,7 +2393,8 @@ def _build_driver(tmp_path_factory, audio_common_lib, name, *flags):
     subprocess.run(
         [cc, '-O2', '-std=c11',
          '-Wall', '-Wextra', '-Wpedantic', '-Werror', '-ffp-contract=off', *flags,
-         '-I', _DEEPVQE_DIR, '-I', _THIS_DIR, '-I', _AC_INCLUDE, '-I', _AC_DIR,
+         '-I', _DEEPVQE_DIR, '-I', _THIS_DIR, '-I', _TEST_HELPER_DIR,
+         '-I', _AC_INCLUDE, '-I', _AC_DIR,
          str(source), *_SOURCES,
          audio_common_lib, '-lm', '-o', str(executable)],
         check=True, capture_output=True,
@@ -2436,7 +2482,7 @@ def test_reject_first_validation(driver):
     [MIN_D, MAX_D], and an undersized or misaligned pool -- leaving *req
     untouched. The per-frame calls refuse NULL and a slot outside [0, N) and
     change nothing, and a partial accelerator write is refused whether the
-    hole is in the taps or in one state tensor."""
+    hole is in the head or in one state tensor."""
     _run(driver, 'reject')
 
 
@@ -2463,9 +2509,9 @@ def test_state_is_in_place_and_a_non_finite_write_zeroes_it(driver):
     """One buffer per state tensor: the input and `_out` pointers are equal,
     the registered buffer, and stable, the frame-t output is the frame-t+1
     input with no copy, and only the head is NaN-prefilled. MUTATION: one
-    NaN/Inf injected into the newest frame of any one of the sixteen tensors
+    NaN/Inf injected into the newest frame of any one of the fifteen tensors
     (first and last element) through the in-place pointer makes _frame_finish
-    return -1, zeroes ALL sixteen tensors, and the next healthy frame still
+    return -1, zeroes ALL fifteen tensors, and the next healthy frame still
     commits -- while the identical uninjected frame commits, so the refusal is
     attributable to the injection. A refused commit also restarts the CCM ring
     (a cold start; test_deepvqe_ccm_restart_c.py)."""
@@ -2481,7 +2527,7 @@ def test_commit_reads_the_whole_of_every_registered_buffer(driver):
 
 
 def test_a_finite_batch_with_an_overflowing_enhanced_spectrum_is_refused(driver):
-    """Finite taps on a mic spectrum near FLT_MAX overflow the CCM sum: post_frame
+    """A finite, large head (so finite taps) on a mic spectrum near FLT_MAX overflows the CCM sum: post_frame
     returns -2, the call is refused like a non-finite tap (state zero, generation +1
     once, N silent frames) and the next frame is a cold start."""
     _run(driver, 'enhanced')
@@ -2500,7 +2546,7 @@ def test_frame_fail_closes_the_batch_and_restarts_only_a_started_run(driver):
     """frame_fail(p, 0) IS frame_bypass: silence, the state as the accelerator
     left it, the generation unchanged, and the next frame equal to an
     instance that bypassed. frame_fail(p, 1) is the same silence plus a cold
-    state (zero_state): all sixteen registered buffers zero, the generation
+    state (zero_state): all fifteen registered buffers zero, the generation
     advanced once."""
     _run(driver, 'fail')
 
@@ -2526,7 +2572,7 @@ def test_per_frame_functions_at_n_frames_per_call(driver):
     (any slot order) equal, bit for bit, to the hand-composed compression;
     views NaN-fills the head again on every call and leaves the state alone;
     validate_run accepts a clean run and, for a non-finite value in the first
-    or last tap or in the first or last element of any of the sixteen
+    or last tap or in the first or last element of any of the fifteen
     registered buffers, zeroes the state and advances the generation exactly
     once; post_frame x N equals N hand-driven CCM calls; a slot outside [0, N)
     or a NULL changes nothing; an overflowing enhanced bin is -2; zero_state
@@ -2535,7 +2581,7 @@ def test_per_frame_functions_at_n_frames_per_call(driver):
 
 
 def test_state_boundary_names_and_descriptor_validation(driver):
-    """The explicit boundary: sixteen named state tensors whose output name
+    """The explicit boundary: fifteen named state tensors whose output name
     is the input name plus "_out", and a descriptor validator that refuses
     each of the eight external fields when perturbed -- while still accepting
     the unperturbed descriptor, range-checking (not pinning) delay_depth and
@@ -2548,7 +2594,7 @@ def test_state_boundary_names_and_descriptor_validation(driver):
 def test_board_form_nothing_registered_runs_and_counts_restarts(
         request, build, grid):
     """The board configuration: no state registered, the accelerator owns it.
-    All sixteen state views are empty, the generation starts at 0, a commit
+    All fifteen state views are empty, the generation starts at 0, a commit
     refused on a non-finite tap moves it by exactly one,
     bypass emits silence, the next hop commits again and equals a float host's
     output, and the bytes around the pool are never written. Run on the NEON
@@ -2557,7 +2603,7 @@ def test_board_form_nothing_registered_runs_and_counts_restarts(
 
 
 def test_state_registration_is_all_or_none(driver):
-    """Every partial registration of the sixteen state pairs -- one pair alone,
+    """Every partial registration of the fifteen state pairs -- one pair alone,
     all but one, a pointer without a count, a count without a pointer -- is
     refused by _get_mem_size (req untouched), _init, _init_ex and _create,
     leaving the pool and the registered buffers byte for byte unchanged; the
@@ -2658,7 +2704,7 @@ def _parse_shapes(stdout):
 def test_c_descriptor_matches_the_built_graph(driver, deepvqe_built):
     """The C class's compiled ABI against the graph the exporter actually
     builds: the descriptor measured from the boundary tensors must validate,
-    and every one of the sixteen state tensors must have the same NAME, in
+    and every one of the fifteen state tensors must have the same NAME, in
     the same ORDER, with the same SHAPE on both sides. The shapes are the
     driver's own table (the library knows none): this is the probe that pins it
     to the graph, so a channel-schedule or frequency-ladder change in model.py
@@ -2673,13 +2719,13 @@ def test_c_descriptor_matches_the_built_graph(driver, deepvqe_built):
     assert verdict == 'validate=0', stdout
 
     state_names = input_names[2:]
-    assert len(rows) == len(state_names) == 16
+    assert len(rows) == len(state_names) == 15
     for index, (name, rank, dims) in enumerate(rows):
         assert name == state_names[index], (index, name, state_names[index])
         assert dims[:rank] == tuple(inputs[2 + index].shape)
 
     assert descriptor['delay_depth'] == model.max_delay_frames == 32
-    assert descriptor['state_tensor_count'] == 16
+    assert descriptor['state_tensor_count'] == 15
 
     def table(text):
         match = re.search(r'/\* BEGIN state table.*?/\* END state table \*/',
@@ -2696,7 +2742,7 @@ def test_export_metadata_carries_the_c_descriptor(driver, deepvqe_built,
                                                   tmp_path):
     """A shipped artifact must carry the boundary its C side binds. Both the
     ONNX metadata and the JSON written beside it must record
-    state_layout_version 4 and the measured c_descriptor -- the very dict
+    state_layout_version 5 and the measured c_descriptor -- the very dict
     test_c_descriptor_matches_the_built_graph already fed to the C
     validator, so nothing between the graph and the board restates the ABI
     by hand."""
@@ -2721,13 +2767,13 @@ def test_export_metadata_carries_the_c_descriptor(driver, deepvqe_built,
 
     assert metadata['state_layout_version'] == DEEPVQE_C_LAYOUT_VERSION
     assert metadata['c_descriptor'] == descriptor
-    assert metadata['output_schema']['output'] == [1, 1, 257, 18]
+    assert metadata['output_schema']['output'] == [1, 32, 1, 129]
 
     with open(str(output.with_suffix('.json')), encoding='utf-8') as stream:
         written = json.load(stream)
     assert written['state_layout_version'] == DEEPVQE_C_LAYOUT_VERSION
     assert written['c_descriptor'] == descriptor
-    assert written['output_schema']['output'] == [1, 1, 257, 18]
+    assert written['output_schema']['output'] == [1, 32, 1, 129]
 
 
 def _fnv1a(values):
@@ -2752,7 +2798,7 @@ def test_pool_identity_moved_with_the_full_window_carve(driver):
         carve = int(re.search(
             r'^#define\s+DEEPVQE_PREPOST_CARVE_VERSION\s+(\d+)u',
             stream.read(), re.MULTILINE).group(1))
-    assert (layout, carve) == (4, 9)
+    assert (layout, carve) == (5, 10)
     expected = _fnv1a([16000, 512, layout, carve, 8, 1])
     ptr_bytes = int(re.search(r'ptr_bytes=(\d+)', out).group(1))
     if ptr_bytes == 4:

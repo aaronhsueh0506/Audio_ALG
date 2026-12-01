@@ -17,6 +17,7 @@
 
 #include "aiaec.h"
 #include "aiaec_product.h"
+#include "aiaec_test_fixture.h"
 
 static int g_fail = 0;
 #define FAIL(...) do { fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); g_fail = 1; } while (0)
@@ -24,7 +25,7 @@ static int g_fail = 0;
 
 #ifdef AIAEC_TEST_OTHER_BOUND
 static int check_bound_model_refused(void) {
-    AiaecConfig cfg = { 16000, 256, 128 };
+    AiaecConfig cfg = { 16000, 256, 128, NULL };
     StreamMemReq req;
     AiaecCtx *ctx = (AiaecCtx *)&req;
     AiaecFreqCtx *cf = (AiaecFreqCtx *)&req;
@@ -40,7 +41,7 @@ static int check_bound_model_refused(void) {
 }
 #else
 static int run_roundtrip(void) {
-    AiaecConfig cfg = { 16000, 256, 128 };
+    AiaecConfig cfg = { 16000, 256, 128, NULL };
     StreamMemReq req;
     AiaecCtx *ctx = NULL;
     AiaecInput input;
@@ -52,6 +53,7 @@ static int run_roundtrip(void) {
     const int deepvqe = (AIAEC_PRODUCT_MODEL_ID == AIAEC_MODEL_ID_DEEPVQE_S);
     int k, rc;
 
+    cfg.ccm_up_weights = aiaec_test_dense_weights();
     if (aiaec_get_mem_size(&cfg, &req) != AIAEC_OK) { FAIL("aiaec_get_mem_size failed"); return 1; }
     if (posix_memalign(&pool, (size_t)req.alignment, (size_t)req.bytes) != 0) { FAIL("pool alloc failed"); return 1; }
     rc = aiaec_init(&cfg, pool, (size_t)req.bytes, &ctx);
@@ -80,7 +82,7 @@ static int run_roundtrip(void) {
     CHECK(rc == AIAEC_OK, "preprocess (normal) rc=%d", rc);
     CHECK(work.action == STREAM_WORK_SUBMIT && work.input_count == (deepvqe ? 2 : 4) && work.output_count == 1 &&
           work.inputs[0].w == 129u && work.inputs[0].h == 1u && work.inputs[0].c == (deepvqe ? 2u : 1u) &&
-          work.outputs[0].elements == (deepvqe ? 129u * 18u : 2u * 129u),
+          work.outputs[0].elements == (deepvqe ? 32u * 65u : 2u * 129u),
           "work views %d/%d, first signal [%u,%u,%u,%u]", work.input_count, work.output_count, work.inputs[0].b,
           work.inputs[0].c, work.inputs[0].h, work.inputs[0].w);
     if (work.action == STREAM_WORK_SUBMIT)

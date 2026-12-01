@@ -1,6 +1,6 @@
 /* DeepVQE-S graph rows for the board samples, one per registered (grid, N), from AIAEC/_streaming_export.py (delay
- * depth D = ceil(0.5 s / hop)). Inputs: mic, far, then the 16 states; outputs: output [1, N, bins, 18], then the
- * states as <name>_out. */
+ * depth D = ceil(0.5 s / hop)). Inputs: mic, far, then the 15 states; outputs: output [1, 32, N, (bins + 1) / 2] (the
+ * input of the model's last conv, which the library runs on the CPU), then the states as <name>_out. */
 
 #ifndef GRAPH_IO_DEEPVQES_H
 #define GRAPH_IO_DEEPVQES_H
@@ -12,54 +12,58 @@ extern "C" {
 #endif
 
 /* Layout version: DEEPVQE_PREPOST_LAYOUT_VERSION of deepvqe_prepost.h. */
-#define GRAPH_IO_DEEPVQES_LAYOUT 4
+#define GRAPH_IO_DEEPVQES_LAYOUT 5
 
 /* One graph file for every row; the sample's port check after opening refuses a graph of another grid or N. */
 #define GRAPH_IO_DEEPVQES_FILE "deepvqes/nvt_model.bin"
 
-/* State order (named state_<name> except h_gru): align_key_ring, align_value_ring, align_score_history, ccm_up_history,
+/* The weights of the last conv, exported with the graph (<graph>.ccm_up.bin), for AiaecConfig.ccm_up_weights; load it
+ * with deepvqe_ccm_up_file.h. It must come from the same export as the graph file. */
+#define GRAPH_IO_DEEPVQES_CCM_UP_FILE "deepvqes/ccm_up.bin"
+
+/* State order (named state_<name> except h_gru): align_key_ring, align_value_ring, align_score_history,
  * far1_history, far2_history, h_gru, mic1_history .. mic4_history, res2_history, res3_history, up1_history ..
  * up3_history. Each row follows the grid's AIAEC/DeepVQE_S/config_<grid>.ini. */
 static const GraphIoRow GRAPH_IO_DEEPVQES_ROWS[] = {
     /* 16 kHz / fft 256 (129 bins, D 63), N = 1 */
-    { GRAPH_IO_DEEPVQES, 16000, 256, 1, GRAPH_IO_DEEPVQES_LAYOUT, 2, 1, 16,
+    { GRAPH_IO_DEEPVQES, 16000, 256, 1, GRAPH_IO_DEEPVQES_LAYOUT, 2, 1, 15,
       { {1, 2, 1, 129}, {1, 2, 1, 129} },
-      { {1, 1, 129, 18} },
-      { {1, 8, 63, 33}, {1, 24, 63, 33}, {1, 8, 9, 63}, {1, 32, 4, 65}, {1, 2, 4, 129}, {1, 8, 4, 65},
-        {1, 1, 1, 256}, {1, 2, 4, 129}, {1, 16, 4, 65}, {1, 64, 4, 33}, {1, 56, 4, 17}, {1, 32, 4, 33},
-        {1, 40, 4, 17}, {1, 32, 4, 33}, {1, 40, 4, 17}, {1, 24, 4, 9} },
+      { {1, 32, 1, 65} },
+      { {1, 8, 63, 33}, {1, 24, 63, 33}, {1, 8, 9, 63}, {1, 2, 4, 129}, {1, 8, 4, 65}, {1, 1, 1, 256},
+        {1, 2, 4, 129}, {1, 16, 4, 65}, {1, 64, 4, 33}, {1, 56, 4, 17}, {1, 32, 4, 33}, {1, 40, 4, 17},
+        {1, 32, 4, 33}, {1, 40, 4, 17}, {1, 24, 4, 9} },
       GRAPH_IO_DEEPVQES_FILE },
     /* 16 kHz / fft 512 (257 bins, D 32), N = 1 */
-    { GRAPH_IO_DEEPVQES, 16000, 512, 1, GRAPH_IO_DEEPVQES_LAYOUT, 2, 1, 16,
+    { GRAPH_IO_DEEPVQES, 16000, 512, 1, GRAPH_IO_DEEPVQES_LAYOUT, 2, 1, 15,
       { {1, 2, 1, 257}, {1, 2, 1, 257} },
-      { {1, 1, 257, 18} },
-      { {1, 4, 32, 65}, {1, 24, 32, 65}, {1, 4, 5, 32}, {1, 32, 4, 129}, {1, 2, 4, 257}, {1, 8, 4, 129},
-        {1, 1, 1, 192}, {1, 2, 4, 257}, {1, 16, 4, 129}, {1, 64, 4, 65}, {1, 56, 4, 33}, {1, 32, 4, 65},
-        {1, 40, 4, 33}, {1, 32, 4, 65}, {1, 40, 4, 33}, {1, 24, 4, 17} },
+      { {1, 32, 1, 129} },
+      { {1, 4, 32, 65}, {1, 24, 32, 65}, {1, 4, 5, 32}, {1, 2, 4, 257}, {1, 8, 4, 129}, {1, 1, 1, 192},
+        {1, 2, 4, 257}, {1, 16, 4, 129}, {1, 64, 4, 65}, {1, 56, 4, 33}, {1, 32, 4, 65}, {1, 40, 4, 33},
+        {1, 32, 4, 65}, {1, 40, 4, 33}, {1, 24, 4, 17} },
       GRAPH_IO_DEEPVQES_FILE },
     /* 16 kHz / fft 512, N = 4 */
-    { GRAPH_IO_DEEPVQES, 16000, 512, 4, GRAPH_IO_DEEPVQES_LAYOUT, 2, 1, 16,
+    { GRAPH_IO_DEEPVQES, 16000, 512, 4, GRAPH_IO_DEEPVQES_LAYOUT, 2, 1, 15,
       { {1, 2, 4, 257}, {1, 2, 4, 257} },
-      { {1, 4, 257, 18} },
-      { {1, 4, 32, 65}, {1, 24, 32, 65}, {1, 4, 5, 32}, {1, 32, 4, 129}, {1, 2, 4, 257}, {1, 8, 4, 129},
-        {1, 1, 1, 192}, {1, 2, 4, 257}, {1, 16, 4, 129}, {1, 64, 4, 65}, {1, 56, 4, 33}, {1, 32, 4, 65},
-        {1, 40, 4, 33}, {1, 32, 4, 65}, {1, 40, 4, 33}, {1, 24, 4, 17} },
+      { {1, 32, 4, 129} },
+      { {1, 4, 32, 65}, {1, 24, 32, 65}, {1, 4, 5, 32}, {1, 2, 4, 257}, {1, 8, 4, 129}, {1, 1, 1, 192},
+        {1, 2, 4, 257}, {1, 16, 4, 129}, {1, 64, 4, 65}, {1, 56, 4, 33}, {1, 32, 4, 65}, {1, 40, 4, 33},
+        {1, 32, 4, 65}, {1, 40, 4, 33}, {1, 24, 4, 17} },
       GRAPH_IO_DEEPVQES_FILE },
     /* 48 kHz / fft 1024 (513 bins, D 47), N = 1 */
-    { GRAPH_IO_DEEPVQES, 48000, 1024, 1, GRAPH_IO_DEEPVQES_LAYOUT, 2, 1, 16,
+    { GRAPH_IO_DEEPVQES, 48000, 1024, 1, GRAPH_IO_DEEPVQES_LAYOUT, 2, 1, 15,
       { {1, 2, 1, 513}, {1, 2, 1, 513} },
-      { {1, 1, 513, 18} },
-      { {1, 4, 47, 129}, {1, 24, 47, 129}, {1, 4, 5, 47}, {1, 32, 4, 257}, {1, 2, 4, 513}, {1, 8, 4, 257},
-        {1, 1, 1, 192}, {1, 2, 4, 513}, {1, 16, 4, 257}, {1, 64, 4, 129}, {1, 56, 4, 65}, {1, 32, 4, 129},
-        {1, 40, 4, 65}, {1, 32, 4, 129}, {1, 40, 4, 65}, {1, 24, 4, 33} },
+      { {1, 32, 1, 257} },
+      { {1, 4, 47, 129}, {1, 24, 47, 129}, {1, 4, 5, 47}, {1, 2, 4, 513}, {1, 8, 4, 257}, {1, 1, 1, 192},
+        {1, 2, 4, 513}, {1, 16, 4, 257}, {1, 64, 4, 129}, {1, 56, 4, 65}, {1, 32, 4, 129}, {1, 40, 4, 65},
+        {1, 32, 4, 129}, {1, 40, 4, 65}, {1, 24, 4, 33} },
       GRAPH_IO_DEEPVQES_FILE },
     /* 48 kHz / fft 1024, N = 2 */
-    { GRAPH_IO_DEEPVQES, 48000, 1024, 2, GRAPH_IO_DEEPVQES_LAYOUT, 2, 1, 16,
+    { GRAPH_IO_DEEPVQES, 48000, 1024, 2, GRAPH_IO_DEEPVQES_LAYOUT, 2, 1, 15,
       { {1, 2, 2, 513}, {1, 2, 2, 513} },
-      { {1, 2, 513, 18} },
-      { {1, 4, 47, 129}, {1, 24, 47, 129}, {1, 4, 5, 47}, {1, 32, 4, 257}, {1, 2, 4, 513}, {1, 8, 4, 257},
-        {1, 1, 1, 192}, {1, 2, 4, 513}, {1, 16, 4, 257}, {1, 64, 4, 129}, {1, 56, 4, 65}, {1, 32, 4, 129},
-        {1, 40, 4, 65}, {1, 32, 4, 129}, {1, 40, 4, 65}, {1, 24, 4, 33} },
+      { {1, 32, 2, 257} },
+      { {1, 4, 47, 129}, {1, 24, 47, 129}, {1, 4, 5, 47}, {1, 2, 4, 513}, {1, 8, 4, 257}, {1, 1, 1, 192},
+        {1, 2, 4, 513}, {1, 16, 4, 257}, {1, 64, 4, 129}, {1, 56, 4, 65}, {1, 32, 4, 129}, {1, 40, 4, 65},
+        {1, 32, 4, 129}, {1, 40, 4, 65}, {1, 24, 4, 33} },
       GRAPH_IO_DEEPVQES_FILE },
 };
 

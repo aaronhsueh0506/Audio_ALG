@@ -5,7 +5,7 @@ Choose the model by the signal available at the application boundary. The accele
 | Model and training | Inputs | C integration |
 |---|---|---|
 | [Align-ULCNet](Align_ULCNet/README.md) | Linear AEC residual and raw far end | [PCM SDK](../docs/html/models/align-ulcnet/index.html) accepts float AEC hops or int16. A caller with spectra can use the frequency core. |
-| [DeepVQE-S](DeepVQE_S/README.md) | Microphone and far end | [PCM SDK and frequency core](../docs/html/models/deepvqe-s/index.html), using complex CCM taps |
+| [DeepVQE-S](DeepVQE_S/README.md) | Microphone and far end | [PCM SDK and frequency core](../docs/html/models/deepvqe-s/index.html), using complex CCM taps; the graph ends before the model's last conv, which the library runs on the CPU with a weights file exported beside the graph |
 | [Align-CRUSE](Align_CRUSE/README.md) | Microphone and far end | [Graph contract](../docs/html/models/align-cruse/index.html). No C code: the application owns framing, graph I/O, the mask multiply and state. |
 | [CAGCRN](CAGCRN/README.md) | Microphone and far end | [Graph contract](../docs/html/models/cagcrn/index.html). No C code: the application owns framing, graph I/O, the mask multiply and state. |
 

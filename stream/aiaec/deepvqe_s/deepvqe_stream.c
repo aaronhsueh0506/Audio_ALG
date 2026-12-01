@@ -56,7 +56,7 @@ typedef struct DeepVqeStreamLayout {
 
 /* -1: inconsistent (some but not all of cfg->state[]/state_elements[] set, or a single entry with
  * a non-NULL pointer and a zero count or vice versa). 0: none registered (the accelerator owns
- * its own state copy). 1: all sixteen registered. */
+ * its own state copy). 1: all fifteen registered. */
 static int state_mode(const DeepVqeStreamConfig *cfg) {
     int i, any_set = 0, any_unset = 0;
     for (i = 0; i < DEEPVQE_STATE_COUNT; ++i) {
@@ -239,6 +239,7 @@ static DeepVqeStream *deepvqe_stream_finish_init(const DeepVqeStreamConfig *cfg,
     }
 
     if (deepvqe_prepost_config_defaults(&pcfg, &cfg->grid) != 0) return NULL;
+    pcfg.ccm_up_weights = cfg->ccm_up_weights;
     for (i = 0; i < DEEPVQE_STATE_COUNT; ++i) {
         pcfg.state[i] = cfg->state[i];
         pcfg.state_elements[i] = cfg->state_elements[i];

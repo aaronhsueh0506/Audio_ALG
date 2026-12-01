@@ -12,12 +12,16 @@
 
 #include "deepvqe_stream.h"
 #include "utility/mem_align.h"
+#include "../../tests/deepvqe_test_weights.h"
 
-/* Writes zeros/success to taps and every registered state_out -- shape correctness only, no
- * numerical realism. This smoke test registers no state, so only taps is touched. */
+/* The ccm_up weights every stream of this file borrows (dense: every head channel and window frame reaches the output). */
+static float g_ccm_up[DEEPVQE_CCM_UP_WEIGHTS];
+
+/* Writes a zero head and success to every registered state_out -- shape correctness only, no
+ * numerical realism. This smoke test registers no state, so only the head is touched. */
 static int fake_accelerator(DeepVqePrepostOutputs *out) {
     size_t i;
-    for (i = 0; i < out->taps_elements; ++i) out->taps[i] = 0.0f;
+    for (i = 0; i < out->head_elements; ++i) out->head[i] = 0.0f;
     for (i = 0; i < DEEPVQE_STATE_COUNT; ++i) {
         size_t k;
         if (!out->state_out[i]) continue;
@@ -40,6 +44,8 @@ static void make_stream(int fft, int depth, int n, void **pool_out, DeepVqeStrea
     memset(&cfg, 0, sizeof(cfg));
     if (deepvqe_grid_make(&grid, &spec) != DEEPVQE_GRID_OK) { fprintf(stderr, "deepvqe_grid_make failed\n"); exit(2); }
     cfg.grid = grid;
+    deepvqe_test_dense_weights(g_ccm_up);
+    cfg.ccm_up_weights = g_ccm_up;
     if (deepvqe_stream_get_mem_size(&cfg, &req) != 0) { fprintf(stderr, "get_mem_size failed\n"); exit(2); }
     *pool_out = NULL;
     if (posix_memalign(pool_out, (size_t)req.alignment, (size_t)req.bytes) != 0 || !*pool_out) exit(2);
@@ -128,8 +134,8 @@ static int one_hop_equals_packet_n1(void) {
             ioa.state_generation != iob.state_generation ||
             memcmp(ioa.inputs.mic, iob.inputs.mic, ioa.inputs.spectrum_ri_elements * sizeof(float)) != 0 ||
             memcmp(ioa.inputs.far, iob.inputs.far, ioa.inputs.spectrum_ri_elements * sizeof(float)) != 0) { fprintf(stderr, "N=1 PCM hop %d: pre differs\n", i); fail = 1; break; }
-        for (k = 0; k < (int)ioa.outputs.taps_elements; ++k)
-            ioa.outputs.taps[k] = iob.outputs.taps[k] = 0.05f * (float)((k * 31 + i * 17) % 23 - 11) / 11.0f + (k % 18 == 8 ? 0.5f : 0.0f);
+        for (k = 0; k < (int)ioa.outputs.head_elements; ++k)
+            ioa.outputs.head[k] = iob.outputs.head[k] = 0.5f * (float)((k * 31 + i * 17) % 23 - 11) / 11.0f;
         if (deepvqe_stream_post_process(a, status, oa) != 1 || deepvqe_stream_post_process_packet(b, status, ob) != 1 ||
             memcmp(oa, ob, (size_t)hop * sizeof(int16_t)) != 0 ||
             deepvqe_stream_state_generation(a) != deepvqe_stream_state_generation(b)) { fprintf(stderr, "N=1 PCM hop %d: post differs\n", i); fail = 1; break; }
@@ -147,8 +153,8 @@ static int one_hop_equals_packet_n1(void) {
         }
         if (deepvqe_stream_pre_process_freq(a, mr, mi, fr, fi, &ioa) != 1 ||
             deepvqe_stream_pre_process_packet_freq(b, mr, mi, fr, fi, &iob) != 1) { fprintf(stderr, "N=1 freq hop %d: pre differs\n", i); fail = 1; break; }
-        for (k = 0; k < (int)ioa.outputs.taps_elements; ++k)
-            ioa.outputs.taps[k] = iob.outputs.taps[k] = 0.05f * (float)((k * 29 + i * 13) % 23 - 11) / 11.0f + (k % 18 == 8 ? 0.5f : 0.0f);
+        for (k = 0; k < (int)ioa.outputs.head_elements; ++k)
+            ioa.outputs.head[k] = iob.outputs.head[k] = 0.5f * (float)((k * 29 + i * 13) % 23 - 11) / 11.0f;
         if (deepvqe_stream_post_process_freq(a, status, ra, ia) != 1 || deepvqe_stream_post_process_packet_freq(b, status, rb, ib) != 1 ||
             memcmp(ra, rb, (size_t)nb * sizeof(float)) != 0 || memcmp(ia, ib, (size_t)nb * sizeof(float)) != 0 ||
             deepvqe_stream_state_generation(a) != deepvqe_stream_state_generation(b)) { fprintf(stderr, "N=1 freq hop %d: post differs\n", i); fail = 1; break; }
@@ -204,6 +210,58 @@ static int freq_range_refusal(int n) {
     return fail;
 }
 
+/* The ccm_up weights are required: init refuses NULL and any NaN / +Inf / -Inf weight (NULL, nothing carved), get_mem_size
+ * does not read them, and the same config with the real weights initialises. Checked at the first and the last weight. */
+static int weights_refusal(void) {
+    static const float bad[3] = { (float)NAN, (float)INFINITY, -(float)INFINITY };
+    static float w[DEEPVQE_CCM_UP_WEIGHTS];
+    DeepVqeGridSpec spec;
+    DeepVqeGrid grid;
+    DeepVqeStreamConfig cfg;
+    DeepVqeStreamMemReq req;
+    void *pool = NULL;
+    size_t kind, at;
+    int fail = 0;
+
+    memset(&spec, 0, sizeof(spec));
+    spec.sample_rate = 16000;
+    spec.n_fft = 512;
+    spec.delay_depth = 32;
+    spec.frames_per_call = 1;
+    if (deepvqe_grid_make(&grid, &spec) != DEEPVQE_GRID_OK) exit(2);
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.grid = grid;
+    cfg.ccm_up_weights = NULL;
+    if (deepvqe_stream_get_mem_size(&cfg, &req) != 0) { fprintf(stderr, "weights: get_mem_size reads the weights\n"); fail = 1; }
+    if (posix_memalign(&pool, (size_t)req.alignment, (size_t)req.bytes) != 0 || !pool) exit(2);
+    if (deepvqe_stream_init(&cfg, pool, (size_t)req.bytes) != NULL ||
+        deepvqe_stream_init_ex(&cfg, pool, (size_t)req.bytes, &req) != NULL) {
+        fprintf(stderr, "weights: init accepted NULL ccm_up_weights\n");
+        fail = 1;
+    }
+    deepvqe_test_dense_weights(w);
+    cfg.ccm_up_weights = w;
+    for (kind = 0; kind < 3u; ++kind) {
+        for (at = 0; at < 2u; ++at) {
+            const size_t i = at ? (size_t)DEEPVQE_CCM_UP_WEIGHTS - 1u : 0u;
+            const float keep = w[i];
+            w[i] = bad[kind];
+            if (deepvqe_stream_init(&cfg, pool, (size_t)req.bytes) != NULL) {
+                fprintf(stderr, "weights: init accepted a non-finite weight (kind %zu, index %zu)\n", kind, i);
+                fail = 1;
+            }
+            w[i] = keep;
+        }
+    }
+    if (deepvqe_stream_init_ex(&cfg, pool, (size_t)req.bytes, &req) == NULL) {
+        fprintf(stderr, "weights: init refused finite weights\n");
+        fail = 1;
+    }
+    if (!fail) printf("smoke_deepvqe_stream: ccm_up weights refusal (NULL, NaN / +Inf / -Inf at first and last) -- PASS\n");
+    free(pool);
+    return fail;
+}
+
 int main(void) {
     DeepVqeGridSpec spec;
     DeepVqeGrid grid;
@@ -238,6 +296,8 @@ int main(void) {
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = grid;   /* cfg.state[]/state_elements[] all zero: no state registered */
+    deepvqe_test_dense_weights(g_ccm_up);
+    cfg.ccm_up_weights = g_ccm_up;
 
     if (deepvqe_stream_get_mem_size(&cfg, &req) != 0) {
         fprintf(stderr, "deepvqe_stream_get_mem_size failed\n");
@@ -348,6 +408,7 @@ int main(void) {
     if (packet_probe_n8() != 0) return 1;
     if (one_hop_equals_packet_n1() != 0) return 1;
     if (freq_range_refusal(1) != 0 || freq_range_refusal(8) != 0) return 1;
+    if (weights_refusal() != 0) return 1;
 
     return 0;
 }

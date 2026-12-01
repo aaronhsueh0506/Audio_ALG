@@ -1,8 +1,9 @@
-/* AIAEC customer interface (DeepVQE-S / Align-ULCNet). The caller sets {sr, fft, hop_in}; the product build binds
+/* AIAEC customer interface (DeepVQE-S / Align-ULCNet). The caller sets {sr, fft, hop_in} and, for DeepVQE-S, the
+ * ccm_up weights loaded with deepvqe_ccm_up_file.h from the file exported with the graph; the product build binds
  * one model (aiaec_product.h) and the compiled-in catalog resolves N = hop_in / (fft / 2) and the delay depth. The graph
  * file and the accelerator (open the graph, move tensors, run, read back) are the sample's:
  *
- *     AiaecConfig cfg = { sr, fft, hop_in };
+ *     AiaecConfig cfg = { sr, fft, hop_in, ccm_up_weights };   // ccm_up_weights: DeepVQE-S only
  *     aiaec_get_mem_size(&cfg, &req);  ...allocate...  aiaec_init(&cfg, pool, req.bytes, &ctx);   // no SDK
  *     ...graph_io_<model>_find(sr, fft, N): no row, no run; open its file, check its ports, seed the device state...
  *     per block of hop_in samples:
@@ -17,7 +18,8 @@
  *
  * Work (StreamWork): inputs are the signals in graph order, outputs the head (NaN-filled, so a head the accelerator
  * leaves unwritten counts as non-finite); a BYPASS block's work is all zero (an Align-ULCNet N = 1 event hop).
- * DeepVQE-S: mic, far [1,2,N,bins]; CCM taps [1,N,bins,18]. Align-ULCNet: error_mag, far_mag, error_cos, error_sin
+ * DeepVQE-S: mic, far [1,2,N,bins]; head [1,32,N,(bins+1)/2], the input of the model's last conv, which the library
+ * runs on the CPU (cfg.ccm_up_weights) before the CCM. Align-ULCNet: error_mag, far_mag, error_cos, error_sin
  * [1,1,N,bins], at N > 1 frame_reset [1,1,1,N]; complex mask [1,2,N,bins]. An Align-ULCNet event hop restarts only the
  * model: the analysis and synthesis keep running and its pcm_out is the hop's error spectrum through them.
  *
@@ -51,6 +53,11 @@ typedef struct AiaecConfig {
     int sr;        /* Hz */
     int fft;       /* FFT size; model_hop = fft / 2 */
     int hop_in;    /* new samples per channel per call: a positive multiple of model_hop; N = hop_in / model_hop */
+    /* DeepVQE-S: the weights of the model's last conv (ccm_up), DEEPVQE_CCM_UP_FILE_FLOATS floats as
+     * deepvqe_ccm_up_file.h loads them from the file exported with the graph; borrowed for the context's life.
+     * aiaec_get_mem_size does not read them; aiaec_init refuses NULL or a non-finite weight
+     * (AIAEC_ERR_CCM_UP_WEIGHTS). Align-ULCNet: not read. */
+    const float *ccm_up_weights;
 } AiaecConfig;
 
 enum {
@@ -64,8 +71,9 @@ enum {
     AIAEC_ERR_SEQUENCE = -7,          /* preprocess/postprocess not called in pairs */
     AIAEC_ERR_INPUT_KIND = -8,        /* AiaecInput.kind does not match the product's model (before any state write) */
     AIAEC_ERR_INPUT_SIZE = -9,        /* samples != hop_in, or (Align-ULCNet) event_count != N (before any state write) */
-    AIAEC_ERR_NONFINITE_INPUT = -10   /* NaN/Inf in an input plane, or an Align-ULCNet PCM sample beyond AIAEC_PCM_LIMIT_BITS
+    AIAEC_ERR_NONFINITE_INPUT = -10,  /* NaN/Inf in an input plane, or an Align-ULCNet PCM sample beyond AIAEC_PCM_LIMIT_BITS
                                        * (before any state write: no block is open, the generation does not move) */
+    AIAEC_ERR_CCM_UP_WEIGHTS = -11    /* DeepVQE-S: cfg.ccm_up_weights is NULL or holds a non-finite weight */
 };
 
 /* Largest accepted |sample| of Align-ULCNet's float PCM residual_in and far_in, as IEEE bits: 2^112, so the analysis
@@ -119,7 +127,8 @@ typedef struct AiaecCtx AiaecCtx;
 int aiaec_get_mem_size(const AiaecConfig *cfg, StreamMemReq *req);
 
 /* Constructs in caller memory (aligned to req.alignment, pool_bytes >= get_mem_size()): AIAEC_OK with
- * *ctx set, else an AIAEC_ERR_* with *ctx NULL. Same check order, then AIAEC_ERR_POOL; no file I/O. */
+ * *ctx set, else an AIAEC_ERR_* with *ctx NULL. Same check order, then (DeepVQE-S) AIAEC_ERR_CCM_UP_WEIGHTS, then
+ * AIAEC_ERR_POOL; no file I/O. */
 int aiaec_init(const AiaecConfig *cfg, void *pool, size_t pool_bytes, AiaecCtx **ctx);
 
 /* Back to the start: state zeroed, generation advanced, an open block discarded. */

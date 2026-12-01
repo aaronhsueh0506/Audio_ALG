@@ -46,6 +46,14 @@ static AiaecConfig make_cfg(int fft, int n) {
     AiaecConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.sr = fft == 1024 ? 48000 : 16000; cfg.fft = fft; cfg.hop_in = (fft / 2) * n;
+    cfg.ccm_up_weights = aiaec_test_dense_weights();
+    return cfg;
+}
+
+/* The config of the identity-head sections: the identity ccm_up weights with head channel 0 = 1 give the identity CCM. */
+static AiaecConfig make_cfg_id(int fft, int n) {
+    AiaecConfig cfg = make_cfg(fft, n);
+    cfg.ccm_up_weights = aiaec_test_identity_weights();
     return cfg;
 }
 
@@ -137,14 +145,9 @@ static void fake_head(StreamWork *w, long long ghop) {
                           : 0.1f * (float)(((ghop + (long long)i) % 23) - 11);
 }
 
-/* CCM taps forced to (time 0, centre frequency) = 1 + 0j: the head is then the identity on the mic. */
+/* Head channel 0 = 1 over the identity weights (make_cfg_id): CCM taps (time 0, centre frequency) = 1 + 0j, the identity on the mic. */
 static void identity_head(StreamWork *w, int n) {
-    const size_t tapn = 9, bins = w->outputs[0].elements / (tapn * 2u * (size_t)n);
-    float *taps = w->outputs[0].data;
-    size_t f, b;
-    memset(taps, 0, w->outputs[0].elements * sizeof(float));
-    for (f = 0; f < (size_t)n; ++f)
-        for (b = 0; b < bins; ++b) taps[(f * bins + b) * tapn * 2u + 1u * 2u] = 1.0f;
+    deepvqe_test_fill_head(w->outputs[0].data, w->outputs[0].elements, n, (int)w->inputs[0].w, 1.0f);
 }
 
 typedef struct Ev { int changed, solid, fail; } Ev;
@@ -377,7 +380,7 @@ static int section_freq_continuity(int fft) {
  * ------------------------------------------------------------------------------------------- */
 static int section_scale(void) {
     const int fft = 256, hop = 128, nb = 129;
-    AiaecConfig cfg = make_cfg(fft, 1);
+    AiaecConfig cfg = make_cfg_id(fft, 1);
     Pair t;
     Frame an_a, an_b;
     float hopf[128], hopg[128], a_re[129], a_im[129], b_re[129], b_im[129], o_re[129], o_im[129];
@@ -492,7 +495,7 @@ static int expected_delay(int hop) { return hop; }
 static int section_tail(int fft, int n) {
     const int hop = fft / 2, nb = fft / 2 + 1, hop_in = hop * n;
     const int want_delay = expected_delay(hop), tail = (want_delay + hop_in - 1) / hop_in;
-    AiaecConfig cfg = make_cfg(fft, n);
+    AiaecConfig cfg = make_cfg_id(fft, n);
     Pair t;
     Frame ist_f, an_a, an_b;
     int total_blocks, b, f, k, bad = 0;
@@ -611,7 +614,7 @@ static int section_bind_and_pool(int fft, int n) {
         framing = ck_align16_size(fft_get_mem_size(fft)) + 2u * ck_align16_size(ac_stft_get_mem_size(&sc)) +
                   ck_align16_size(ac_istft_get_mem_size(&sc)) +
                   ck_align16_size((3u * (size_t)hop + 2u * plane * (1u + (size_t)n)) * sizeof(float));
-        pinned = fft == 1024 ? (n == 2 ? 111440u : 62224u) : fft == 512 ? (n == 4 ? 105488u : 31504u) : 16144u;
+        pinned = fft == 1024 ? (n == 2 ? 309952u : 264768u) : fft == 512 ? (n == 4 ? 201712u : 133696u) : 68160u;
 #else
         {   /* the stream's scratch slab: the error planes and events are in both pools, far / enhanced / hop are PCM only */
             const size_t bins = (size_t)(fft / 2 + 1);
@@ -621,7 +624,7 @@ static int section_bind_and_pool(int fft, int n) {
                       ck_align16_size((shared + 2u * bins + 2u * plane + (size_t)hop) * sizeof(float)) -
                       ck_align16_size(shared * sizeof(float));
         }
-        pinned = fft == 1024 ? (n == 2 ? 41552u : 21040u) : fft == 512 ? (n == 4 ? 41600u : 10800u) : 5680u;
+        pinned = fft == 1024 ? (n == 2 ? 41568u : 21056u) : fft == 512 ? (n == 4 ? 41616u : 10816u) : 5696u;
 #endif
         CHECK(rb.bytes - rf.bytes == framing, "pool(fft=%d N=%d): block %llu - _freq %llu is not the framing %zu", fft, n,
                   (unsigned long long)rb.bytes, (unsigned long long)rf.bytes, framing);
@@ -716,14 +719,14 @@ static float frame_max_diff(const float *a_re, const float *a_im, const float *b
 }
 
 /* The _freq entry fails closed too. An identity accelerator returns the mic spectrum; the failed job's N frames are
- * zero spectra: the failed block's own N frames, which must be exactly zero, with a normal frame on either side. The failure is a dirty run status with valid taps,
- * non-finite taps with status OK, both, and STREAM_RUN_NOT_STARTED with valid taps. The state generation each SUBMIT
+ * zero spectra: the failed block's own N frames, which must be exactly zero, with a normal frame on either side. The failure is a dirty run status with a valid head,
+ * a non-finite head with status OK, both, and STREAM_RUN_NOT_STARTED with a valid head. The state generation each SUBMIT
  * block carries must be the live one, across the failure and a reset: it moves by one for a dirty status or a refused
  * commit (both together count once) and stays for a run that never started. */
 static int section_fail_closed_freq(int fft, int n, FailKind kind) {
     enum { BLOCKS = 6, FAILED = 2 };
     const int hop = fft / 2, nb = fft / 2 + 1, hop_in = hop * n, frames = BLOCKS * n;
-    AiaecConfig cfg = make_cfg(fft, n);
+    AiaecConfig cfg = make_cfg_id(fft, n);
     Pair t;
     Frame an;
     int16_t *mic = calloc((size_t)hop_in * BLOCKS, sizeof(int16_t));

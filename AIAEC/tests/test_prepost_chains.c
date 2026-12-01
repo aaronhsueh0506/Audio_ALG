@@ -36,6 +36,7 @@
 #elif defined(CHAIN_DEEPVQE)
 #include "deepvqe_prepost.h"
 #include "deepvqe_lifecycle_driver.h"
+#include "deepvqe_test_weights.h"
 #else
 #error "define CHAIN_ULCNET or CHAIN_DEEPVQE"
 #endif
@@ -415,7 +416,7 @@ static uint64_t run_chain(int depth)
 #else
 /* ---- DeepVQE-S --------------------------------------------------------- */
 
-/* BEGIN state table: the sixteen state tensors of the shipped graph at the grid under test, as
+/* BEGIN state table: the fifteen state tensors of the shipped graph at the grid under test, as
  * [1][channels][frames][width] (pinned to the exporter by test_deepvqe_prepost_c.py). */
 #define F0 (g_grid.n_bins)
 #define F1 ((F0 + 1) / 2)
@@ -432,7 +433,6 @@ static int state_dims(int id, int depth, int dims[4])
     case DEEPVQE_STATE_ALIGN_KEY_RING:      c = 4;  t = depth; f = F2; break;
     case DEEPVQE_STATE_ALIGN_VALUE_RING:    c = 24; t = depth; f = F2; break;
     case DEEPVQE_STATE_ALIGN_SCORE_HISTORY: c = 4;  t = SCORE_WINDOW; f = depth; break;
-    case DEEPVQE_STATE_CCM_UP_HISTORY:      c = 32; t = CONV_WINDOW; f = F1; break;
     case DEEPVQE_STATE_FAR1_HISTORY:        c = 2;  t = CONV_WINDOW; f = F0; break;
     case DEEPVQE_STATE_FAR2_HISTORY:        c = 8;  t = CONV_WINDOW; f = F1; break;
     case DEEPVQE_STATE_H_GRU:
@@ -465,6 +465,7 @@ static size_t state_count(int id, int depth)
 
 static uint64_t run_chain(int depth)
 {
+    static float ccm_up_weights[DEEPVQE_CCM_UP_WEIGHTS];   /* dense: every tap follows every head channel and frame */
     static float m_re[BINS_MAX], m_im[BINS_MAX], f_re[BINS_MAX], f_im[BINS_MAX],
         o_re[BINS_MAX], o_im[BINS_MAX];
     static DeepVqePrepostInputs in;
@@ -480,6 +481,8 @@ static uint64_t run_chain(int depth)
     digest_init(&d);
     if (deepvqe_grid_make(&g_grid, &spec) != DEEPVQE_GRID_OK || BINS > BINS_MAX) exit(2);
     if (deepvqe_prepost_config_defaults(&cfg, &g_grid) != 0) exit(2);
+    deepvqe_test_dense_weights(ccm_up_weights);
+    cfg.ccm_up_weights = ccm_up_weights;
     for (int id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
         size_t n = state_count(id, depth);
         if (n == 0) exit(2);
@@ -509,13 +512,13 @@ static uint64_t run_chain(int depth)
         }
         if (kind != K_SKIP && kind != K_UNWRITTEN) {
             float s = kind_scale(kind);
-            fill(out.taps, out.taps_elements, 0.05f * s);
+            fill(out.head, out.head_elements, 0.05f * s);
             for (int id = 0; id < DEEPVQE_STATE_COUNT; ++id)
                 fill(out.state_out[id], out.state_elements[id], s);
             if (kind == K_BAD_HEAD)
-                out.taps[(size_t)(h * 37) % out.taps_elements] = bad_value(h);
+                out.head[(size_t)(h * 37) % out.head_elements] = bad_value(h);
             if (kind == K_BAD_HEAD_INF)
-                out.taps[(size_t)(h * 41) % out.taps_elements] = INFINITY;
+                out.head[(size_t)(h * 41) % out.head_elements] = INFINITY;
             if (is_bad_state(kind)) {
                 int cycle = h / 40;
                 int id = kind == K_BAD_STATE_NEWEST ? cycle % DEEPVQE_STATE_COUNT

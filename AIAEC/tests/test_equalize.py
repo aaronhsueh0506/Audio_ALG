@@ -11,6 +11,8 @@ from AIAEC import _equalize as cle
 from AIAEC._streaming_export import (
     _fold_batch_norm_into_upsample_conv,
     _fold_three_vector_conv,
+    DeepVqeHostTail,
+    deepvqe_ccm_up_weight,
 )
 from AIAEC.aiaec_common import SignalGrid
 from AIAEC.DeepVQE_S.model import DeepVQES
@@ -207,6 +209,12 @@ def _rollout(session, signals):
     return outputs
 
 
+def _taps(outputs, weight):
+    """The CCM taps of every frame: the graph's head through the host's ccm_up conv."""
+    tail = DeepVqeHostTail(weight, outputs[0][0].shape[-1] * 2 - 1)
+    return [tail.step(torch.from_numpy(frame[0])).numpy() for frame in outputs]
+
+
 def test_cli_writes_a_checkpoint_that_exports(tmp_path, capsys):
     ort = pytest.importorskip('onnxruntime')
     source, contract = _checkpoint(tmp_path, 'prelu')
@@ -219,9 +227,10 @@ def test_cli_writes_a_checkpoint_that_exports(tmp_path, capsys):
     assert len(saved['cross_layer_equalization']['source_sha256']) == 64
 
     from AIAEC.DeepVQE_S.inference import load_model
-    sessions = []
+    sessions, weights = [], []
     for path in (source, target):
         model, _ = load_model(str(path), 'cpu')
+        weights.append(deepvqe_ccm_up_weight(model))
         graph = str(path.with_suffix('.onnx'))
         _export('DeepVQE_S', model, path, graph, 1, verify=True)
         sessions.append(ort.InferenceSession(
@@ -231,9 +240,13 @@ def test_cli_writes_a_checkpoint_that_exports(tmp_path, capsys):
     signals = [[rng.standard_normal(shape).astype(np.float32)
                 for shape in shapes] for _ in range(12)]
     original, equalized = (_rollout(session, signals) for session in sessions)
-    peak = max(float(np.abs(frame[0]).max()) for frame in original)
-    assert all(np.abs(b[0] - a[0]).max() <= 1e-4 * peak
-               for a, b in zip(original, equalized))
+    # The graph ends at ccm_up's input: the equalization moves a scale between that head and the host's conv, so
+    # the taps (the head through the conv's own weight) are what stays.
+    taps_original, taps_equalized = _taps(original, weights[0]), _taps(equalized, weights[1])
+    peak = max(float(np.abs(frame).max()) for frame in taps_original)
+    assert all(np.abs(b - a).max() <= 1e-4 * peak
+               for a, b in zip(taps_original, taps_equalized))
+    assert not np.allclose(weights[0], weights[1])   # the conv's weight really moved
     # The state inputs carry the rescaled channels.
     assert any(not np.allclose(x, y) for a, b in zip(original, equalized)
                for x, y in zip(a[1:], b[1:]))

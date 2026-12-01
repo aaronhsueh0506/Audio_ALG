@@ -80,3 +80,67 @@ void deepvqe_ccm_process(DeepVqeCcmState *state,
     ccm_edge_bin(state, state->n_bins - 1, taps + (n - 1) * (size_t)N_TAPS * 2u,
                  &output_re[n - 1], &output_im[n - 1]);
 }
+
+int deepvqe_ccm_up_weights_valid(const float *weights) {
+    return weights && skn_all_finite_f32(weights, (size_t)DEEPVQE_CCM_UP_WEIGHTS);
+}
+
+int deepvqe_ccm_up_init(DeepVqeCcmUpState *state, int n_bins, const float *weights,
+                        float *window, float *conv) {
+    if (!state || n_bins < 3 || !weights || !window || !conv) return -1;
+    state->n_bins = n_bins;
+    state->weights = weights;
+    state->window = window;
+    state->conv = conv;
+    deepvqe_ccm_up_reset(state);
+    return 0;
+}
+
+void deepvqe_ccm_up_reset(DeepVqeCcmUpState *state) {
+    if (!state || !state->window) return;
+    memset(state->window, 0, deepvqe_ccm_up_window_floats(state->n_bins) * sizeof(float));
+}
+
+/* out += gain * x over n floats; unfused (-ffp-contract=off), so a vectorised loop gives the scalar sums. */
+static void ccm_up_axpy(float *restrict out, const float *restrict x, float gain, int n) {
+    int j;
+    for (j = 0; j < n; ++j) out[j] += gain * x[j];
+}
+
+void deepvqe_ccm_up_process(DeepVqeCcmUpState *state, const float *head, size_t channel_stride,
+                            float *taps) {
+    enum {
+        PER_OUTPUT = DEEPVQE_HEAD_CHANNELS * DEEPVQE_CCM_UP_WINDOW * DEEPVQE_CCM_UP_FREQ_KERNEL,
+        HALF = DEEPVQE_CCM_UP_OUTPUTS / 2
+    };
+    size_t row, frame;
+    float *newest;
+    int width, c, o, t, f, bin;
+    if (!state || !state->window || !state->conv || !state->weights || !head || !taps) return;
+    width = deepvqe_head_bins(state->n_bins);
+    row = (size_t)width + 2u;
+    frame = (size_t)DEEPVQE_HEAD_CHANNELS * row;
+    /* The oldest frame leaves; the new one lands last, between its zero columns. */
+    memmove(state->window, state->window + frame, (DEEPVQE_CCM_UP_WINDOW - 1) * frame * sizeof(float));
+    newest = state->window + (DEEPVQE_CCM_UP_WINDOW - 1) * frame;
+    for (c = 0; c < DEEPVQE_HEAD_CHANNELS; ++c)
+        memcpy(newest + (size_t)c * row + 1u, head + (size_t)c * channel_stride, (size_t)width * sizeof(float));
+    /* One input row at a time into every output: the row stays in cache across the outputs, and each output element
+     * still sums its (channel, time, frequency) terms in that order. */
+    memset(state->conv, 0, deepvqe_ccm_up_scratch_floats(state->n_bins) * sizeof(float));
+    for (c = 0; c < DEEPVQE_HEAD_CHANNELS; ++c)
+        for (t = 0; t < DEEPVQE_CCM_UP_WINDOW; ++t)
+            for (f = 0; f < DEEPVQE_CCM_UP_FREQ_KERNEL; ++f) {
+                const float *x = state->window + (size_t)t * frame + (size_t)c * row + (size_t)f;
+                const float *k = state->weights + (c * DEEPVQE_CCM_UP_WINDOW + t) * DEEPVQE_CCM_UP_FREQ_KERNEL + f;
+                for (o = 0; o < DEEPVQE_CCM_UP_OUTPUTS; ++o)
+                    ccm_up_axpy(state->conv + (size_t)o * (size_t)width, x, k[(size_t)o * PER_OUTPUT], width);
+            }
+    /* Sub-pixel shuffle: bin 2w + s reads column w of channels s * HALF ..; columns past n_bins are dropped. */
+    for (bin = 0; bin < state->n_bins; ++bin) {
+        const float *src = state->conv + (size_t)(bin & 1) * HALF * (size_t)width + (size_t)(bin >> 1);
+        float *dst = taps + (size_t)bin * DEEPVQE_CCM_TAP_FLOATS;
+        int e;
+        for (e = 0; e < DEEPVQE_CCM_TAP_FLOATS; ++e) dst[e] = src[(size_t)e * (size_t)width];
+    }
+}

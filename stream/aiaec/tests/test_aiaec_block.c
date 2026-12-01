@@ -3,7 +3,7 @@
  * per product (-DAIAEC_PRODUCT_MODEL_ID=...); the catalog's refusals are in test_aiaec_catalog.c.
  *
  *   DeepVQE-S (N=1 at 16k/256, N=1 and N=4 at 16k/512, N=1 and N=2 at 48k/1024): the block path against the deepvqe_stream
- *     packet entries driven directly, bit-exact PCM and identical accelerator-side tensors;
+ *     packet entries driven directly (dense ccm_up weights, a varying head), bit-exact PCM and identical accelerator-side tensors;
  *     batching against an independent N=1 stream; fail-closed; identity-accelerator delay.
  *   Align-ULCNet (N=1): normal, realignment-bypass and forced-failure hops against ulcnet_stream_*
  *     driven directly; run status ignored on a bypass hop; identity delay.
@@ -18,6 +18,7 @@
 
 #include "aiaec.h"
 #include "aiaec_product.h"
+#include "aiaec_test_fixture.h"
 #include "deepvqe_stream.h"
 #include "ulcnet_stream.h"
 #include "tests/s16_oracle.h"
@@ -33,6 +34,7 @@ static AiaecConfig make_cfg_sr(int sr, int fft, int n) {
     AiaecConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.sr = sr; cfg.fft = fft; cfg.hop_in = (fft / 2) * n;
+    cfg.ccm_up_weights = aiaec_test_dense_weights();
     return cfg;
 }
 
@@ -73,7 +75,7 @@ static int pcm16_close(const int16_t *a, const int16_t *b, size_t n) {
 /* Deterministic fakes keyed by a global hop/call counter, for same-N, same-sequence A/B comparisons
  * (two contexts fed bit-identical inputs and outputs in the same order must agree bit for bit). */
 #if PRODUCT_DV
-static void fake_taps(long long ghop, float *dst, size_t n) {
+static void fake_head_data(long long ghop, float *dst, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i)
         dst[i] = 0.05f * (float)(((ghop + (long long)i) % 37) - 18);
@@ -91,18 +93,18 @@ static void fake_mask(long long ghop, float *dst, size_t n) {
 #if PRODUCT_DV
 /* A pure function of the input mic/far spectra, frame by frame: required wherever two drivers run
  * different frames_per_call (frame f of an N=4 batch and the N=1 hop with the same content must
- * produce the same taps). mic/far are [2][N][bins]: real plane, then imaginary plane. */
-static void content_taps(const StreamWork *w, int n, float *taps) {
-    const size_t bins = w->inputs[0].w;
-    const int tapw = 18;
+ * produce the same head). mic/far are [2][N][bins]: real plane, then imaginary plane; the head is [32][N][(bins+1)/2]. */
+static void content_head(const StreamWork *w, int n, float *head) {
+    const size_t bins = w->inputs[0].w, hb = (size_t)deepvqe_head_bins((int)bins);
     const float *mic_re = w->inputs[0].data, *mic_im = mic_re + (size_t)n * bins;
     const float *far_re = w->inputs[1].data, *far_im = far_re + (size_t)n * bins;
-    size_t f, b;
-    int t;
+    size_t f, j;
+    int c;
     for (f = 0; f < (size_t)n; ++f)
-        for (b = 0; b < bins; ++b) {
-            float v = 0.01f * (mic_re[f * bins + b] + mic_im[f * bins + b] + far_re[f * bins + b] + far_im[f * bins + b]);
-            for (t = 0; t < tapw; ++t) taps[(f * bins + b) * (size_t)tapw + (size_t)t] = v + 0.001f * (float)t;
+        for (j = 0; j < hb; ++j) {
+            const size_t b = 2u * j < bins ? 2u * j : bins - 1u;
+            const float v = 0.05f * (mic_re[f * bins + b] + mic_im[f * bins + b] + far_re[f * bins + b] + far_im[f * bins + b]);
+            for (c = 0; c < DEEPVQE_HEAD_CHANNELS; ++c) head[((size_t)c * (size_t)n + f) * hb + j] = v + 0.01f * (float)(c - 16);
         }
 }
 
@@ -123,12 +125,13 @@ static int dv_grid(int sr, int fft, int n, DeepVqeGrid *grid) {
     return deepvqe_grid_make(grid, &spec) == DEEPVQE_GRID_OK ? 0 : -1;
 }
 
-static DeepVqeStream *dv_stream(const DeepVqeGrid *grid) {
+static DeepVqeStream *dv_stream(const DeepVqeGrid *grid, const float *weights) {
     DeepVqeStreamConfig scfg;
     DeepVqeStreamMemReq sreq;
     void *pool = NULL;
     memset(&scfg, 0, sizeof(scfg));
     scfg.grid = *grid;
+    scfg.ccm_up_weights = weights;
     if (deepvqe_stream_get_mem_size(&scfg, &sreq) != 0) return NULL;
     if (posix_memalign(&pool, (size_t)sreq.alignment, (size_t)sreq.bytes) != 0) return NULL;
     return deepvqe_stream_init_ex(&scfg, pool, (size_t)sreq.bytes, &sreq);
@@ -150,7 +153,7 @@ static int section_deepvqe_block_vs_stream(int sr, int n, int fft) {
     int b, k, bad = 0;
 
     if (!ctx) return 1;
-    if (dv_grid(sr, fft, n, &grid) != 0 || !(ref = dv_stream(&grid))) { FAIL("block_vs_stream: reference stream"); return 1; }
+    if (dv_grid(sr, fft, n, &grid) != 0 || !(ref = dv_stream(&grid, aiaec_test_dense_weights()))) { FAIL("block_vs_stream: reference stream"); return 1; }
     mic_in = calloc((size_t)hop * (size_t)n, sizeof(int16_t));
     far_in = calloc((size_t)hop * (size_t)n, sizeof(int16_t));
     pcm_blk = calloc((size_t)hop * (size_t)n, sizeof(int16_t));
@@ -174,14 +177,14 @@ static int section_deepvqe_block_vs_stream(int sr, int n, int fft) {
 
         CHECK(deepvqe_stream_pre_process_packet(ref, mic_in, far_in, &hio) == 1, "ref pre");
         CHECK(work.inputs[0].elements == hio.inputs.spectrum_ri_elements && work.inputs[1].elements == hio.inputs.spectrum_ri_elements &&
-              work.outputs[0].elements == hio.outputs.taps_elements, "N=%d block %d: tensor element counts differ from deepvqe_stream", n, b);
+              work.outputs[0].elements == hio.outputs.head_elements, "N=%d block %d: tensor element counts differ from deepvqe_stream", n, b);
         CHECK(memcmp(work.inputs[0].data, hio.inputs.mic, work.inputs[0].elements * sizeof(float)) == 0 &&
               memcmp(work.inputs[1].data, hio.inputs.far, work.inputs[1].elements * sizeof(float)) == 0,
               "N=%d block %d: accelerator input spectra differ from deepvqe_stream", n, b);
         CHECK(work.state_generation == hio.state_generation, "N=%d block %d: state_generation", n, b);
 
-        fake_taps(ghop, work.outputs[0].data, work.outputs[0].elements);
-        fake_taps(ghop, hio.outputs.taps, hio.outputs.taps_elements);
+        fake_head_data(ghop, work.outputs[0].data, work.outputs[0].elements);
+        fake_head_data(ghop, hio.outputs.head, hio.outputs.head_elements);
         CHECK(aiaec_postprocess(ctx, 0, pcm_blk) == AIAEC_OK, "N=%d block %d: postprocess", n, b);
         CHECK(deepvqe_stream_post_process_packet(ref, 0, pcm_ref) == 1, "ref post");
 
@@ -209,17 +212,17 @@ static int section_batching_vs_n1(int sr, int fft, int n) {
     const int hop = fft / 2, blocks = 6;
     const size_t total = (size_t)blocks * (size_t)n * (size_t)hop;
     int16_t *mic_in, *far_in, *full_blk, *full_ref;
-    float *taps_ref;
+    float *head_ref;
     long long ghop = 0;
     int b, k, bad = 0;
 
     if (!ctx) return 1;
-    if (dv_grid(sr, fft, 1, &rgrid) != 0 || !(ref = dv_stream(&rgrid))) { FAIL("batching: reference stream"); return 1; }
+    if (dv_grid(sr, fft, 1, &rgrid) != 0 || !(ref = dv_stream(&rgrid, aiaec_test_dense_weights()))) { FAIL("batching: reference stream"); return 1; }
     mic_in = calloc((size_t)hop * (size_t)n, sizeof(int16_t));
     far_in = calloc((size_t)hop * (size_t)n, sizeof(int16_t));
     full_blk = calloc(total, sizeof(int16_t));
     full_ref = calloc(total, sizeof(int16_t));
-    taps_ref = malloc(deepvqe_prepost_taps_elements(&rgrid) * sizeof(float));
+    head_ref = malloc(deepvqe_prepost_head_elements(&rgrid) * sizeof(float));
 
     for (b = 0; b < blocks; ++b) {
         AiaecInput input;
@@ -230,7 +233,7 @@ static int section_batching_vs_n1(int sr, int fft, int n) {
         }
         dv_input(&input, mic_in, far_in, hop * n);
         CHECK(aiaec_preprocess(ctx, &input, &work) == AIAEC_OK, "batching block %d: preprocess", b);
-        content_taps(&work, n, work.outputs[0].data);
+        content_head(&work, n, work.outputs[0].data);
         CHECK(aiaec_postprocess(ctx, 0, full_blk + (size_t)b * n * hop) == AIAEC_OK, "batching block %d: postprocess", b);
 
         for (k = 0; k < n; ++k) {
@@ -240,8 +243,8 @@ static int section_batching_vs_n1(int sr, int fft, int n) {
             memset(&one, 0, sizeof(one));
             one.inputs[0].data = io.inputs.mic; one.inputs[0].w = (unsigned)rgrid.n_bins;
             one.inputs[1].data = io.inputs.far; one.inputs[1].w = (unsigned)rgrid.n_bins;
-            content_taps(&one, 1, taps_ref);
-            memcpy(io.outputs.taps, taps_ref, io.outputs.taps_elements * sizeof(float));
+            content_head(&one, 1, head_ref);
+            memcpy(io.outputs.head, head_ref, io.outputs.head_elements * sizeof(float));
             deepvqe_stream_post_process(ref, 0, full_ref + ((size_t)b * n + (size_t)k) * hop);
         }
         ghop += n;
@@ -253,30 +256,33 @@ static int section_batching_vs_n1(int sr, int fft, int n) {
         bad = 1;
     }
     printf("section_batching_vs_n1(%d Hz fft=%d N=%d): %zu samples compared, %s\n", sr, fft, n, total, bad ? "DIVERGED" : "bit-exact");
-    free(mic_in); free(far_in); free(full_blk); free(full_ref); free(taps_ref); free(pool);
+    free(mic_in); free(far_in); free(full_blk); free(full_ref); free(head_ref); free(pool);
     return bad;
 }
 
-/* CCM taps forced to (delay 0, centre frequency tap) = 1 + 0j: the accelerator is the identity on the mic. */
-static void fill_identity_taps(float *taps, size_t elements, int n) {
-    const size_t tapn = 9, bins = elements / (tapn * 2u * (size_t)n);
-    size_t f, b;
-    memset(taps, 0, elements * sizeof(float));
-    for (f = 0; f < (size_t)n; ++f)
-        for (b = 0; b < bins; ++b) taps[(f * bins + b) * tapn * 2u + 1u * 2u] = 1.0f;
+/* The accelerator is the identity on the mic: the identity ccm_up weights (cfg.ccm_up_weights) and head channel 0 = 1 give the CCM
+ * taps (delay 0, centre frequency tap) = 1 + 0j. */
+static void fill_identity_head(const StreamWork *w, int n) {
+    deepvqe_test_fill_head(w->outputs[0].data, w->outputs[0].elements, n, (int)w->inputs[0].w, 1.0f);
+}
+
+static AiaecConfig make_cfg_identity(int sr, int fft, int n) {
+    AiaecConfig cfg = make_cfg_sr(sr, fft, n);
+    cfg.ccm_up_weights = aiaec_test_identity_weights();
+    return cfg;
 }
 
 
-/* The non-finite tap FAIL_NONFINITE plants: NaN a third of the way in; section_fail_closed also plants +Inf first and
+/* The non-finite head element FAIL_NONFINITE plants: NaN a third of the way in; section_fail_closed also plants +Inf first and
  * -Inf last. */
 static float g_poison_value = NAN;
 static int g_poison_at = 1;   /* 0 first element, 1 a third of the way in, 2 last element */
 
 typedef enum FailKind {
-    FAIL_STATUS = 0,       /* the run reports a dirty status (1) and its taps are valid and finite: generation +1 */
-    FAIL_NONFINITE = 1,    /* status OK, the taps are not finite (the library refuses the commit): generation +1 */
+    FAIL_STATUS = 0,       /* the run reports a dirty status (1) and its head is valid and finite: generation +1 */
+    FAIL_NONFINITE = 1,    /* status OK, the head is not finite (the library refuses the commit): generation +1 */
     FAIL_BOTH = 2,         /* both: generation +1, once */
-    FAIL_NOT_STARTED = 3   /* STREAM_RUN_NOT_STARTED, valid taps: bypassed, generation unchanged */
+    FAIL_NOT_STARTED = 3   /* STREAM_RUN_NOT_STARTED, a valid head: bypassed, generation unchanged */
 } FailKind;
 
 static int all_zero16(const int16_t *x, size_t n) {
@@ -296,12 +302,12 @@ static long long energy16(const int16_t *x, size_t n) {
  * before it (the one hop of framing delay), except the samples the failed job owns. The failed job's N frames are zero
  * spectra; in the PCM family that is the failing block itself: its first hop (half of it still the previous frame's
  * overlap) and then N - 1 hops that are exactly zero; the next block's first hop is again half. Everything else is the
- * delayed mic. The failure is made unmistakable: valid finite taps with a dirty status (the library must act on
- * the status), non-finite taps with status OK (the library must refuse them), both, and a run that never started
+ * delayed mic. The failure is made unmistakable: a valid finite head with a dirty status (the library must act on
+ * the status), a non-finite head with status OK (the library must refuse it), both, and a run that never started
  * (the same silent batch, but the state generation must not move). */
 static int section_fail_closed_one(FailKind kind) {
     enum { N = 4, HOP = 256, BS = N * HOP, BLOCKS = 6, FAILED = 2 };
-    AiaecConfig cfg = make_cfg(2 * HOP, N);
+    AiaecConfig cfg = make_cfg_identity(16000, 2 * HOP, N);
     void *pool = NULL;
     AiaecCtx *ctx = make_ctx(&cfg, &pool, "fail_closed");
     int16_t *mic_in, *far_zero, *pcm_out;
@@ -322,7 +328,7 @@ static int section_fail_closed_one(FailKind kind) {
         gen_seen[b] = work.state_generation;
         CHECK(work.state_generation == aiaec_state_generation(ctx), "fail_closed block %d: work generation %u, live %u", b,
               work.state_generation, aiaec_state_generation(ctx));
-        fill_identity_taps((float *)work.outputs[0].data, work.outputs[0].elements, N);
+        fill_identity_head(&work, N);
         if (fail && kind != FAIL_STATUS && kind != FAIL_NOT_STARTED) {
             const size_t n_el = work.outputs[0].elements;
             ((float *)work.outputs[0].data)[g_poison_at == 0 ? 0u : g_poison_at == 2 ? n_el - 1u : n_el / 3u] = g_poison_value;
@@ -364,11 +370,11 @@ static int section_fail_closed_one(FailKind kind) {
         CHECK(aiaec_preprocess(ctx, &input, &work) == AIAEC_OK && work.state_generation == aiaec_state_generation(ctx) &&
               work.state_generation != before && work.state_generation != 0u, "fail_closed(%d): after reset work generation %u, live %u, before %u",
               (int)kind, work.state_generation, aiaec_state_generation(ctx), before);
-        fill_identity_taps((float *)work.outputs[0].data, work.outputs[0].elements, N);
+        fill_identity_head(&work, N);
         CHECK(aiaec_postprocess(ctx, 0, pcm_out) == AIAEC_OK, "fail_closed: postprocess after reset");
     }
     printf("section_fail_closed(%s): failed batch silent after its first hop, neighbours are the delayed mic, generation tracked\n",
-           kind == FAIL_STATUS ? "dirty status" : kind == FAIL_NONFINITE ? "non-finite taps" : kind == FAIL_BOTH ? "both"
+           kind == FAIL_STATUS ? "dirty status" : kind == FAIL_NONFINITE ? "non-finite head" : kind == FAIL_BOTH ? "both"
                                                                                                : "not started");
     free(mic_in); free(far_zero); free(pcm_out); free(pool);
     return g_fail != bad;
@@ -385,12 +391,12 @@ static int section_fail_closed(void) {
     return rc;
 }
 
-/* The latency (one model hop, whatever N) against an IDENTITY accelerator: CCM taps
- * forced to the (delay 0, centre frequency tap) coefficient 1+0j, so the only reason input and
+/* The latency (one model hop, whatever N) against an IDENTITY accelerator: identity weights and
+ * head channel 0 = 1 give the (delay 0, centre frequency tap) coefficient 1+0j, so the only reason input and
  * output can differ is the pure sample shift being measured. Every block's output must equal the
  * input delayed by one model hop. */
 static int section_trim(int sr, int n, int fft) {
-    AiaecConfig cfg = make_cfg_sr(sr, fft, n);
+    AiaecConfig cfg = make_cfg_identity(sr, fft, n);
     void *pool = NULL;
     AiaecCtx *ctx = make_ctx(&cfg, &pool, "delay");
     const int hop = fft / 2, blocks = 5, bs = hop * n;
@@ -407,7 +413,7 @@ static int section_trim(int sr, int n, int fft) {
         StreamWork work;
         dv_input(&input, mic_in + (size_t)bidx * bs, far_zero, bs);
         CHECK(aiaec_preprocess(ctx, &input, &work) == AIAEC_OK, "delay N=%d block %d: preprocess", n, bidx);
-        fill_identity_taps((float *)work.outputs[0].data, work.outputs[0].elements, n);
+        fill_identity_head(&work, n);
         CHECK(aiaec_postprocess(ctx, 0, pcm_out) == AIAEC_OK, "delay N=%d block %d: postprocess", n, bidx);
         if (bidx == 0) continue;
         CHECK(pcm16_close(pcm_out, mic_in + (size_t)bidx * bs - hop, (size_t)bs) &&
@@ -648,13 +654,13 @@ static void feed_input(const Feed *f, int samples, int n, AiaecInput *in) {
 static void fake_head(StreamWork *w) {
     if (w->action != STREAM_WORK_SUBMIT) return;
 #if PRODUCT_DV
-    fake_taps(0, w->outputs[0].data, w->outputs[0].elements);
+    fake_head_data(0, w->outputs[0].data, w->outputs[0].elements);
 #else
     fake_mask(0, w->outputs[0].data, w->outputs[0].elements);
 #endif
 }
 
-/* A live first block's views at 16k/256 N=1, against the exporter's literal numbers (129 bins). */
+/* A live first block's views at 16k/256 N=1, against the exporter's literal numbers (129 bins; DeepVQE-S head 32 x 65). */
 static int section_work_views(void) {
     AiaecConfig cfg = make_cfg(256, 1);
     StreamWork live;
@@ -675,8 +681,8 @@ static int section_work_views(void) {
               live.inputs[k].w == 129u && live.inputs[k].elements == (size_t)c * 129u, "views: inputs[%d] shape", k);
     }
     CHECK(live.outputs[0].data != NULL && live.outputs[0].b == 1u && live.outputs[0].elements ==
-          (PRODUCT_DV ? 129u * 18u : 2u * 129u), "views: outputs[0] shape");
-    CHECK(PRODUCT_DV ? (live.outputs[0].c == 1u && live.outputs[0].h == 129u && live.outputs[0].w == 18u)
+          (PRODUCT_DV ? 32u * 65u : 2u * 129u), "views: outputs[0] shape");
+    CHECK(PRODUCT_DV ? (live.outputs[0].c == 32u && live.outputs[0].h == 1u && live.outputs[0].w == 65u)
                      : (live.outputs[0].c == 2u && live.outputs[0].h == 1u && live.outputs[0].w == 129u),
           "views: outputs[0] axes");
     fake_head(&live);

@@ -8,6 +8,7 @@
 |---|---|
 | 產品、grid、`N = hop_in / (fft / 2)` 的範圍檢查，延遲（DFN2） | `stream/ainr/ainr.c` 與 `stream/ainr/dfn2_grids.h`（綁定模型的 grid 表）、`stream/aiaec/aiaec.c` 的內部 catalog；`AinrInfo` 只回 `queue_frames`、`mask_lookahead`；`aiaec_init()` 不回報任何東西。函式庫不知道檔名，ERB 表由呼叫端經 `AinrConfig.erb_fwd`／`erb_inv` 借給它 |
 | graph 檔在模型目錄下的路徑（DFN2 `dfn2[_l0|_lite]/nvt_model_<sr/1000>k_n<N>.bin`；AIAEC 每模型一個 `<model>/nvt_model.bin`）、DFN2 的 ERB 檔名（`fb_<sr>_<n_erb>.bin`）與載入 | 同一份 `graph_io_<model>.h` 的列：`GraphIoRow.file`／`GraphIoConfig.file`、DFN2 另有 `GraphIoDfn2Row.erb_file`（`graph_io_dfn2_erb_file()`）；目錄是 sample 的（`SAMPLE_MODEL_DIR`、`SAMPLE_ERB_DIR`），ERB 檔由 `stream/ainr/dfn2_erb_file.h` 載入 |
+| DeepVQE-S 的 ccm_up conv 權重檔（graph 之後由函式庫在 CPU 跑的最後一個 conv） | 匯出器寫在 graph 旁（`<graph 主檔名>.ccm_up.bin`），板端放在 graph 旁的 `deepvqes/ccm_up.bin`（`GRAPH_IO_DEEPVQES_CCM_UP_FILE`，`stream/aiaec/graph_io_deepvqes.h`）；`stream/aiaec/deepvqe_ccm_up_file.h` 的 `deepvqe_ccm_up_file_load(path, weights)` 載入 `DEEPVQE_CCM_UP_FILE_FLOATS`（13824）個 float，指標經 `AiaecConfig.ccm_up_weights` 借給 `aiaec_init()`（缺少或含非有限值回 `AIAEC_ERR_CCM_UP_WEIGHTS`，-11；Align-ULCNet 不讀）。必須與 graph 出自同一次匯出，板端無法檢查，以 graph 的 metadata JSON 的 `host_weights.ccm_up.sha256` 核對 |
 | 這一包的訊號與 head（資料指標、元素數、`[b,c,h,w]`、generation、action、`frame_reset` 控制值） | `StreamWork`（`stream/common/stream_run.h`），由真實的 pre 呼叫填 |
 | 每個登錄的組態（含尚未交付 graph 的）的完整接線（訊號、head、state 的數量與 shape） | `stream/ainr/graph_io_dfn2.h`、`stream/aiaec/graph_io_deepvqes.h`、`stream/aiaec/graph_io_alignulcnet.h`（只有標頭，`ainr.h`／`aiaec.h` 不引用）：每個登錄的 `(產品, sr, fft, N)` 一列（DFN2 另以 `mask_lookahead` 為鍵：`GraphIoDfn2Row { GraphIoRow row; int mask_lookahead; const char *erb_file; }`，因為 48 kHz 的 mask_lookahead 1 與 0 的 graph shape 相同），註明所對應的匯出器 |
 | 共用接線程式：列的展開、state 配對、`stream_check_ports()` 呼叫、buffer 大小、pre 到 AI3 的邊界核對 | `stream/common/graph_io.h`（SDK 無關、只有標頭；`make -C stream/common test-graph-io`）。sample 加 `-I stream/common -I stream/ainr`（或 `stream/aiaec`）並編譯 `stream/common/stream_bind.c` |
@@ -32,7 +33,7 @@
 |---|---|---|---|---|
 | DFN2 full | 2（`erb`、`spec`） | 3（`erb_mask`、`df_coefs`、`df_alpha`） | 4 ／ 5 | 2（`h_gru`、`df_convp_history`） |
 | DFN2 lite | 2 | 1（`erb_mask`） | 3 ／ 2 | 1（`h_gru`） |
-| DeepVQE-S | 2（`mic`、`far`） | 1（`output`） | 18 ／ 17 | 16 |
+| DeepVQE-S | 2（`mic`、`far`） | 1（`output`，ccm_up conv 的輸入，`[1, 32, N, (bins + 1) / 2]`） | 17 ／ 16 | 15 |
 | Align-ULCNet N=1（layout 18） | 4（`error_mag`、`far_mag`、`error_cos`、`error_sin`） | 1（`output`） | 8 ／ 5 | 4 |
 | Align-ULCNet N>1（layout 19） | 5（上列加最後一個 `frame_reset`，`[1, 1, 1, N]`） | 1 | 9 ／ 5 | 4 |
 
@@ -90,5 +91,5 @@ make -C stream/aiaec test-aiaec-graph-io
 - `test_dfn2_port_order.py` 對 DFN2 full 與 lite、N=1 與 8 的匯出圖做名稱順序與 state 形狀檢查，並用 `make -C stream/ainr [MASK_ONLY=1] work-dumper` 建的傾印程式，把四個登錄列（full 16 kHz/256 的 N=1 與 8、full 與 lite 48 kHz/1024 的 N=1）的 `StreamWork` 對匯出圖的訊號輸入與 head 輸出，另驗拒絕的組態回傳碼。它也用 `make -C stream/ainr graph-io-dumper`（`AINR_GRAPH_IO_DUMPER` 可改指別的建置）傾印 `graph_io_dfn2.h` 的每一列，逐列比對全新匯出的圖（`test_sample_row_equals_a_fresh_export`，項目同上），列集合必須恰為登錄的四列。
 - `test-ainr-graph-io` 另驗每個家族的第二個 block 與第一個同形狀，以及 `ainr_get_mem_size()` 的每個拒絕碼由三個 init 家族原樣回傳（`*ctx` 為 NULL、`*info` 不動）。
 - `stream/common` 的 `test_stream_bind` 涵蓋 `stream_check_ports()` 的每條拒絕規則（含定點 state 埠兩端 `zero_point` 必須為 0）；`test_stream_mem` 涵蓋 `StreamMemReq` 與 pool 工具。
-- 函式庫端的 float head 非有限值回歸：`make -C stream/ainr test-ainr-state-generation`（DFN2 三個 head 任一端的 NaN／+Inf／-Inf 都是被拒的 commit，generation 前進）、`make -C stream/aiaec test-aiaec-block test-aiaec-packet`（DeepVQE-S taps、Align-ULCNet mask 首尾元素的 Inf，以及有限但使增強後頻譜溢位的 mask）。
+- 函式庫端的 float head 非有限值回歸：`make -C stream/ainr test-ainr-state-generation`（DFN2 三個 head 任一端的 NaN／+Inf／-Inf 都是被拒的 commit，generation 前進）、`make -C stream/aiaec test-aiaec-block test-aiaec-packet`（DeepVQE-S head、Align-ULCNet mask 首尾元素的 Inf，以及有限但使增強後頻譜溢位的 mask）。
 - state 的 shape 只在 `graph_io_<model>.h` 的表裡（`stream/ainr/graph_io_dfn2.h`、`stream/aiaec/graph_io_{deepvqes,alignulcnet}.h`），函式庫沒有。表各列與匯出器的對照有兩層：上面兩個 pytest 對全新匯出逐列比對（埠序、每個登錄 grid 與 N 的形狀、state 順序）；C 端的 `test-ainr-graph-io`、`test-aiaec-graph-io` 把每一列展開後對真實 pre 呼叫給出的 `StreamWork` 核對。共用的展開、配對與檢查程式 `stream/common/graph_io.h` 由 `make -C stream/common test-graph-io` 測試。

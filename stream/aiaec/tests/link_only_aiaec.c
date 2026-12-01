@@ -16,10 +16,17 @@
 #error "aiaec.h must not include stream_bind.h"
 #endif
 
+/* Stands in for the file deepvqe_ccm_up_file.h loads: any finite weights construct; nothing here depends on their values. */
+static float g_ccm_up_weights[36 * 32 * 4 * 3];
+
 int main(void) {
     AiaecConfig cfg;
     StreamMemReq req;
     int rc, status = 0;
+    size_t i;
+
+    for (i = 0; i < sizeof g_ccm_up_weights / sizeof g_ccm_up_weights[0]; ++i) g_ccm_up_weights[i] = 0.001f * (float)(i % 17);
+    cfg.ccm_up_weights = g_ccm_up_weights;
 
     cfg.sr = 16000; cfg.fft = 512; cfg.hop_in = 256;
     rc = aiaec_get_mem_size(&cfg, &req);
@@ -56,7 +63,7 @@ int main(void) {
                 in.kind = AIAEC_INPUT_DEEPVQE_S; in.samples = 128;
                 in.u.deepvqe_s.mic_in = mic; in.u.deepvqe_s.far_in = far;
                 if (aiaec_preprocess(ctx, &in, &work) != AIAEC_OK || work.input_count != 2 ||
-                    work.output_count != 1 || work.inputs[0].w != 129u || work.outputs[0].w != 18u ||
+                    work.output_count != 1 || work.inputs[0].w != 129u || work.outputs[0].c != 32u || work.outputs[0].w != 65u ||
                     aiaec_postprocess(ctx, 0, out) != AIAEC_OK) {
                     fprintf(stderr, "link_only_aiaec: FAIL shipped row block round trip\n");
                     status = 1;

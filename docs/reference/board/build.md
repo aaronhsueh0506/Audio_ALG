@@ -237,6 +237,19 @@ forward value that is not finite or is negative, or an inverse that is not a par
 sum to exactly 1.0f, as `export_erb_matrix.py` checks after it writes). The checkpoint, the ERB file and the graph file must be the ones trained
 for the chosen grid and pair.
 
+The DeepVQE-S graph ends before the model's last conv (`ccm_up`); the library runs that conv on the CPU, and its weights are the
+second file next to the graph. The exporter (`export_onnx.py`, and `inference.py calib`, which exports the graph too) writes
+`<graph stem>.ccm_up.bin` beside the graph and records its file name, shape and sha256 in the graph's JSON (`host_weights.ccm_up`).
+On the board it goes next to the graph as `deepvqes/ccm_up.bin` under the sample's model directory
+(`GRAPH_IO_DEEPVQES_CCM_UP_FILE` in `stream/aiaec/graph_io_deepvqes.h`). `stream/aiaec/deepvqe_ccm_up_file.h`
+(`deepvqe_ccm_up_file_load(path, weights)`, header-only) reads it into a buffer of `DEEPVQE_CCM_UP_FILE_FLOATS` (13824) floats: int32 36, 32, 4, 3, then
+that many float32 weights in `[output][head channel][time oldest first][frequency]` order, and nothing after; the loader refuses another header, a short file and
+trailing bytes. The sample passes the buffer in `AiaecConfig.ccm_up_weights` (borrowed for the context's life; `aiaec_get_mem_size` does not read it);
+`aiaec_init()` returns `AIAEC_ERR_CCM_UP_WEIGHTS` (-11) for NULL or a non-finite weight, after the N check and before the pool check. Align-ULCNet does not read it.
+The file must come from the same export as the graph: nothing on the board can check the pairing, the JSON hash is the check
+(`AIAEC/DeepVQE_S/check_export.py` does). An equalized checkpoint (`equalize.py`) exports both files from the new checkpoint.
+The conv costs 36 x 32 x 12 x (bins + 1) / 2 multiply-adds per hop on the CPU: about 0.9 M at 16 kHz / 256, 1.78 M at 16 kHz / 512 and 3.55 M at 48 kHz / 1024.
+
 ## Compile flags (`EXTRA_CFLAGS`)
 
 `../pipelines/Makefile` passes `EXTRA_CFLAGS` through to the `lib/aec` and

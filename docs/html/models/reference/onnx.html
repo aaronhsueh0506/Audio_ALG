@@ -70,9 +70,9 @@ grid 與 state contract。<code>--format npz</code> 產生 NumPy archive 與
 外面包 <b><code>ulcnet_prepost.c/h</code>（逐 frame 函式）</b></td></tr>
 <tr><td>Align-CRUSE</td><td>mic + far + conv/GRU/alignment state</td>
 <td>real mask + next state</td><td>無（沒有 C 程式碼）</td></tr>
-<tr><td>DeepVQE-S</td><td>mic + far(host 壓縮後的 planar 頻譜 <code>[1,2,1,257]</code>，graph 自第一個 conv 起) + 16 個 rank-4 顯式 state(conv window 4 幀、score window 5 幀、attention ring D 幀、<code>h_gru [1,1,1,192]</code>;16 kHz／256 依 <code>config_16k_256.ini</code> 為 score window 9 幀、sim 通道 8、<code>h_gru [1,1,1,256]</code>)</td>
-<td>3x3 complex CCM taps + <b>每個 state 的完整下一個 window</b></td>
-<td><code>lib/aiaec/deepvqe_s/deepvqe_process.c/h</code>，
+<tr><td>DeepVQE-S</td><td>mic + far(host 壓縮後的 planar 頻譜 <code>[1,2,1,257]</code>，graph 自第一個 conv 起) + 15 個 rank-4 顯式 state(conv window 4 幀、score window 5 幀、attention ring D 幀、<code>h_gru [1,1,1,192]</code>;16 kHz／256 依 <code>config_16k_256.ini</code> 為 score window 9 幀、sim 通道 8、<code>h_gru [1,1,1,256]</code>)</td>
+<td>graph 止於最後一個 conv（ccm_up）之前：head <code>output</code> = up1 輸出加 skip1（ONNX <code>/Add_5_output_0</code>），<code>[1,32,N,(bins+1)/2]</code>（16 kHz／512 的 N=1 為 <code>[1,32,1,129]</code>）+ <b>每個 state 的完整下一個 window</b>。ccm_up 的權重另存為 graph 旁的 <code>&lt;主檔名&gt;.ccm_up.bin</code>，由 host 載入</td>
+<td><code>lib/aiaec/deepvqe_s/deepvqe_process.c/h</code>（host 的 ccm_up conv、sub-pixel shuffle 與 CCM），
 外面包 <b><code>deepvqe_prepost.c/h</code>（逐 frame 函式）</b></td></tr>
 <tr><td>CAGCRN</td><td>mic + far + conv/GRU/delay state</td>
 <td>complex mask + next state</td><td>無（沒有 C 程式碼）</td></tr>
@@ -92,7 +92,7 @@ DFN3、GTCRN、RNNoise-ERB 沒有 stream 層，維持原來的類別（<code>pre
 建構的 API 形狀對這幾個類別相同，只是前綴 <code>&lt;pfx&gt;</code> 不同（<code>ulcnet</code> / <code>deepvqe</code> / <code>dfn2</code> / <code>dfn3</code>）：</p>
 
 <pre>&lt;lib&gt;_grid_make(&amp;grid, &amp;spec);                  /* 執行期 grid；spec 是匯出模型定下的值（DFN2／DFN3 含 lookahead pair） */
-&lt;pfx&gt;_prepost_config_defaults(&amp;cfg, &amp;grid);        /* grid 複製進 cfg；DFN2／DFN3 再設 cfg.erb_fwd／erb_inv */
+&lt;pfx&gt;_prepost_config_defaults(&amp;cfg, &amp;grid);        /* grid 複製進 cfg；DFN2／DFN3 再設 cfg.erb_fwd／erb_inv，DeepVQE-S 再設 cfg.ccm_up_weights */
 float host：cfg 登錄 state 緩衝（指標＋元素數，全登或全不登）；板端：不登錄
 &lt;pfx&gt;_prepost_get_mem_size(&amp;cfg, &amp;req);            /* reject-first：壞參數回 −1、req 不動 */
 p = &lt;pfx&gt;_prepost_init(pool, req.bytes, &amp;cfg);       /* 或 _init_ex(pool, bytes, &amp;cfg, &amp;expected)；host 工具：_create(&amp;cfg) */</pre>
@@ -142,12 +142,12 @@ DFN 應用經 rate bridge 時一個 native hop 可能有 0..2 個幀，所以 <c
 逐步呼叫序列與時序圖見「相關檔案」，另見 <code>pipelines/README.md</code> 的 Call flow。</p>
 
 <p><b>驗證與失敗</b>：<code>views</code> 只把<b>非 state 的輸出</b>
-（heads：<code>output</code>／<code>taps</code>／<code>erb_mask</code>／<code>coefs</code>／<code>alpha</code>，
+（heads：<code>output</code>／<code>head</code>／<code>erb_mask</code>／<code>coefs</code>／<code>alpha</code>，
 Align-ULCNet 的 <code>output</code>）<b>預填 NaN</b>，state 不預填，可重複呼叫。<code>validate_run</code> 是<b>純驗證</b>：
 heads 與（有登錄時）state 都有限才回 0，本身不複製任何 state、不推進任何 ring。
-state 已被加速器就地覆寫、<b>無法回滾</b>，所以遇到任何一處非有限值時 <code>validate_run</code> 回 −1，並在 lib 內<b>把所有登錄的遞迴 state 歸零</b>（冷啟動）、state generation 加一（一次；DeepVQE-S 的 CCM ring 與 state 一同清空），
+state 已被加速器就地覆寫、<b>無法回滾</b>，所以遇到任何一處非有限值時 <code>validate_run</code> 回 −1，並在 lib 內<b>把所有登錄的遞迴 state 歸零</b>（冷啟動）、state generation 加一（一次；DeepVQE-S 的 ccm_up 視窗、CCM ring 與 state 一同清空），
 整包 N 個 frame 輸出 identity：DFN2 是 <code>post_frame_identity</code>（單位 mask、alpha 0；ring 與 frame clock 照常前進），DeepVQE-S 是靜音（PCM 合成仍可含前拍 overlap），Align-ULCNet 是原 error 頻譜
-（Align-ULCNet：key／value／logit 三個 window 與 h_gru 共四個 state；DFN2：<code>h_gru</code> 與 <code>df_convp_history</code> 兩個遞迴張量；DeepVQE-S：16 個 state）。
+（Align-ULCNet：key／value／logit 三個 window 與 h_gru 共四個 state；DFN2：<code>h_gru</code> 與 <code>df_convp_history</code> 兩個遞迴張量；DeepVQE-S：15 個 state）。
 加速器執行沒成功（狀態不是 OK）時由 stream 呼叫 <code>zero_state</code>（狀態歸零、generation 加一），輸出同上；<code>STREAM_RUN_NOT_STARTED</code> 什麼都不動。
 <code>post_frame</code> 回 −2（DeepVQE-S、Align-ULCNet 的增強後頻譜有非有限 bin）時，stream 呼叫一次 <code>zero_state</code>，整包 identity。
 lib 沒有每包的 latch：<code>views</code> 每次執行都重新預填 NaN，所以「加速器根本沒跑」不會被當成結果收下（stream 在每次執行前呼叫 <code>views</code>）；lib 層級沒有 <code>views</code> 就呼叫的 <code>validate_run</code> 不會被擋下。
@@ -155,7 +155,7 @@ lib 沒有每包的 latch：<code>views</code> 每次執行都重新預填 NaN�
 
 <p><b>遞迴 state：就地綁定，由應用端持有</b>。每個 state 張量只有一個 buffer、位址在實例壽命內不變，沒有交替的 bank、沒有指標交換、沒有複製路徑。
 float host 把 buffer（指標與<b>元素數</b>，不是 byte）登錄在 config：DFN2／DFN3 的 <code>gru_hidden</code>／<code>df_convp_history</code>、Align-ULCNet 的 <code>key_history</code>／<code>value_history</code>／<code>logit_history</code>／<code>h_gru</code>、
-DeepVQE-S 的 <code>state[16]</code>、GTCRN 的 <code>state[8]</code>、RNNoise-ERB 的 <code>h1</code>／<code>h2</code>／<code>h3</code>；init 與 reset 歸零它們，<code>validate_run</code>（DFN3 為 <code>frame_finish</code>，GTCRN 為 <code>state_validate</code>）掃過每個 buffer 的<b>全部元素</b>，
+DeepVQE-S 的 <code>state[15]</code>、GTCRN 的 <code>state[8]</code>、RNNoise-ERB 的 <code>h1</code>／<code>h2</code>／<code>h3</code>；init 與 reset 歸零它們，<code>validate_run</code>（DFN3 為 <code>frame_finish</code>，GTCRN 為 <code>state_validate</code>）掃過每個 buffer 的<b>全部元素</b>，
 舊格子裡殘留的非有限值也會被拒。板端不登錄（view 回 NULL 與 0），state 由加速器的 buffer 保存。登錄規則一律「全登或全不登」，只給指標或只給元素數會被拒；
 登錄的 buffer 不在 pool 大小與 hash 裡，生命期由應用端負責。
 埠順序只有一條規則：輸入 = 訊號輸入再接 state 輸入，輸出 = head 輸出再接 state 輸出，第 k 組 state 是輸入 <code>signal_in + k</code> 與輸出 <code>head_out + k</code>；<code>stream/ainr</code> 與 <code>stream/aiaec</code> 不保存埠表，只在 <code>StreamWork</code>（<code>stream/common/stream_run.h</code>）給這一包的訊號與 head；完整的埠與 state 形狀在各函式庫旁的模型設定（<code>stream/ainr/graph_io_dfn2.h</code>、<code>stream/aiaec/graph_io_*.h</code>，共用程式 <code>stream/common/graph_io.h</code>），sample 依位置綁，不比對名稱（見<a href="../dfn2/reference/board.html#info">DFN2 板端整合</a>）。
@@ -229,7 +229,7 @@ RNNoise-ERB 為 24 byte、沒有 reserved 欄）當<b>陳舊 pool 閘</b>：<cod
 <code>time_order</code>、<code>freq_taps</code>、<code>conv_window_frames</code>、
 <code>score_window_frames</code>、<code>gru_layers</code>、<code>gru_hidden</code>、
 <code>state_tensor_count</code>），而且是<b>從剛建好的 graph 量出來</b>而不是手寫重述
-（<code>layout_version</code> 目前為 4，signal input 是 host 壓縮後的 planar 頻譜）。
+（<code>layout_version</code> 目前為 5，signal input 是 host 壓縮後的 planar 頻譜，head 是 host 上 ccm_up conv 的輸入）。
 其中 <code>conv_window_frames</code>、<code>score_window_frames</code>、<code>gru_layers</code>、<code>gru_hidden</code> 是模型內部，C 端不讀；
 讀 metadata 的 host 用 <code>deepvqe_prepost_descriptor_validate(&amp;grid, &amp;d)</code> 比對其餘欄位（<code>delay_depth</code> 只檢範圍）；板端 sample 不讀 <code>c_descriptor</code>，只依位置核對埠的數量、shape、格式與配對。
 Align-CRUSE 與 CAGCRN 分別提供 real mask 和 complex mask 的頻域合成 helper。</p>

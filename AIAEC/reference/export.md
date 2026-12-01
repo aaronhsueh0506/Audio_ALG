@@ -110,9 +110,32 @@ on its own state.
       --checkpoint checkpoint.pth \
       --output output/model.onnx --verify
 
+The DeepVQE-S graph ends at the input of the model's last conv (`ccm_up`), ONNX
+`/Add_5_output_0`, shaped `[1, 32, N, (bins + 1) / 2]`, and carries 15 state
+tensors (no ccm_up history state); the host runs the conv. Every export
+(`export_onnx.py`, and `inference.py calib`, which exports the graph too) writes
+the conv's weights beside the graph as `<graph stem>.ccm_up.bin`: int32 36,
+32, 4, 3, then 13824 float32 in `[output][head channel][time oldest first][frequency]`
+order with the three-vector map folded in, and nothing after. The graph's
+metadata JSON records it as `host_weights.ccm_up` (file, shape, sha256). On
+the board it goes next to the graph as `deepvqes/ccm_up.bin`
+(`stream/aiaec/deepvqe_ccm_up_file.h` loads it for `AiaecConfig.ccm_up_weights`).
+It must come from the same export as the graph: nothing on the board checks the
+pairing, the JSON hash does. An equalized checkpoint (`equalize.py`) exports
+both from the new checkpoint.
+
 DeepVQE-S has `check_export.py`, which runs one recording through the
-trained model and through the exported graph in FP32 and prints how far apart
-they are (see `DeepVQE_S/README.md`).
+trained model and through the exported graph in FP32, followed by the host
+conv built from the weights file exported beside the graph (its sha256 is
+checked against the JSON), and prints how far apart they are (see
+`DeepVQE_S/README.md`). With `--calib ARTIFACT [--bits 16]` it also rounds the
+graph's head to a min/max grid over its range on that calibration artifact's
+frames and reports the taps and enhanced error in dB and the per-frame taps
+cosine (median and the five lowest frames, with the taps RMS and the error
+RMS): what the head's own rounding costs after the host conv. It is a
+measurement and does not affect the exit status. The board's per-layer tool
+ends at `Add_5`; the taps exist only on the host, and this option estimates
+them.
 
 DeepVQE-S also has `equalize.py`, an optional cross-layer equalization of
 the checkpoint for 8-bit weights. Export and calibrate from the checkpoint it

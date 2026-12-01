@@ -6,7 +6,8 @@
  *   - a clean run commits: generation unchanged; STREAM_RUN_NOT_STARTED leaves the state and the generation alone and
  *     gives N zero frames; any other status, a refused validate_run and a non-finite enhanced bin each restart the
  *     registered state and advance the generation exactly once, and give N zero frames;
- *   - the frames of a committed call equal hand-driven CCM calls in slot order over the raw mic spectra passed in;
+ *   - the frames of a committed call equal hand-driven ccm_up + CCM calls in slot order over the head and the raw mic spectra
+ *     passed in (dense weights, a varying head); a restart empties the ccm_up window and the CCM ring;
  *   - an overflow in frame k > 0 of a PCM call gives the PCM of a twin whose call failed (no frame < k reaches the ISTFT);
  *   - the head is NaN before every run, whatever the previous run wrote;
  *   - a NaN, +Inf or -Inf bin in any of the four _freq planes (first and last position) is DEEPVQE_STREAM_ERR_RANGE with
@@ -19,12 +20,17 @@
 
 #include "deepvqe_stream.h"
 #include "stream_run.h"
+#include "../../tests/deepvqe_test_weights.h"
 
 static int g_fail;
 #define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); \
                                        fprintf(stderr, "\n"); ++g_fail; } } while (0)
 
 #define ELEMS 6
+
+/* Two weight sets: identity (head channel 0 = v gives v times the mic spectrum) for the lifecycle tables, dense for the
+ * comparison with the hand-driven conv. */
+static float g_identity[DEEPVQE_CCM_UP_WEIGHTS], g_dense[DEEPVQE_CCM_UP_WEIGHTS];
 
 typedef struct Row { int sr, fft, depth, n; } Row;
 static const Row ROWS[] = { { 16000, 256, 63, 1 }, { 16000, 256, 63, 8 }, { 48000, 1024, 47, 2 } };
@@ -46,7 +52,7 @@ typedef struct Rig {
 static uint32_t lcg_next(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s; }
 static float lcg_f(uint32_t *s) { return (float)(lcg_next(s) >> 9) / 4194304.0f - 1.0f; }
 
-static int rig_make(Rig *r, const Row *row, int freq_only) {
+static int rig_make_w(Rig *r, const Row *row, int freq_only, const float *weights) {
     DeepVqeGridSpec spec;
     DeepVqeStreamConfig cfg;
     DeepVqeStreamMemReq req;
@@ -58,6 +64,7 @@ static int rig_make(Rig *r, const Row *row, int freq_only) {
     memset(&cfg, 0, sizeof cfg);
     cfg.grid = r->g;
     cfg.freq_only = freq_only;
+    cfg.ccm_up_weights = weights;
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
         r->reg[id] = (float *)calloc(ELEMS, sizeof(float));
         if (!r->reg[id]) return -1;
@@ -74,6 +81,8 @@ static int rig_make(Rig *r, const Row *row, int freq_only) {
     r->plane = (size_t)r->g.n_bins * (size_t)row->n;
     return r->s ? 0 : -1;
 }
+
+static int rig_make(Rig *r, const Row *row, int freq_only) { return rig_make_w(r, row, freq_only, g_identity); }
 
 static void rig_free(Rig *r) {
     int id;
@@ -93,26 +102,25 @@ static int state_is_zero(const Rig *r) {
     return 1;
 }
 
-/* Device kinds: 0 clean, 1 a NaN tap, 2 a NaN in one registered buffer, 3 an overflowing enhanced bin in frame `frame`,
+/* Device kinds (identity weights: the head's channel 0 is the real centre tap): 0 clean, 1 a NaN head element, 2 a NaN in one registered buffer, 3 an overflowing enhanced bin in frame `frame`,
  * 4 nothing written, 5 as 3 with the overflow only in the imaginary plane. A clean run leaves a non-zero registered state.
- * The overflow is a taps value of 3e38 on PCM input and a mic bin of 3e38 under a tap of 2 on _freq input (make_call); kind 5
+ * The overflow is a head value of 3e38 on PCM input (a PCM spectrum has bins above 1.13) and a mic bin of 3e38 under a head value of 2 on _freq input (make_call); kind 5
  * has the _freq input only: the mic bin is imaginary, so the real plane stays finite. */
-enum { DEV_OK, DEV_NAN_TAP, DEV_NAN_STATE, DEV_OVERFLOW, DEV_UNWRITTEN, DEV_OVERFLOW_IM };
+enum { DEV_OK, DEV_NAN_HEAD, DEV_NAN_STATE, DEV_OVERFLOW, DEV_UNWRITTEN, DEV_OVERFLOW_IM };
 
 static void dev(const Rig *r, DeepVqeHopIO *io, int kind, int frame, int pcm) {
-    const size_t taps = io->outputs.taps_elements;
-    const size_t per_bin = (size_t)DEEPVQE_TIME_ORDER * DEEPVQE_FREQ_TAPS * 2u;
+    const size_t head = io->outputs.head_elements;
+    const size_t per_frame = (size_t)deepvqe_head_bins(r->g.n_bins);
     size_t i, k;
     int id;
     if (kind == DEV_UNWRITTEN) return;
-    for (i = 0; i < taps; ++i) io->outputs.taps[i] = 0.05f * (float)((long)(i * 13u % 19u) - 9) / 9.0f + (i % per_bin == 8u ? 0.5f : 0.0f);
+    deepvqe_test_fill_head(io->outputs.head, head, r->g.frames_per_call, r->g.n_bins, 0.5f);
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id)
         for (k = 0; k < io->outputs.state_elements[id]; ++k) io->outputs.state_out[id][k] = 0.25f + 0.01f * (float)id;
-    if (kind == DEV_NAN_TAP) io->outputs.taps[taps / 2u] = NAN;
+    if (kind == DEV_NAN_HEAD) io->outputs.head[head / 2u] = NAN;
     if (kind == DEV_NAN_STATE) io->outputs.state_out[DEEPVQE_STATE_H_GRU][1] = NAN;
     if (kind == DEV_OVERFLOW || kind == DEV_OVERFLOW_IM) {
-        const size_t base = ((size_t)frame * (size_t)r->g.n_bins + 3u) * per_bin;
-        for (i = 0; i < 9u; ++i) io->outputs.taps[base + 2u * i] = pcm ? 3.0e38f : 2.0f;
+        for (i = 0; i < per_frame; ++i) io->outputs.head[(size_t)frame * per_frame + i] = pcm ? 3.0e38f : 2.0f;
     }
 }
 
@@ -194,7 +202,7 @@ static long one_call(Rig *r, const Call *c, int pcm, int status, int kind, int f
     size_t k;
     int nan_head = 1;
     if (pre(r, c, pcm, &io) != 1) { *rc = -9; return 0; }
-    for (k = 0; k < io.outputs.taps_elements; ++k) nan_head &= isnan(io.outputs.taps[k]) != 0;
+    for (k = 0; k < io.outputs.head_elements; ++k) nan_head &= isnan(io.outputs.head[k]) != 0;
     CHECK(nan_head, "the head is not NaN before the run");
     if (status != STREAM_RUN_NOT_STARTED) dev(r, &io, kind, frame, pcm);
     *rc = post(r, pcm, status, o);
@@ -204,7 +212,7 @@ static long one_call(Rig *r, const Call *c, int pcm, int status, int kind, int f
 static void failure_table(const Row *row, int freq_only, int pcm, const char *label) {
     static const struct { int status, kind, delta, zero_out, state_zero; const char *what; } T[] = {
         { STREAM_RUN_OK, DEV_OK, 0, 0, 0, "clean run" },
-        { STREAM_RUN_OK, DEV_NAN_TAP, 1, 1, 1, "refused: a NaN tap" },
+        { STREAM_RUN_OK, DEV_NAN_HEAD, 1, 1, 1, "refused: a NaN tap" },
         { STREAM_RUN_OK, DEV_NAN_STATE, 1, 1, 1, "refused: a NaN state element" },
         { STREAM_RUN_OK, DEV_UNWRITTEN, 1, 1, 1, "refused: nothing written (the head stayed NaN)" },
         { STREAM_RUN_OK, DEV_OVERFLOW, 1, 1, 1, "refused: an enhanced bin overflows" },
@@ -212,7 +220,7 @@ static void failure_table(const Row *row, int freq_only, int pcm, const char *la
         { STREAM_RUN_NOT_STARTED, DEV_OK, 0, 1, 0, "not started" },
         { STREAM_RUN_FAILED, DEV_OK, 1, 1, 1, "failed" },
         { 12345, DEV_OK, 1, 1, 1, "odd status" },
-        { STREAM_RUN_FAILED, DEV_NAN_TAP, 1, 1, 1, "failed with a NaN tap: one restart" }
+        { STREAM_RUN_FAILED, DEV_NAN_HEAD, 1, 1, 1, "failed with a NaN tap: one restart" }
     };
     Rig r;
     Call c;
@@ -257,40 +265,62 @@ static void failure_table(const Row *row, int freq_only, int pcm, const char *la
     free(buf); free(pc);
 }
 
-/* The N output frames of a committed call equal N hand-driven CCM calls, in slot order, over the raw mic spectra the caller
- * passed in (the ring carries across calls): a stream that ran the slots out of order, or took another spectrum as the raw
- * mic, differs. */
+/* The N output frames of a committed call equal N hand-driven ccm_up + CCM calls, in slot order, over the head and the raw mic
+ * spectra passed in (the window and the ring carry across calls; dense weights and a varying head, so every tap follows every
+ * head channel and window frame): a stream that ran the slots out of order, took another spectrum as the raw mic, mis-strided
+ * the head or kept a stale window differs. A restart (a failed run, a reset) empties the window and the ring: the calls after it
+ * equal a freshly reset hand-driven pair. */
 static void commit_equals_ccm(const Row *row, int freq_only, const char *label) {
     Rig r;
     Call c;
     Out o;
     DeepVqeCcmState ccm;
+    DeepVqeCcmUpState up;
     const size_t nb = (size_t)row->fft / 2u + 1u, taps_per_frame = nb * 18u;
     float *buf = (float *)calloc(nb * (size_t)row->n * 8u, sizeof(float));
     float *ring = (float *)calloc(2u * 3u * nb, sizeof(float));
+    float *window = (float *)calloc(deepvqe_ccm_up_window_floats((int)nb), sizeof(float));
+    float *conv = (float *)calloc(deepvqe_ccm_up_scratch_floats((int)nb), sizeof(float));
+    float *taps = (float *)calloc((size_t)row->n * taps_per_frame, sizeof(float));
     int call, k, real = 0;
-    if (!buf || !ring || rig_make(&r, row, freq_only) != 0) exit(2);
+    if (!buf || !ring || !window || !conv || !taps || rig_make_w(&r, row, freq_only, g_dense) != 0) exit(2);
     memset(&c, 0, sizeof c);
     c.mr = buf; c.mi = buf + r.plane; c.fr = buf + 2u * r.plane; c.fi = buf + 3u * r.plane;
     o.re = buf + 4u * r.plane; o.im = buf + 5u * r.plane; o.pcm = NULL;
-    if (deepvqe_ccm_init(&ccm, r.g.n_bins, ring, ring + 3u * nb) != 0) exit(2);
-    for (call = 0; call < 4; ++call) {
+    if (deepvqe_ccm_init(&ccm, r.g.n_bins, ring, ring + 3u * nb) != 0 ||
+        deepvqe_ccm_up_init(&up, r.g.n_bins, g_dense, window, conv) != 0) exit(2);
+    for (call = 0; call < 7; ++call) {
         DeepVqeHopIO io;
         float *want_re = buf + 6u * r.plane, *want_im = buf + 7u * r.plane;
+        const size_t hb = (size_t)deepvqe_head_bins(r.g.n_bins);
+        const int restart = call == 4 || call == 6;   /* call 4 fails, call 6 follows a reset */
+        size_t i;
+        if (call == 6) { deepvqe_stream_reset(r.s); deepvqe_ccm_up_reset(&up); deepvqe_ccm_reset(&ccm); }
         make_call(&r, &c, 500 + call, -1);
         CHECK(pre(&r, &c, 0, &io) == 1, "%s: pre", label);
         dev(&r, &io, DEV_OK, 0, 0);
-        for (k = 0; k < row->n; ++k)
-            deepvqe_ccm_process(&ccm, c.mr + (size_t)k * nb, c.mi + (size_t)k * nb, io.outputs.taps + (size_t)k * taps_per_frame,
+        for (i = 0; i < io.outputs.head_elements; ++i)
+            io.outputs.head[i] = 0.5f * sinf(0.37f * (float)i + 1.3f * (float)call) + 0.1f;
+        for (k = 0; k < row->n; ++k) {
+            deepvqe_ccm_up_process(&up, io.outputs.head + (size_t)k * hb, (size_t)row->n * hb, taps);
+            deepvqe_ccm_process(&ccm, c.mr + (size_t)k * nb, c.mi + (size_t)k * nb, taps,
                                 want_re + (size_t)k * nb, want_im + (size_t)k * nb);
-        CHECK(post(&r, 0, STREAM_RUN_OK, &o) == 1, "%s: post", label);
+        }
+        CHECK(post(&r, 0, call == 4 ? STREAM_RUN_FAILED : STREAM_RUN_OK, &o) == 1, "%s: post", label);
+        if (call == 4) {   /* the failed call gives N zero frames; the restart empties both hand-driven states */
+            CHECK(all_zero_f(o.re, r.plane) && all_zero_f(o.im, r.plane), "%s: a failed call gave a non-zero spectrum", label);
+            deepvqe_ccm_up_reset(&up);
+            deepvqe_ccm_reset(&ccm);
+            continue;
+        }
         CHECK(memcmp(o.re, want_re, r.plane * sizeof(float)) == 0 && memcmp(o.im, want_im, r.plane * sizeof(float)) == 0,
-              "%s: call %d differs from the hand-driven CCM", label, call);
+              "%s: call %d differs from the hand-driven ccm_up + CCM%s", label, call,
+              restart ? " (a restart did not empty the window or the ring)" : "");
         real += !all_zero_f(o.re, r.plane);
     }
-    CHECK(real == 4, "%s: the reference is silent", label);
+    CHECK(real == 6, "%s: the reference is silent", label);
     rig_free(&r);
-    free(buf); free(ring);
+    free(buf); free(ring); free(window); free(conv); free(taps);
 }
 
 /* PCM: an overflow in frame k of a batched call gives the PCM of a twin whose call failed, and so does every call after it. */
@@ -390,6 +420,8 @@ static void range_refusal(const Row *row, int freq_only, const char *label) {
 
 int main(void) {
     size_t i;
+    deepvqe_test_identity_weights(g_identity);
+    deepvqe_test_dense_weights(g_dense);
     for (i = 0; i < sizeof ROWS / sizeof ROWS[0]; ++i) {
         char label[96];
         int fo;

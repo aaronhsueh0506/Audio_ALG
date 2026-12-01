@@ -129,7 +129,7 @@ def test_frames_per_call_n_passes_in_place_contract_and_onnx_parity(n, tmp_path)
     assert metadata["output_frames_per_invocation"] == n
     assert "frames_per_call" not in metadata["c_descriptor"]
     assert metadata["input_schema"]["mic"][2] == n
-    assert metadata["output_schema"]["output"][1] == n
+    assert metadata["output_schema"]["output"][2] == n   # the head is NCTF
 
     loaded = onnx.load(path)
     count = validate_inplace_state_contract(

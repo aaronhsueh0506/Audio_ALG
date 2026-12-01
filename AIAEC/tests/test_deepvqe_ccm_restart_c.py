@@ -3,8 +3,9 @@
 ``DeepVqePrepost`` keeps the last TIME_ORDER raw microphone spectra in a ring
 that the CCM taps convolve over. Whenever the state generation advances (reset,
 a commit refused for a non-finite value, a failed call with a started run) the
-ring is emptied together with the registered state, so the next frame equals the
-Python model's cold start: an empty ring and a zero state. A bypassed call and
+ring and the ccm_up conv's window are emptied together with the registered
+state, so the next frame equals the Python model's cold start: an empty ring, an
+empty window and a zero state. A bypassed call and
 a failed call whose run never started do not advance the generation and keep
 the ring. The per-call order is the stream's, run by ``deepvqe_lifecycle_driver.h``
 (the ``dvl_*`` calls) over the per-frame functions.
@@ -12,8 +13,10 @@ the ring. The per-call order is the stream's, run by ``deepvqe_lifecycle_driver.
 Every equality below compares the frames after the restart with a freshly
 initialised instance fed the same frames (memcmp on fp32), and is paired with a
 check that the same frames after NO restart differ, so no case passes on a ring
-that does not matter. The accelerator stand-in is state dependent and uses every
-CCM tap, so a ring that kept an old spectrum shows in the output.
+that does not matter. The accelerator stand-in writes a state dependent head and the
+conv weights are dense, so every tap follows every head channel of every frame
+in the conv window, and the CCM applies the taps to the spectrum ring: a ring
+or a window that kept an old frame shows in the output.
 
 Cases of the one driver (argv: case, grid=<sample rate>,<n_fft>, n=<frames per call>):
 
@@ -43,6 +46,7 @@ _ROOT = os.path.join(_AIAEC_DIR, '..')
 _DEEPVQE_DIR = os.path.join(_ROOT, 'lib', 'aiaec', 'deepvqe_s')
 _STREAM_DIR = os.path.join(_ROOT, 'stream', 'aiaec', 'deepvqe_s')
 _COMMON_DIR = os.path.join(_ROOT, 'stream', 'common')
+_TEST_HELPER_DIR = os.path.join(_ROOT, 'stream', 'aiaec', 'tests')
 _AC_DIR = os.path.abspath(
     os.path.join(_THIS_DIR, '..', '..', '..', 'audiolib', 'common'))
 _AC_INCLUDE = os.path.join(_AC_DIR, 'include')
@@ -65,6 +69,7 @@ _DRIVER = r'''
 
 #include "deepvqe_lifecycle_driver.h"
 #include "deepvqe_stream.h"
+#include "deepvqe_test_weights.h"
 #include "stream_run.h"
 
 #define CHECK(x) do { if (!(x)) { \
@@ -75,7 +80,8 @@ _DRIVER = r'''
 #define BINS_MAX  513
 #define N_MAX     8
 #define ELEMS     8          /* registered state elements per tensor (the library knows only the count) */
-#define TAPS_MAX  (N_MAX * BINS_MAX * DEEPVQE_TIME_ORDER * DEEPVQE_FREQ_TAPS * 2)
+
+static float g_weights[DEEPVQE_CCM_UP_WEIGHTS];   /* dense: every tap follows every head channel and window frame */
 
 static DeepVqeGrid g_grid;
 #define BINS ((size_t)g_grid.n_bins)
@@ -95,6 +101,7 @@ static int inst_make(Inst *in, int has_state) {
     memset(in, 0, sizeof *in);
     in->has_state = has_state;
     if (deepvqe_prepost_config_defaults(&in->cfg, &g_grid) != 0) return -1;
+    in->cfg.ccm_up_weights = g_weights;
     for (id = 0; has_state && id < DEEPVQE_STATE_COUNT; ++id) {
         in->buf[id] = (float *)malloc(ELEMS * sizeof(float));
         if (!in->buf[id]) return -1;
@@ -115,8 +122,8 @@ static void inst_free(Inst *in) {
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) free(in->buf[id]);
 }
 
-/* The stand-in for the accelerator: every tap is nonzero and follows the current frames and, when a state is
- * registered, all sixteen state tensors (read whole before any is written); the state is written in place. */
+/* The stand-in for the accelerator: every head element is nonzero and follows the current frames and, when a state is
+ * registered, all fifteen state tensors (read whole before any is written); the state is written in place. */
 static void run_device(const DeepVqePrepostInputs *in, DeepVqePrepostOutputs *out) {
     double acc = 0.0;
     size_t i;
@@ -124,7 +131,7 @@ static void run_device(const DeepVqePrepostInputs *in, DeepVqePrepostOutputs *ou
     for (i = 0; i < in->spectrum_ri_elements; ++i) acc += (double)in->mic[i] + 0.5 * (double)in->far[i];
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id)
         for (i = 0; i < in->state_elements[id]; ++i) acc += 1e-2 * (double)in->state[id][i];
-    for (i = 0; i < out->taps_elements; ++i) out->taps[i] = (float)(0.2 * sin(acc + 0.37 * (double)i));
+    for (i = 0; i < out->head_elements; ++i) out->head[i] = (float)(0.2 * sin(acc + 0.37 * (double)i));
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id)
         for (i = 0; i < out->state_elements[id]; ++i)
             out->state_out[id][i] = (float)(0.5 * sin(acc + (double)id + 1e-2 * (double)i));
@@ -168,7 +175,7 @@ static int do_batch(Inst *in, long batch, Mode mode, Out *out) {
     if (mode != M_FAIL_IDLE) run_device(&inputs, &outputs);
     if (mode == M_REFUSE) {
         if (in->has_state) outputs.state_out[DEEPVQE_STATE_H_GRU][1] = NAN;
-        else outputs.taps[outputs.taps_elements / 3u] = NAN;
+        else outputs.head[outputs.head_elements / 3u] = NAN;
     }
     switch (mode) {
     case M_COMMIT:     CHECK(dvl_frame_finish(in->p) == 0); break;
@@ -306,7 +313,7 @@ static int case_reset(void) {
 
 /* ---- the _freq entries of the stream (N == 1, spectrum only) ---- */
 
-static float s_buf[2][DEEPVQE_STATE_COUNT][ELEMS];   /* each stream registers its own sixteen tensors */
+static float s_buf[2][DEEPVQE_STATE_COUNT][ELEMS];   /* each stream registers its own fifteen tensors */
 
 static DeepVqeStream *stream_make(int which, void *pool_out[1]) {
     DeepVqeStreamConfig cfg;
@@ -316,6 +323,7 @@ static DeepVqeStream *stream_make(int which, void *pool_out[1]) {
     memset(&cfg, 0, sizeof cfg);
     cfg.grid = g_grid;
     cfg.freq_only = 1;
+    cfg.ccm_up_weights = g_weights;
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
         cfg.state[id] = s_buf[which][id];
         cfg.state_elements[id] = ELEMS;
@@ -383,6 +391,7 @@ int main(int argc, char **argv) {
     CHECK(deepvqe_grid_make(&g_grid, &spec) == DEEPVQE_GRID_OK);
     CHECK(g_grid.n_bins <= BINS_MAX && N <= N_MAX);
     dvl_use_grid(N, g_grid.n_bins);
+    deepvqe_test_dense_weights(g_weights);
     if (strcmp(argv[1], "refused") == 0) return case_refused();
     if (strcmp(argv[1], "fail") == 0) return case_fail();
     if (strcmp(argv[1], "notstarted") == 0) return case_notstarted();
@@ -425,7 +434,7 @@ def _build(tmp_path_factory, audio_common_lib, name, *flags):
          '-Wall', '-Wextra', '-Wpedantic', '-Werror', '-ffp-contract=off',
          '-fno-math-errno', *flags,
          '-I', _DEEPVQE_DIR, '-I', _STREAM_DIR, '-I', _COMMON_DIR, '-I', _THIS_DIR,
-         '-I', _AC_INCLUDE, '-I', _AC_DIR,
+         '-I', _TEST_HELPER_DIR, '-I', _AC_INCLUDE, '-I', _AC_DIR,
          str(source), *_SOURCES, audio_common_lib, '-lm',
          '-o', str(executable)],
         check=True, capture_output=True,
