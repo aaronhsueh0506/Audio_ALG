@@ -37,10 +37,12 @@ def _save(nodes, inputs, outputs, inits, path, props=None):
     return str(path)
 
 
-def _graph(path, out='h_out', handoff=False):
+def _graph(path, out='h_out', handoff=False, gain=1.0, layout=False):
     """z = Relu(x) + mean(h) (the head); cat = Concat(0.01 x, 50 Relu(x));
-    ``out`` = Concat(h[:, 1:], mean(x) + 0.1), the state h continues
-    (named in a ``state_handoff`` metadata entry with ``handoff``)."""
+    ``out`` = ``gain`` * Concat(h[:, 1:], mean(x) + 0.1), the state h
+    continues (named in a ``state_handoff`` metadata entry with
+    ``handoff``); a ``gain`` other than 1 is a Mul no sharing rule
+    crosses (``hg``, behind an Identity with ``layout``)."""
     f = TensorProto.FLOAT
     nodes = [
         helper.make_node('Relu', ['x'], ['y']),
@@ -52,9 +54,17 @@ def _graph(path, out='h_out', handoff=False):
         helper.make_node('ReduceMean', ['x'], ['xm'], axes=[1], keepdims=1),
         helper.make_node('Add', ['xm', 'bias'], ['xb']),
         helper.make_node('Slice', ['h', 'one', 'two', 'axis'], ['tail']),
-        helper.make_node('Concat', ['tail', 'xb'], [out], axis=1),
     ]
-    inits = [numpy_helper.from_array(np.float32(TINY), 'tiny'),
+    if gain == 1.0:
+        nodes.append(helper.make_node('Concat', ['tail', 'xb'], [out], axis=1))
+    else:
+        nodes += [helper.make_node('Concat', ['tail', 'xb'], ['hc'], axis=1),
+                  helper.make_node('Mul', ['hc', 'gain'],
+                                   ['hg' if layout else out])]
+        if layout:
+            nodes.append(helper.make_node('Identity', ['hg'], [out]))
+    inits = [numpy_helper.from_array(np.float32(gain), 'gain'),
+             numpy_helper.from_array(np.float32(TINY), 'tiny'),
              numpy_helper.from_array(np.float32(LARGE), 'large'),
              numpy_helper.from_array(np.float32(BIAS), 'bias')] + [
         numpy_helper.from_array(np.array([v], dtype=np.int64), name)
@@ -69,15 +79,17 @@ def _graph(path, out='h_out', handoff=False):
                  {'state_handoff': json.dumps({'h': out})} if handoff else None)
 
 
-def _stream(x, sources=2):
+def _stream(x, sources=2, gain=1.0):
     """The state h each frame of ``x`` records, as a capture carries it:
     zero at the start of each source."""
     h = np.zeros((len(x), 1, 2), dtype=np.float32)
     per = len(x) // sources
+    gain = np.float32(gain)
     for t in range(len(x)):
         if t % per:
-            h[t, 0, 0] = h[t - 1, 0, 1]
-            h[t, 0, 1] = x[t - 1].mean(dtype=np.float32) + np.float32(BIAS)
+            h[t, 0, 0] = gain * h[t - 1, 0, 1]
+            h[t, 0, 1] = gain * (x[t - 1].mean(dtype=np.float32)
+                                 + np.float32(BIAS))
     return h
 
 
@@ -89,14 +101,14 @@ def _x(seed=0, sources=2):
     return x
 
 
-def _artifact(tmp_path, name, x, h=None, sources=2, **graph):
+def _artifact(tmp_path, name, x, h=None, sources=2, gain=1.0, **graph):
     out = tmp_path / (name + '.npz')
-    h = _stream(x, sources) if h is None else h
+    h = _stream(x, sources, gain) if h is None else h
     write_calibration_artifact(
         out, {'x': x, 'h': h},
         {'frames': len(x),
          'source_files': ['s%d.wav' % k for k in range(sources)]}, 'npz')
-    _graph(tmp_path / (name + '.onnx'), **graph)
+    _graph(tmp_path / (name + '.onnx'), gain=gain, **graph)
     return ca.load_artifact(str(out))
 
 
@@ -143,6 +155,7 @@ def test_a_wide_width_keeps_the_float_result(tmp_path):
     assert check.own.min() > 1 - 1e-6
     assert check.stream.min() > 1 - 1e-6
     assert check.clip.max() == 0
+    assert 'sensitivity' not in result
     bound = 1e-5 * result['rms'].max()
     assert check.err.max() < bound and check.stream_err.max() < bound
 
@@ -223,6 +236,77 @@ def test_the_report_lists_the_largest_errors_of_the_wider_copy(tmp_path,
     assert '%9.3g %9.3g' % (rms[j, c], main.err[j, c]) in row
 
 
+def test_each_range_group_alone_moves_the_head_by_its_own_error(tmp_path,
+                                                                capsys):
+    x = _x()
+    art = _artifact(tmp_path, 'pool', x)
+    result = _run(art, bits=(4, 8), share=False, sensitivity=True)
+    sens = result['sensitivity']
+    assert sens['bits'] == 8
+    r = _check(result, '8-bit').ranges
+    by = {frozenset(members): sens['err'][g]
+          for g, members in enumerate(sens['groups'])}
+
+    def q(name, value):
+        return ca.quantize(value, r.lo[name], r.hi[name], 8, r.scheme[name])
+
+    def frame_rms(value):
+        return np.sqrt((value ** 2).reshape(len(x), -1).mean(axis=1))
+
+    # z = Relu(x) + mean(h): the state pair alone moves every element of z
+    # by the change of the mean, x alone through the Relu.
+    h, xs = art.arrays['h'].astype(np.float64), x.astype(np.float64)
+    np.testing.assert_allclose(
+        by[frozenset({'h', 'h_out'})],
+        np.abs(q('h', h).mean(axis=(1, 2)) - h.mean(axis=(1, 2))),
+        rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(
+        by[frozenset({'x'})],
+        frame_rms(np.maximum(q('x', xs), 0) - np.maximum(xs, 0)),
+        rtol=1e-5, atol=1e-6)
+    assert by[frozenset({'x'})].max() > 0
+    # The head's own grid alone.
+    z = np.maximum(xs, 0) + h.mean(axis=2, keepdims=True)
+    np.testing.assert_allclose(by[frozenset({'z'})], frame_rms(q('z', z) - z),
+                               rtol=1e-5, atol=1e-6)
+    # Groups the head does not read cost it nothing.
+    for name in ('small', 'big', 'cat', 'xm', 'xb', 'tail'):
+        assert by[frozenset({name})].max() == 0
+    # The report lists the group of the largest error RMS first.
+    qs.print_report(result)
+    lines = capsys.readouterr().out.split('quantised alone')[1].splitlines()
+    alone = np.sqrt(np.mean(np.square(sens['err'], dtype=np.float64), axis=1))
+    assert lines[2].split()[0] == sens['groups'][int(alone.argmax())][0]
+    whole = np.mean(np.square(_check(result, '8-bit').err[:, _col(
+        result, 'z')], dtype=np.float64))
+    assert '%.1f%%' % (100 * alone.max() ** 2 / whole) in lines[2].split()
+    # Groups that cost nothing are not listed.
+    assert not any(line.split()[:1] == ['cat'] for line in lines)
+    # A group whose error is not finite comes first; a non-finite whole error
+    # gives no share.
+    small = next(g for g, members in enumerate(sens['groups'])
+                 if 'small' in members)
+    sens['err'][small, 3] = np.nan
+    _check(result, '8-bit').err[3, _col(result, 'z')] = np.nan
+    qs.print_report(result)
+    first = capsys.readouterr().out.split('quantised alone')[1].splitlines()[2]
+    assert first.split()[0] == 'small' and 'n/a' in first
+
+
+def test_sensitivity_groups_are_the_shared_ranges(tmp_path):
+    result = _run(_artifact(tmp_path, 'pool', _x()), bits=(8,),
+                  sensitivity=True)
+    sens = result['sensitivity']
+    assert sens['groups'] == list(result['checks'][0].ranges.groups.values())
+    by = {name: sens['err'][g] for g, members in enumerate(sens['groups'])
+          for name in members}
+    assert by['x'].max() > 0 and by['h'].max() > 0
+    # small, big and cat share a Concat range the head does not read.
+    assert {'small', 'big', 'cat'} <= next(
+        set(m) for m in sens['groups'] if 'cat' in m)
+    assert by['cat'].max() == 0
+
+
 def test_a_frame_past_the_range_is_clipped(tmp_path):
     x = _x()
     loud = x.copy()
@@ -274,6 +358,26 @@ def test_the_stream_carries_the_quantised_state(tmp_path):
     assert result['sources'][FRAMES + 2] == '%d s1.wav:2' % (FRAMES + 2)
 
 
+@pytest.mark.parametrize('layout', [False, True])
+@pytest.mark.parametrize('share', [True, False])
+def test_a_state_input_and_its_output_share_one_range(tmp_path, share,
+                                                      layout):
+    """The board binds the pair in place and refuses differing scales; here
+    a Mul keeps every sharing rule from joining them, and the largest output
+    is a source's last, which no recorded input carries."""
+    x = _x()
+    x[FRAMES - 1] = x[-1] = 2.0
+    result = _run(_artifact(tmp_path, 'gain', x, gain=3.0, layout=layout),
+                  bits=(8,), share=share)
+    r = result['checks'][0].ranges
+    # Behind an Identity the output is the Mul's value under another name.
+    tied = 'hg' if layout else 'h_out'
+    assert (r.lo['h'], r.hi['h']) == (r.lo[tied], r.hi[tied])
+    assert r.scheme['h'] == r.scheme[tied] == 'sym'
+    assert result['stream_broken'] is None
+    assert result['checks'][0].stream is not None
+
+
 def test_the_state_comes_from_the_state_handoff_metadata(tmp_path):
     named = _run(_artifact(tmp_path, 'named', _x(), out='h_next',
                            handoff=True), bits=(8,))
@@ -289,9 +393,13 @@ def test_frames_that_are_not_one_stream_get_no_stream_run(tmp_path):
     h = _stream(x)
     h[5, 0, 1] += 0.5
     broken = _run(_artifact(tmp_path, 'broken', x, h), bits=(8,))
-    assert broken['stream_broken'] == 5
+    assert broken['stream_broken'][:2] == (5, 'h')
     assert broken['checks'][0].stream is None
     assert broken['checks'][0].stream_err is None
+    # A recorded state off by float rounding still continues the stream.
+    noisy = _run(_artifact(tmp_path, 'noisy', x,
+                           _stream(x) * np.float32(1 + 1e-4)), bits=(8,))
+    assert noisy['stream_broken'] is None
     part = _run(_artifact(tmp_path, 'pool', x), bits=(8,), frames=[3, 4, 9])
     assert part['checks'][0].stream is None
     assert part['stream_broken'] is None
@@ -305,7 +413,7 @@ def test_the_command_line(tmp_path, capsys):
     cal, held = str(tmp_path / 'cal.npz'), str(tmp_path / 'held.npz')
     saved = tmp_path / 'out.npz'
     assert qs.main([cal, '--against', held, '--trim', '2', '--trim-only',
-                    'y', '--save', str(saved)]) == 0
+                    'y', '--sensitivity', '--save', str(saved)]) == 0
     text = capsys.readouterr().out
     assert 'output z' in text and '16-bit trimmed' in text
     assert 'stream' in text and 'y ' in text.split('trimmed ranges')[1]
@@ -314,6 +422,10 @@ def test_the_command_line(tmp_path, capsys):
     assert data['16bit_chain'].shape == (2 * FRAMES, len(data['names']))
     assert data['16bit_err'].shape == data['16bit_chain'].shape
     assert '8bit_trimmed_stream' in data and '8bit_trimmed_stream_err' in data
+    assert 'quantised alone (16-bit)' in text
+    groups = json.loads(str(data['sensitivity_groups']))
+    assert data['sensitivity_err'].shape == (len(groups), 2 * FRAMES)
+    assert int(data['sensitivity_bits']) == 16
     for argv in ([cal, '--trim-only', 'y'], [cal, '--trim', '60'],
                  [cal, '--trim', '1', '--trim-only', 'nothing'],
                  [cal, '--frames', '0:999']):
@@ -342,8 +454,9 @@ def test_a_pow2_state_group_stays_pow2(tmp_path):
     alone = _run(art, bits=(8,), scheme='pow2', share=False)['checks'][0]
     for name in ('h', 'tail', 'xb', 'h_out'):
         assert shared.scheme[name] == 'pow2'
-    assert alone.ranges.scheme['h'] == 'pow2'
-    assert alone.ranges.scheme['h_out'] == 'sym'
+    # Alone, the state pair still shares one grid, pow2 from the input.
+    assert alone.ranges.scheme['h'] == alone.ranges.scheme['h_out'] == 'pow2'
+    assert alone.ranges.scheme['xb'] == 'asym'
 
 
 def _single(tmp_path, nodes, out='y', outputs=None, opset=17):
@@ -359,6 +472,21 @@ def _single(tmp_path, nodes, out='y', outputs=None, opset=17):
     model.ir_version = 8 if opset >= 11 else 5
     onnx.save(model, str(tmp_path / 'one.onnx'))
     return ca.load_artifact(str(tmp_path / 'one.npz'))
+
+
+def test_an_empty_tensor_is_not_followed(tmp_path):
+    """An empty Slice output has no value to quantise or measure."""
+    const = [helper.make_node('Constant', [], [name],
+                              value=numpy_helper.from_array(
+                                  np.array([v], dtype=np.int64)))
+             for name, v in (('z0', 0), ('ax', 1))]
+    art = _single(tmp_path, const + [
+        helper.make_node('Slice', ['x', 'z0', 'z0', 'ax'], ['e']),
+        helper.make_node('Relu', ['x'], ['r']),
+        helper.make_node('Concat', ['r', 'e'], ['y'], axis=1)])
+    result = _run(art, bits=(8,))
+    assert 'e' not in result['names'] and 'y' in result['names']
+    assert result['checks'][0].chain.min() > 0.99
 
 
 def test_a_head_behind_a_layout_operator_and_a_graph_without_state(tmp_path,

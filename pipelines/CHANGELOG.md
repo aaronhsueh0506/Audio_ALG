@@ -3,18 +3,26 @@
 `Audio_ALG/pipelines`（含它建置的 `AINR`、`AIAEC` C 程式）的重要改動記錄在此，格式依
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。README 只寫現況，改動經過寫在這裡。
 
-## [Unreleased] — 2026-12-01 — PTQ: quant_sim reports the error as an amount
+## [Unreleased] — 2026-12-01 — PTQ: quant_sim reports the error as an amount and where it comes from
 
 - **`PTQ/quant_sim.py` prints the float RMS and the error.** Beside each cosine it gives the frame's float RMS and the RMS of the quantised copy's tensor minus the float one, in the tensor's units (`rms`, `err`; the stream run has its own error). On a frame whose values are near zero the cosine drops while the error stays small, so a frame the cosine flags can be told from one that loses audible content.
   - The output summary adds the float RMS (min / median / max) and the error RMS (median / 99th percentile / max) per width.
   - The tensor table gains the `rms` and `err` columns. Each frame on the list of where the loss starts shows the output's RMS and error and those of the first tensor below the cosine threshold. A second list gives the 5 frames of the output with the largest error, a non-finite error first.
   - `--save` adds `<width>_err` and, with a stream run, `<width>_stream_err`.
+- **`--sensitivity`: which ranges the output's error comes from.** For each group of tensors sharing one range, a copy with that group alone quantised on the widest grid of `--bits` runs every checked frame (recorded state inputs float unless the group holds them). The report lists the groups by the output's error RMS, its power as a share of the error with every group quantised, and the frame of the largest error; `--save` adds `sensitivity_err` (groups × frames), `sensitivity_groups` and `sensitivity_bits`.
+- **The stream run accepts a capture's float rounding.** A recorded state now continues the frame before when it is within 1e-2 (relative L2) of the float graph's output; the capture records the training framework's state and the replay runs ONNX Runtime on the optimised graph, so a trained model's large states failed the old `allclose` (rtol 1e-4) a few frames in. When a frame does not continue, the report names the state and the relative difference.
+- **A state input and the output that continues it share one range**, with or without `--no-share`; `--no-share` also keeps a layout operator's input and output on one range, so a state output behind an Identity or Reshape is tied to the tensor it repeats. The board binds the pair in place and `stream_check_ports()` refuses a pair whose scales differ, so the output's codes are the next frame's input. Before, a pair that no sharing rule joined (a recurrent cell between them) took two ranges, and the stream run skipped the output's grid on the way back.
 - **Tests.** `AINR/tests/test_quant_sim.py`:
   - the error equals an independent quantisation of the input and the tensor at 8 and 16 bits; on 8 bits, where every value rounds to zero and the cosine is lost, it is the whole float RMS, and on 16 bits it stays within the two grids' half steps;
   - a wide width leaves no error, in the stream run too;
   - the stream's error starts from the recorded state's; a broken stream has no stream error;
   - the largest-error list is ordered by the wider copy's error with a non-finite one first, and a table row shows its own tensor's RMS and error;
-  - the command line prints the new lines and saves the error.
+  - the command line prints the new lines and saves the error;
+  - a state pair that a Mul keeps apart, with the largest output at a source's last frame, shares one range with and without `--no-share`, and alone a pow2 pair stays pow2;
+  - an empty tensor is not followed;
+  - a state output behind an Identity shares the state input's range under `--no-share`; a recorded state off by float rounding continues the stream, and a broken one names its state;
+  - with shared ranges the sensitivity groups are the range groups, and a Concat group the head does not read costs nothing; a group with a non-finite error is listed first, a non-finite whole error gives no share, and groups that cost nothing are not listed;
+  - each group alone moves the head by its own error (the state pair through the mean, x through the Relu, the head's own grid; groups the head does not read by nothing), on the widest grid; the report lists the largest group first with its share.
 
 ## [Unreleased] — 2026-11-30 — PTQ: what min/max quantisation keeps, per tensor and frame
 

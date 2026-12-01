@@ -9,11 +9,14 @@ The calibration artifact is the one given to the converter. Every graph input
 and every float tensor inside the graph takes the range of the values it
 reaches over those frames, replayed through the float graph as the converter
 does (``calib_analyze.py``'s replay).  Tensors joined by a Concat, Slice,
-Split, Pad, Gather or a layout operator share one range, and a group holding
-a recurrent-state input or output uses a symmetric grid, since those ports
-need zero point 0 (``--no-share``: every tensor on its own grid).  The state
-inputs and the outputs that continue them are the graph's ``state_handoff``
-metadata (without it, each input with a ``<name>_out`` output).
+Split, Pad, Gather or a layout operator share one range (``--no-share``: only
+a layout operator's, which moves no value).  A state input and the output that continues it always share
+one range: the board binds the pair in place and refuses one whose scales
+differ, so the output's codes are the next frame's input.  A group holding a
+state port uses a symmetric grid, since those ports need zero point 0.  The
+state inputs and the outputs that continue them are the graph's
+``state_handoff`` metadata (without it, each input with a ``<name>_out``
+output).
 
 The frames checked are the calibration frames themselves, numbered as the
 artifact numbers them (a BIN file's index), or those of ``--against``.  Each
@@ -39,6 +42,14 @@ When the checked frames are one stream per source (a capture without
 output of the frame before), a second run carries the quantised copy's own
 state from frame to frame, so the error that circulates through the
 recurrent state is counted too (``stream``, with its own ``err``).
+
+``--sensitivity`` measures, for each group of tensors sharing one range,
+the output's error with that group alone quantised on the widest grid of
+``--bits`` (each frame on its recorded float state unless the group holds
+it, as ``chain``), and lists the groups by that error and its share of the
+``chain`` error with every group quantised: which ranges the output's loss
+comes from.  Error that circulates through the recurrent state (``stream``)
+is not attributed.
 
 ``--trim PCT`` repeats the check with each range set without the PCT % most
 extreme calibration frames on each side (``--trim-only`` names the tensors to
@@ -73,6 +84,8 @@ TOP = 15
 WORST_FRAMES = 5
 PROGRESS_FRAMES = 1000
 TRIM_SHOWN = 1e-3            # a trimmed range listed when it moves this much
+SENSITIVITY_PROGRESS = 10    # range groups between progress lines
+CONTINUE_TOL = 1e-2          # a recorded state this close continues a stream
 # Operators that move values unchanged: their data inputs (every input of a
 # Concat, the first of the others) and outputs share one scale.
 SHARE_OPS = frozenset(('Concat', 'Slice', 'Split', 'Pad', 'Gather')) \
@@ -99,10 +112,14 @@ class _Union:
         self.parent[self.find(a)] = self.find(b)
 
 
-def share_groups(graph, names):
-    """name -> id of the group of ``names`` that share one scale."""
+def share_groups(nodes, names, pairs):
+    """name -> id of the group of ``names`` that share one scale: each state
+    input with the output that continues it (``pairs``), and the tensors a
+    ``SHARE_OPS`` operator among ``nodes`` joins."""
     union = _Union()
-    for node in graph.node:
+    for state, out in pairs:
+        union.join(state, out)
+    for node in nodes:
         if node.op_type not in SHARE_OPS or not node.output:
             continue
         data = node.input if node.op_type == 'Concat' else node.input[:1]
@@ -267,11 +284,16 @@ def cosine(a, b, na):
     return float(a.ravel() @ b / np.sqrt(na * nb))
 
 
+def error_rms(a, b):
+    """The RMS of ``b - a`` (``a`` float64)."""
+    d = np.asarray(b, dtype=np.float64).ravel() - a.ravel()
+    return float(np.sqrt(d @ d / d.size))
+
+
 def compare(a, b, na):
-    """``cosine(a, b, na)`` and the RMS of ``b - a``."""
-    b = np.asarray(b, dtype=np.float64).ravel()
-    d = b - a.ravel()
-    return cosine(a, b, na), float(np.sqrt(d @ d / d.size))
+    """``cosine(a, b, na)`` and ``error_rms(a, b)``."""
+    b = np.asarray(b, dtype=np.float64)
+    return cosine(a, b, na), error_rms(a, b)
 
 
 def calibration_extremes(cal, graph_path):
@@ -352,7 +374,9 @@ class Check:
 
     def measure_stream(self, j, feed, values, norms, start):
         """The frame with this copy's own state from the frame before (the
-        recorded state at a source's first frame)."""
+        recorded state at a source's first frame).  The carried output is
+        quantised on entry, on the grid it shares with its output: the
+        board's in-place copy of the output's codes."""
         if not start and self.carry is not None:
             feed = dict(feed, **self.carry)
         got = self.session.run(self.stream_fetch, feed)
@@ -370,18 +394,28 @@ class Check:
                             np.inf)
 
 
-def _continues(feed, carry, pairs):
-    """Whether the recorded state inputs of a frame are the float graph's
-    state outputs of the frame before (to the capture's float precision)."""
-    return all(np.array_equal(feed[name], carry[name])
-               or np.allclose(feed[name], carry[name], rtol=1e-4, atol=1e-5)
-               for name, _ in pairs)
+def _discontinuity(feed, carry, pairs):
+    """(state input, relative L2 difference) of the first recorded state of a
+    frame that is not the float graph's state output of the frame before
+    within ``CONTINUE_TOL``, or None.  The capture records the training
+    framework's state and the replay is ONNX Runtime's, so a stream differs
+    only by float rounding; a frame of another stream differs by its size."""
+    for name, _ in pairs:
+        a = np.asarray(feed[name], dtype=np.float64)
+        b = np.asarray(carry[name], dtype=np.float64)
+        diff = float(np.linalg.norm(a - b))
+        scale = max(float(np.linalg.norm(a)), float(np.linalg.norm(b)))
+        if diff > CONTINUE_TOL * scale:
+            return name, diff / scale
+    return None
 
 
 def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
-        share=True, trim=0.0, trim_only=None, frames=None, progress=None):
+        share=True, trim=0.0, trim_only=None, frames=None, progress=None,
+        sensitivity=False):
     """Measure the frames of ``target`` (``frames``: indices, default all)
-    against ranges from ``cal``."""
+    against ranges from ``cal``; with ``sensitivity`` also each range
+    group's own share of the output's error (``group_sensitivity``)."""
     model = ca._load_graph(graph_path)
     feed_names = [name for name, _, _ in ca._graph_inputs(model)]
     frame_min, frame_max, layers = calibration_extremes(cal, graph_path)
@@ -394,8 +428,9 @@ def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
     pairs = state_pairs(model)
     state = [name for name, _ in pairs]
     ports = set(state) | {out for _, out in pairs}
-    groups = (share_groups(model.graph, quantised + sorted(ports)) if share
-              else {})
+    groups = share_groups([node for node in model.graph.node
+                           if share or node.op_type in ca.UNFOLLOWED_OPS],
+                          quantised + sorted(ports), pairs)
     port_groups = {groups.get(name, name) for name in ports}
     base = dict(ca._schemes(cal.names, set(state), scheme),
                 **{name: ca.LAYER_SCHEME for name in names})
@@ -412,9 +447,10 @@ def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
     sources = _frame_sources(target, index, starts, reliable)
     starts = set(starts)
     stream = frames is None and bool(pairs) and reliable
+    feeds = [{name: target.arrays[name][frame] for name in feed_names}
+             for frame in index]
     float_session = ca.make_session(ca.with_outputs(model, names))
-    first = float_session.run(names, {name: target.arrays[name][index[0]]
-                                      for name in feed_names})
+    first = float_session.run(names, feeds[0])
     odd = [name for name in cal.names
            if cal.arrays[name].dtype != np.float32] + [
         name for name, value in zip(names, first)
@@ -425,19 +461,23 @@ def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
     sets = [(False, ranges(0.0))] + ([(True, ranges(trim))] if trim else [])
     checks = [Check(b, grid, trimmed, model, quantised, names, len(index),
                     pairs, stream) for trimmed, grid in sets for b in bits]
+    heads = [_followed(model, value.name, set(names))
+             for value in model.graph.output]
+    head = next((name for name in heads if name), names[-1])
     fetch = names + [out for _, out in pairs if out not in names]
     rms = np.zeros((len(index), len(names)), dtype=np.float32)
     broken = carry = None
     for j, frame in enumerate(index):
-        feed = {name: target.arrays[name][frame] for name in feed_names}
+        feed = feeds[j]
         values = float_session.run(fetch, feed)
         layer = [value.astype(np.float64) for value in values[:len(names)]]
         norms = [float(value.ravel() @ value.ravel()) for value in layer]
         rms[j] = np.sqrt([n / value.size for n, value in zip(norms, layer)])
         start = int(frame) in starts
-        if stream and broken is None and carry is not None and not start \
-                and not _continues(feed, carry, pairs):
-            broken = int(frame)
+        if stream and broken is None and carry is not None and not start:
+            gap = _discontinuity(feed, carry, pairs)
+            if gap is not None:
+                broken = (int(frame),) + gap
         by_name = dict(zip(fetch, values))
         carry = {name: by_name[out] for name, out in pairs}
         for check in checks:
@@ -449,14 +489,65 @@ def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
     if broken is not None:
         for check in checks:
             check.stream = check.stream_err = None
-    heads = [_followed(model, value.name, set(names))
-             for value in model.graph.output]
-    return {'names': names, 'ops': list(layers['ops']),
-            'inputs': list(cal.names), 'frames': index, 'sources': sources,
-            'head': next((head for head in heads if head), names[-1]),
-            'checks': checks, 'rms': rms, 'stream_broken': broken,
-            'stateful': bool(pairs), 'trim_only': trim_only,
-            'calibration_frames': cal.frames}
+    result = {'names': names, 'ops': list(layers['ops']),
+              'inputs': list(cal.names), 'frames': index, 'sources': sources,
+              'head': head, 'checks': checks, 'rms': rms,
+              'stream_broken': broken, 'stateful': bool(pairs),
+              'trim_only': trim_only, 'calibration_frames': cal.frames}
+    if sensitivity:
+        main = widest(checks)
+        result['sensitivity'] = group_sensitivity(
+            model, feeds, main.ranges, main.bits, head,
+            _groups_line if progress else None)
+    return result
+
+
+def widest(checks):
+    """The untrimmed check of the widest grid."""
+    return max((c for c in checks if not c.trimmed), key=lambda c: c.bits)
+
+
+def group_sensitivity(model, feeds, ranges, bits, head, progress=None):
+    """Per range group (the tensors sharing one range): the RMS error of
+    ``head`` on each frame of ``feeds`` with that group alone quantised, the
+    frame's recorded state inputs float unless the group holds them.  A
+    group none of whose tensors ``head`` depends on is not run (zero)."""
+    graph = ca.with_outputs(model, [head])
+    plain = ca.make_session(graph)
+    float_head = [plain.run([head], feed)[0] for feed in feeds]
+    reach = _ancestors(model.graph, head)
+    groups = list(ranges.groups.values())
+    err = np.zeros((len(groups), len(feeds)), dtype=np.float32)
+    for g, members in enumerate(groups):
+        if progress and g and g % SENSITIVITY_PROGRESS == 0:
+            progress(g, len(groups))
+        if reach.isdisjoint(members):
+            continue
+        session = ca.make_session(quantised_graph(graph, ranges, members,
+                                                  bits))
+        fetch = [head + SUFFIX if head in members else head]
+        for j, feed in enumerate(feeds):
+            err[g, j] = error_rms(float_head[j], session.run(fetch, feed)[0])
+    return {'bits': bits, 'groups': groups, 'err': err}
+
+
+def _ancestors(graph, name):
+    """``name`` and every tensor it is computed from."""
+    producer = {out: node for node in graph.node for out in node.output}
+    seen, todo = set(), [name]
+    while todo:
+        item = todo.pop()
+        if item in seen:
+            continue
+        seen.add(item)
+        node = producer.get(item)
+        if node is not None:
+            todo.extend(value for value in node.input if value)
+    return seen
+
+
+def _groups_line(done, total):
+    print('  %d of %d range groups' % (done, total), flush=True)
 
 
 def _followed(model, name, names):
@@ -529,15 +620,15 @@ def print_report(result, below=DEFAULT_BELOW, top=TOP):
     if not result['stateful']:
         print('  (no stream run: the graph has no state input)')
     elif result['stream_broken'] is not None:
-        print('  (no stream run: at frame %d the recorded state does not '
-              'continue the frame before)' % result['stream_broken'])
+        print('  (no stream run: at frame %d the recorded %s differs from the '
+              'float graph\'s output of the frame before by %.3g of its size)'
+              % result['stream_broken'])
     elif checks[0].stream is None:
         print('  (no stream run: the frames are not one recorded stream per '
               'source, e.g. a --select artifact or --frames; pass --against '
               'with a capture of whole recordings)')
-    base = [c for c in checks if not c.trimmed]
-    main = max(base, key=lambda c: c.bits)
-    narrow = min(base, key=lambda c: c.bits)
+    main = widest(checks)
+    narrow = min((c for c in checks if not c.trimmed), key=lambda c: c.bits)
     steps = main.steps(rms)
     print()
     print('tensors, worst frame first (%s grid; "%s chain" = the same frame '
@@ -585,6 +676,8 @@ def print_report(result, below=DEFAULT_BELOW, top=TOP):
     for j in np.argsort(-np.where(np.isnan(err), np.inf, err),
                         kind='stable')[:listed]:
         print(frame_line(j))
+    if 'sensitivity' in result:
+        _print_sensitivity(result, main, col, top)
     trimmed = next((c.ranges for c in checks if c.trimmed), None)
     if trimmed is not None:
         full = main.ranges
@@ -612,6 +705,37 @@ def print_report(result, below=DEFAULT_BELOW, top=TOP):
           'range.')
 
 
+def _print_sensitivity(result, main, col, top):
+    """The range groups by the output error each causes alone."""
+    sens = result['sensitivity']
+    op = dict(zip(result['names'], result['ops']))
+    whole = float(np.mean(np.square(main.err[:, col], dtype=np.float64)))
+    power = np.mean(np.square(sens['err'], dtype=np.float64), axis=1)
+    print()
+    print('output %s error with one range group quantised alone (%d-bit): '
+          'error RMS over the frames, its power as a share of the error with '
+          'every group quantised (RMS %.3g; the shares need not add up to '
+          '100%%), the largest frame' % (result['head'], sens['bits'],
+                                         np.sqrt(whole)))
+    print('  %-40s %-10s %7s %-22s %9s %7s %9s  %s' % (
+        'group (first member)', 'op', 'members', 'range', 'err RMS', 'share',
+        'max err', 'frame'))
+    rank = np.where(np.isnan(power), np.inf, power)
+    for g in np.argsort(-rank, kind='stable')[:top]:
+        if rank[g] == 0:
+            break
+        members = sens['groups'][g]
+        first = members[0]
+        row = sens['err'][g]
+        j = int(np.argmax(np.where(np.isnan(row), np.inf, row)))
+        share = ('%6.1f%%' % (100 * power[g] / whole)
+                 if np.isfinite(whole) and whole > 0 else '    n/a')
+        print('  %-40s %-10s %7d %-22s %9.3g %s %9.3g  %s' % (
+            first[-40:], op.get(first, 'input')[:10], len(members),
+            '%.4g..%.4g' % (main.ranges.lo[first], main.ranges.hi[first]),
+            np.sqrt(power[g]), share, row[j], result['sources'][j]))
+
+
 def save(result, path):
     arrays = {'names': np.array(result['names']),
               'ops': np.array(result['ops']),
@@ -627,6 +751,11 @@ def save(result, path):
         if check.stream is not None:
             arrays[check.key + '_stream'] = check.stream
             arrays[check.key + '_stream_err'] = check.stream_err
+    if 'sensitivity' in result:
+        sens = result['sensitivity']
+        arrays['sensitivity_err'] = sens['err']
+        arrays['sensitivity_groups'] = np.array(json.dumps(sens['groups']))
+        arrays['sensitivity_bits'] = np.int64(sens['bits'])
     np.savez_compressed(path, **arrays)
 
 
@@ -663,7 +792,9 @@ def main(argv=None):
                         help='grid of the graph inputs (state inputs take '
                              'sym under asym), as calib_analyze.py')
     parser.add_argument('--no-share', action='store_true',
-                        help='every tensor on its own range')
+                        help='every tensor on its own range, except across '
+                             'a layout operator and between a state input and '
+                             'its output')
     parser.add_argument('--trim', type=float, default=0.0, metavar='PCT',
                         help='also check ranges set without the PCT %% most '
                              'extreme calibration frames on each side')
@@ -677,10 +808,15 @@ def main(argv=None):
                         help='cosine counted as a drop (default %(default)s)')
     parser.add_argument('--top', type=int, default=TOP,
                         help='tensors listed (default %(default)s)')
+    parser.add_argument('--sensitivity', action='store_true',
+                        help='also quantise each range group alone on the '
+                             'widest grid of --bits and list the groups by the '
+                             'output error each causes')
     parser.add_argument('--save', default=None, metavar='NPZ',
                         help='write every per-frame number here (per width: '
                              '_own, _chain, _err, _clip, _steps, and with a '
-                             'stream run _stream, _stream_err)')
+                             'stream run _stream, _stream_err; with '
+                             '--sensitivity sensitivity_err, _groups, _bits)')
     args = parser.parse_args(argv)
     if not 0 <= args.trim < 50:
         parser.error('--trim must be within 0..50')
@@ -701,7 +837,7 @@ def main(argv=None):
             cal.path, cal.frames, target.path, graph))
         result = run(cal, target, graph, args.bits, args.scheme,
                      not args.no_share, args.trim, trim_only, frames,
-                     ca.progress_line)
+                     ca.progress_line, args.sensitivity)
     print_report(result, args.below, args.top)
     if args.save:
         save(result, args.save)

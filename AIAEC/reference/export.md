@@ -68,7 +68,12 @@ for that frame (a range stretched by values elsewhere) or the frame goes past
 the range, and gives the frame's float RMS and the error's RMS in the tensor's
 units: on a frame whose values are near zero the cosine drops while the error
 stays small. A second list gives the frames of the output with the largest
-error. Capture the recordings to check without `--select` (`--frames`
+error. `--sensitivity` quantises each group of tensors that share one range
+alone and lists the groups by the output error each causes and its share of
+the error with all of them quantised: where the output's loss comes from,
+frame by frame on the recorded state (the stream run's circulating error is
+not attributed).
+Capture the recordings to check without `--select` (`--frames`
 large enough for all of them); then the quantised copy also runs as a stream
 on its own state.
 
