@@ -81,7 +81,13 @@ ELU model needs `--fuse-ops Elu`. `--channels NAMES` lists each channel's
 largest value and typical size for the named tensors: whether a few
 channels set a wide range, which a per-channel rescaling folded into the
 weights around the tensor would narrow, or every channel reaches it on a
-few frames.
+few frames. `--spikes FRAMES` lists, for each of those frames, the tensors
+whose largest |value| on it is far above their usual one (`--spike-ratio`,
+default 10 times), in graph order, and marks `start` where an event that
+sets a range may start (none of the tensors it reads is listed).
+A state input holds what the frame before wrote, so trace on a capture of
+whole recordings (`--against`), whose frames are consecutive, rather than
+on a `--select` artifact.
 Capture the recordings to check without `--select` (`--frames`
 large enough for all of them); then the quantised copy also runs as a stream
 on its own state.

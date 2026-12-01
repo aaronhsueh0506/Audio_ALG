@@ -746,3 +746,186 @@ def test_channels_on_the_command_line(tmp_path, capsys):
         with pytest.raises(SystemExit) as stop:
             qs.main(argv)
         assert stop.value.code == 2
+
+
+def _spike_graph():
+    """a = 3x, b = Relu(a), d = Relu(x - 10) (zero but on a frame past 10),
+    y = b + d."""
+    return [
+        _const('three', np.float32(3.0)),
+        _const('minus10', np.float32(-10.0)),
+        helper.make_node('Mul', ['x', 'three'], ['a']),
+        helper.make_node('Relu', ['a'], ['b']),
+        helper.make_node('Add', ['x', 'minus10'], ['c']),
+        helper.make_node('Relu', ['c'], ['d']),
+        helper.make_node('Add', ['b', 'd'], ['y'])]
+
+
+def test_spikes_list_the_tensors_an_event_reaches_in_graph_order(tmp_path,
+                                                                 capsys):
+    x = _x()
+    x[17, 0, 1] = 500.0     # an input event
+    x[20, 0, 2] = 10.5      # d leaves zero while c, which it reads, does not
+    x[25, 0, 3] = 10.000001  # d leaves zero by less than one grid step
+    art = _single(tmp_path, _spike_graph(), x=x)
+    result = _run(art, bits=(16,), spikes=[5, 17, 20, 25])
+    assert result['inputs'] + result['names'] == ['x', 'a', 'b', 'c', 'd',
+                                                  'y']
+    peak = result['spikes']['peak']
+    flat = x[:, 0].astype(np.float64)
+    np.testing.assert_allclose(peak[:, 0], np.abs(flat).max(axis=1))
+    np.testing.assert_allclose(peak[:, 1], 3 * np.abs(flat).max(axis=1),
+                               rtol=1e-6)
+    np.testing.assert_allclose(peak[:, 4], np.maximum(flat - 10, 0).max(
+        axis=1), rtol=1e-6)
+    qs.print_report(result)
+    text = capsys.readouterr().out.split('spikes: ')[1]
+    assert '  frame 5: 0 tensors' in text
+    rows = [line.split() for line in
+            text.split('  frame 17: 6 tensors')[1].splitlines()[2:8]]
+    assert [row[0] for row in rows] == ['x', 'a', 'b', 'c', 'd', 'y']
+    # Each row's peak, median and ratio, from the float64 values.
+    want = {'x': np.abs(flat), 'a': np.abs(3 * flat),
+            'b': np.maximum(3 * flat, 0), 'c': np.abs(flat - 10),
+            'd': np.maximum(flat - 10, 0)}
+    want['y'] = want['b'] + want['d']
+    for row in rows:
+        frame_peak = want[row[0]].max(axis=1)
+        median = np.median(frame_peak)
+        assert np.isclose(float(row[2]), frame_peak[17], rtol=1e-3)
+        assert np.isclose(float(row[3]), median, rtol=1e-3, atol=1e-9)
+        times = row[4][:-1]
+        if median == 0:     # d is zero on its median frame
+            assert times == 'inf'
+        else:
+            # Printed to 3 significant digits.
+            assert np.isclose(float(times), frame_peak[17] / median,
+                              rtol=5e-3)
+    # The input starts it; every other tensor reads a listed one.
+    assert rows[0][1] == 'input' and rows[0][-1] == 'start'
+    assert all(len(row) == 5 for row in rows[1:])
+    # On frame 20 d starts again: c, which it reads, is ordinary there.
+    late = {row[0]: row for row in (line.split() for line in text.split(
+        '  frame 20: ')[1].splitlines()[2:])
+            if row and row[0] in want}
+    assert 'c' not in late and late['d'][-1] == 'start'
+    assert late['x'][-1] == 'start' and 'start' not in late['y']
+    assert 0 < np.maximum(flat[25] - 10, 0).max()
+    tiny = text.split('  frame 25: ')[1].split('own above chain')[0]
+    assert '\n    d ' not in tiny and '\n    x ' in tiny
+    # Past --top, a start is still shown.
+    qs.print_report(result, top=1)
+    late = capsys.readouterr().out.split('  frame 20: ')[1].split(
+        '  frame 25: ')[0].splitlines()
+    assert [line.split()[0] for line in late[2:4]] == ['x', 'd']
+    assert late[3].split()[-1] == 'start' and late[4].startswith(
+        '    ... and')
+    # A higher ratio leaves the tensors that are zero on their median frame,
+    # and a non-finite peak counts as one, also on a tensor non-finite on
+    # most frames.
+    peak[5, 1] = np.nan
+    qs.print_report(result, spike_ratio=1e6)
+    text = capsys.readouterr().out.split('spikes: ')[1]
+    assert '  frame 17: 1 tensors' in text and '  frame 5: 1 tensors' in text
+    peak[:, 2] = np.nan
+    qs.print_report(result, spike_ratio=1e6)
+    assert '  frame 17: 2 tensors' in capsys.readouterr().out
+
+
+def test_a_fused_conv_passes_its_input_on_to_the_start_mark(tmp_path,
+                                                            capsys):
+    """The activation of a fused conv reads what the conv reads."""
+    x = _x()
+    x[17, 0, 1] = 500.0
+    art = _single(tmp_path, _conv_prelu(), x=x)
+    result = _run(art, bits=(16,), fuse=qs.FUSE_OPS, spikes=[17])
+    assert result['spikes']['reads']['a'] == ['x']
+    qs.print_report(result)
+    rows = [line.split() for line in capsys.readouterr().out.split(
+        '  frame 17: ')[1].splitlines()[2:]]
+    marks = {row[0]: row[-1] for row in rows if row and row[0] in ('x', 'a')}
+    assert marks['x'] == 'start' and marks['a'] != 'start'
+
+
+def test_spikes_name_the_output_a_state_input_holds(tmp_path, capsys):
+    x = _x()
+    x[9] = 100.0            # h holds its mean on frame 10
+    art = _artifact(tmp_path, 'pool', x)
+    result = _run(art, bits=(16,), spikes=[10])
+    qs.print_report(result)
+    text = capsys.readouterr().out.split('spikes: ')[1]
+    line = next(row for row in text.splitlines() if row.split()[:1] == ['h'])
+    assert line.endswith('start (holds h_out of the frame before)')
+    assert 'not one stream per source' not in text
+    # A part of whole recordings is still one stream; a selection is not.
+    part = _run(art, bits=(16,), frames=list(range(5, 15)), spikes=[10])
+    qs.print_report(part)
+    assert 'not one stream per source' not in capsys.readouterr().out
+    art.report['selection'] = {'kept_frames': len(x)}
+    picked = _run(art, bits=(16,), spikes=[10])
+    qs.print_report(picked)
+    assert 'not one stream per source' in capsys.readouterr().out
+
+
+def test_a_tensor_reading_an_untraced_input_is_not_a_start(tmp_path,
+                                                           capsys):
+    """g stays float (no PTQ), so it is not traced: r, which reads it, may
+    be driven by it and is not marked."""
+    x = _x()
+    g = np.zeros_like(x)
+    g[17] = 300.0
+    write_calibration_artifact(
+        tmp_path / 'g.npz', {'x': x, 'g': g},
+        {'frames': len(x), 'state_precision_policy': {'g': 'float32'}},
+        'npz')
+    f = TensorProto.FLOAT
+    _save([helper.make_node('Add', ['x', 'g'], ['r']),
+           helper.make_node('Relu', ['r'], ['y'])],
+          [helper.make_tensor_value_info(name, f, [1, 4])
+           for name in ('x', 'g')],
+          [helper.make_tensor_value_info('y', f, [1, 4])], [],
+          tmp_path / 'g.onnx')
+    art = ca.load_artifact(str(tmp_path / 'g.npz'))
+    result = _run(art, bits=(16,), spikes=[17])
+    assert result['inputs'] == ['x']
+    qs.print_report(result)
+    text = capsys.readouterr().out.split('  frame 17: ')[1]
+    assert text.startswith('2 tensors, 0 marked start')
+
+
+def test_spikes_need_checked_frames(tmp_path, capsys):
+    x = _x()
+    x[17, 0, 1] = 500.0
+    art = _single(tmp_path, _spike_graph(), x=x)
+    with pytest.raises(ValueError, match='not checked.*: 17'):
+        _run(art, bits=(8,), frames=[3, 4], spikes=[3, 17])
+    # Among --frames, a frame is found by its number.
+    part = _run(art, bits=(8,), frames=list(range(10, 40)), spikes=[17])
+    assert part['spikes']['rows'].tolist() == [7]
+    qs.print_report(part)
+    assert '  frame 17: 6 tensors' in capsys.readouterr().out
+
+
+def test_spikes_on_the_command_line(tmp_path, capsys):
+    x = _x()
+    x[17, 0, 1] = 500.0
+    _single(tmp_path, _spike_graph(), x=x)
+    path, saved = str(tmp_path / 'one.npz'), tmp_path / 'out.npz'
+    assert qs.main([path, '--spikes', '16:18', '--spike-ratio', '20',
+                    '--save', str(saved)]) == 0
+    text = capsys.readouterr().out
+    assert 'step and 20x that of' in text and '  frame 17: 6 tensors' in text
+    data = np.load(saved)
+    assert data['peak'].shape == (2 * FRAMES, 6)
+    assert data['peak_tensors'].tolist() == ['x', 'a', 'b', 'c', 'd', 'y']
+    with pytest.raises(SystemExit) as stop:
+        qs.main([path, '--spikes', '0:999'])
+    assert stop.value.code == 2
+    assert '--spikes must lie in 0..%d' % (2 * FRAMES - 1) in \
+        capsys.readouterr().err
+    for argv in ([path, '--spikes', ''], [path, '--spikes', '3',
+                                          '--spike-ratio', 'nan'],
+                 [path, '--spikes', '3', '--spike-ratio', '0']):
+        with pytest.raises(SystemExit) as stop:
+            qs.main(argv)
+        assert stop.value.code == 2

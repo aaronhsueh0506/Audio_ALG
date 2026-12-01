@@ -78,6 +78,18 @@ some frames, which only a narrower range (``--trim``) changes
 (``calib_analyze.py`` names a channel that holds a tensor's extremes over
 the pool; this sets the channels against the grid).
 
+``--spikes FRAMES`` (numbered as ``--frames``, among the checked frames)
+lists, for each of those frames, the quantised tensors whose largest |value|
+on it passes one step of their grid and ``--spike-ratio`` (default 10) times
+that of their median checked frame, in graph order with the inputs first,
+and marks ``start`` on one whose operands are all traced and none listed:
+where an event that sets a range may start (an operand whose peak an offset
+hides does not count as listed).  A state input holds what the frame
+before wrote (the report names
+that output), so an event that starts there began a frame earlier; the
+frames of a ``--select`` artifact are not consecutive, so trace one on a
+capture of whole recordings (``--against``).
+
 Not modelled: weights stay float, a fusion other than ``--fuse``'s,
 table-based activations, the gates inside a recurrent operator, and any rule
 of the converter beyond the range sharing above.  When the converter's cosine
@@ -110,6 +122,7 @@ TRIM_SHOWN = 1e-3            # a trimmed range listed when it moves this much
 SENSITIVITY_PROGRESS = 10    # range groups between progress lines
 CONTINUE_TOL = 1e-2          # a recorded state this close continues a stream
 CHANNEL_CUTS = (1, 2, 4, 8)  # largest channels scaled down, for --channels
+SPIKE_RATIO = 10.0           # --spikes: times the median frame's peak
 # Operators that move values unchanged: their data inputs (every input of a
 # Concat, the first of the others) and outputs share one scale.
 SHARE_OPS = frozenset(('Concat', 'Slice', 'Split', 'Pad', 'Gather')) \
@@ -351,8 +364,9 @@ def compare(a, b, na):
 
 def calibration_extremes(cal, graph_path, skip=frozenset()):
     """Per-frame minimum and maximum of every quantised input and every
-    followed tensor but ``skip`` over the calibration frames, and the names
-    and operator types of those tensors."""
+    followed tensor but ``skip`` over the calibration frames, the names and
+    operator types of those tensors, and the tensors each reads (through a
+    tensor of ``skip``, what that one reads)."""
     replay = ca._Replay(graph_path, cal.specs, cal.report, False)
     for a in range(0, cal.frames, ca.BLOCK):
         z = min(a + ca.BLOCK, cal.frames)
@@ -372,7 +386,14 @@ def calibration_extremes(cal, graph_path, skip=frozenset()):
         ops.append(op)
         frame_min[name] = layers['frame_min'][:, col].astype(np.float64)
         frame_max[name] = layers['frame_max'][:, col].astype(np.float64)
-    return frame_min, frame_max, names, ops
+    reads = dict(zip(layers['names'], layers['operands']))
+
+    def operands(items):
+        return [source for item in items for source in (
+            operands(reads[item]) if item in skip else [item])]
+
+    return frame_min, frame_max, names, ops, {
+        name: operands(reads[name]) for name in names}
 
 
 def state_pairs(model):
@@ -471,17 +492,25 @@ def _discontinuity(feed, carry, pairs):
 
 def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
         share=True, trim=0.0, trim_only=None, frames=None, progress=None,
-        sensitivity=False, fuse=None, channels=None):
+        sensitivity=False, fuse=None, channels=None, spikes=None):
     """Measure the frames of ``target`` (``frames``: indices, default all)
     against ranges from ``cal``; with ``sensitivity`` also each range
     group's own share of the output's error (``group_sensitivity``); with
     ``fuse`` (activation operator types) the outputs ``fused_outputs`` finds
     are not quantised; for each tensor of ``channels``, per frame and
-    channel (axis 1), the largest |value| and the mean square."""
+    channel (axis 1), the largest |value| and the mean square; with
+    ``spikes`` (frame numbers among those checked) every quantised tensor's
+    largest |value| per frame."""
+    index = (np.arange(target.frames) if frames is None
+             else np.asarray(frames, dtype=np.int64))
+    if spikes is not None and np.setdiff1d(spikes, index).size:
+        raise ValueError('--spikes names frames that are not checked '
+                         '(--frames): %s' % ', '.join(
+                             map(str, np.setdiff1d(spikes, index))))
     model = ca._load_graph(graph_path)
     feed_names = [name for name, _, _ in ca._graph_inputs(model)]
     fused = None if fuse is None else fused_outputs(model, fuse)
-    frame_min, frame_max, names, ops = calibration_extremes(
+    frame_min, frame_max, names, ops, reads = calibration_extremes(
         cal, graph_path, fused or frozenset())
     quantised = list(cal.names) + names
     watched = list(channels or ())
@@ -506,8 +535,6 @@ def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
         return Ranges.build(frame_min, frame_max, port_groups, groups, base,
                             cut, trim_only)
 
-    index = (np.arange(target.frames) if frames is None
-             else np.asarray(frames, dtype=np.int64))
     starts = ca.segment_starts(target, state) if state else [0]
     reliable = (len(starts) == len(target.report.get('source_files') or [])
                 and 'selection' not in target.report)
@@ -533,6 +560,8 @@ def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
     peak = {name: np.zeros((len(index), sample[name].shape[1]))
             for name in watched}
     ms = {name: np.zeros_like(peak[name]) for name in watched}
+    frame_peak = (None if spikes is None
+                  else np.zeros((len(index), len(quantised))))
     sets = [(False, ranges(0.0))] + ([(True, ranges(trim))] if trim else [])
     checks = [Check(b, grid, trimmed, model, quantised, names, len(index),
                     pairs, stream) for trimmed, grid in sets for b in bits]
@@ -562,6 +591,9 @@ def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
                                        -value.min(axis=axes))
             ms[name][j] = np.mean(np.square(value, dtype=np.float64),
                                   axis=axes)
+        if frame_peak is not None:
+            frame_peak[j] = [max(value.max(), -value.min()) for value in
+                             [feed[name] for name in cal.names] + layer]
         for check in checks:
             check.measure(j, feed, layer, norms)
             if stream and broken is None:
@@ -579,7 +611,12 @@ def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
               'channels': {name: (peak[name], ms[name]) for name in watched},
               'extent': {name: (float(frame_min[name].min()),
                                 float(frame_max[name].max()))
-                         for name in frame_min} if watched else {}}
+                         for name in frame_min} if watched else {},
+              'spikes': None if frame_peak is None else {
+                  'rows': np.flatnonzero(np.isin(index, spikes)),
+                  'peak': frame_peak, 'reads': reads,
+                  'pairs': dict(pairs),
+                  'consecutive': reliable and broken is None}}
     if sensitivity:
         main = widest(checks)
         result['sensitivity'] = group_sensitivity(
@@ -667,7 +704,8 @@ def _frame_sources(art, index, starts, reliable):
 # Report
 # --------------------------------------------------------------------------
 
-def print_report(result, below=DEFAULT_BELOW, top=TOP):
+def print_report(result, below=DEFAULT_BELOW, top=TOP,
+                 spike_ratio=SPIKE_RATIO):
     names, ops, checks = result['names'], result['ops'], result['checks']
     head = result['head']
     col = names.index(head)
@@ -771,6 +809,8 @@ def print_report(result, below=DEFAULT_BELOW, top=TOP):
         _print_sensitivity(result, main, col, top)
     if result['channels']:
         _print_channels(result, main, top)
+    if result['spikes'] is not None:
+        _print_spikes(result, main, spike_ratio, top)
     trimmed = next((c.ranges for c in checks if c.trimmed), None)
     if trimmed is not None:
         full = main.ranges
@@ -876,6 +916,58 @@ def _print_channels(result, main, top):
           'too.)')
 
 
+def _print_spikes(result, main, ratio, top):
+    """Per frame of --spikes: the tensors, in graph order, whose largest
+    |value| on it passes one step of their grid (``main``'s) and ``ratio``
+    times that of their median frame (a non-finite one always), marking
+    ``start`` on one whose operands are all traced and none listed; the
+    ``top`` first and every ``start``."""
+    spikes = result['spikes']
+    names = result['inputs'] + result['names']
+    op = dict(zip(result['names'], result['ops']))
+    traced = set(names)
+    peak = np.where(np.isnan(spikes['peak']), np.inf, spikes['peak'])
+    median = np.median(peak, axis=0)
+    step = np.array([main.ranges.levels(name, main.bits)[0]
+                     for name in names])
+    hit = (peak > step) & (peak >= ratio * median)
+    print()
+    print('spikes: the tensors whose largest |value| on the frame passes one '
+          '%s step and %gx that of their median frame over the %d checked '
+          'frames, in graph order (inputs first); "start": every tensor it '
+          'reads is traced and none is listed, so an event may start there'
+          % (main.label, ratio, len(peak)))
+    if result['stateful'] and not spikes['consecutive']:
+        print('  (the frames of this artifact are not one stream per '
+              'source: the frame before a listed one may not be the frame a '
+              'state input holds)')
+    for j in spikes['rows']:
+        found = np.flatnonzero(hit[j])
+        listed = {names[k] for k in found}
+        starts = {k for k in found
+                  if set(spikes['reads'].get(names[k], ())) <= traced
+                  and listed.isdisjoint(spikes['reads'].get(names[k], ()))}
+        shown = [k for n, k in enumerate(found) if n < top or k in starts]
+        print('  frame %s: %d tensors, %d marked start' % (
+            result['sources'][j], found.size, len(starts)))
+        if shown:
+            print('    %-40s %-10s %10s %10s %10s' % (
+                'tensor', 'op', 'peak', 'median', 'times'))
+        for k in shown:
+            name = names[k]
+            times = (peak[j, k] / median[k]
+                     if np.isfinite(peak[j, k]) and median[k] > 0 else np.inf)
+            note = 'start' if k in starts else ''
+            if name in spikes['pairs']:
+                note += ' (holds %s of the frame before)' % (
+                    spikes['pairs'][name])
+            print('    %-40s %-10s %10.4g %10.4g %9.3gx  %s' % (
+                name[-40:], op.get(name, 'input')[:10], peak[j, k],
+                median[k], times, note.strip()))
+        if found.size > len(shown):
+            print('    ... and %d more' % (found.size - len(shown)))
+
+
 def save(result, path):
     arrays = {'names': np.array(result['names']),
               'ops': np.array(result['ops']),
@@ -899,6 +991,10 @@ def save(result, path):
         arrays['sensitivity_err'] = sens['err']
         arrays['sensitivity_groups'] = np.array(json.dumps(sens['groups']))
         arrays['sensitivity_bits'] = np.int64(sens['bits'])
+    if result['spikes'] is not None:
+        arrays['peak'] = result['spikes']['peak']
+        arrays['peak_tensors'] = np.array(result['inputs'] + result['names'],
+                                          dtype=str)
     if result['channels']:
         arrays['channel_tensors'] = np.array(list(result['channels']),
                                              dtype=str)
@@ -908,7 +1004,9 @@ def save(result, path):
     np.savez_compressed(path, **arrays)
 
 
-def _frames(text, count):
+def _frames(text, count, flag='--frames'):
+    if not text.strip():
+        raise ValueError('%s names no frame' % flag)
     out = []
     for part in text.split(','):
         a, sep, z = part.partition(':')
@@ -918,7 +1016,7 @@ def _frames(text, count):
             out.append(int(a))
     index = np.unique(np.asarray(out, dtype=np.int64))
     if index.size == 0 or index[0] < 0 or index[-1] >= count:
-        raise ValueError('--frames must lie in 0..%d' % (count - 1))
+        raise ValueError('%s must lie in 0..%d' % (flag, count - 1))
     return index
 
 
@@ -978,6 +1076,14 @@ def main(argv=None):
                              '1, as a Conv\'s) to list: the largest |value| '
                              'of each over the checked frames and its median '
                              'frame RMS')
+    parser.add_argument('--spikes', default=None, metavar='LIST',
+                        help='frames to trace, e.g. 2,3,80:83 (among the '
+                             'checked frames): the tensors, in graph order, '
+                             'whose largest |value| on each is far above '
+                             'their median frame\'s')
+    parser.add_argument('--spike-ratio', type=float, default=SPIKE_RATIO,
+                        metavar='R',
+                        help='how far above (default %(default)g times)')
     parser.add_argument('--save', default=None, metavar='NPZ',
                         help='write every per-frame number here (per width: '
                              '_own, _chain, _err, _clip, _steps, and with a '
@@ -987,12 +1093,15 @@ def main(argv=None):
                              'output per row; with --channels '
                              'channel_tensors and per tensor k '
                              'channel_peak_k, channel_ms_k, frames x '
-                             'channels)')
+                             'channels; with --spikes peak, frames x '
+                             'tensors, and peak_tensors)')
     args = parser.parse_args(argv)
     if not 0 <= args.trim < 50:
         parser.error('--trim must be within 0..50')
     if args.trim_only and not args.trim:
         parser.error('--trim-only needs --trim')
+    if not (np.isfinite(args.spike_ratio) and args.spike_ratio > 0):
+        parser.error('--spike-ratio must be a number above 0')
     for flag, text in (('--trim-only', args.trim_only),
                        ('--channels', args.channels)):
         if text is not None and not _names(text):
@@ -1015,15 +1124,18 @@ def main(argv=None):
             target = ca.load_artifact(args.against, graph)
             for warning in ca.check_pair(cal, target):
                 print('warning: ' + warning)
-        frames = _frames(args.frames, target.frames) if args.frames else None
+        frames = (_frames(args.frames, target.frames)
+                  if args.frames is not None else None)
+        spikes = (_frames(args.spikes, target.frames, '--spikes')
+                  if args.spikes is not None else None)
         trim_only = set(_names(args.trim_only)) if args.trim_only else None
         print('calibration %s (%d frames), checking %s, graph %s' % (
             cal.path, cal.frames, target.path, graph))
         result = run(cal, target, graph, args.bits, args.scheme,
                      not args.no_share, args.trim, trim_only, frames,
                      ca.progress_line, args.sensitivity, fuse,
-                     _names(args.channels or ''))
-    print_report(result, args.below, args.top)
+                     _names(args.channels or ''), spikes)
+    print_report(result, args.below, args.top, args.spike_ratio)
     if args.save:
         save(result, args.save)
         print('per-frame numbers -> %s' % args.save)
