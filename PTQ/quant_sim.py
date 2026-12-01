@@ -10,13 +10,13 @@ and every float tensor inside the graph takes the range of the values it
 reaches over those frames, replayed through the float graph as the converter
 does (``calib_analyze.py``'s replay).  Tensors joined by a Concat, Slice,
 Split, Pad, Gather or a layout operator share one range (``--no-share``: only
-a layout operator's, which moves no value).  A state input and the output that continues it always share
-one range: the board binds the pair in place and refuses one whose scales
-differ, so the output's codes are the next frame's input.  A group holding a
-state port uses a symmetric grid, since those ports need zero point 0.  The
-state inputs and the outputs that continue them are the graph's
-``state_handoff`` metadata (without it, each input with a ``<name>_out``
-output).
+a layout operator's, which moves no value).  A state input and the output
+that continues it always share one range: the board binds the pair in place
+and refuses one whose scales differ, so the output's codes are the next
+frame's input.  A group holding a state port uses a symmetric grid, since
+those ports need zero point 0.  The state inputs and the outputs that
+continue them are the graph's ``state_handoff`` metadata (without it, each
+input with a ``<name>_out`` output).
 
 The frames checked are the calibration frames themselves, numbered as the
 artifact numbers them (a BIN file's index), or those of ``--against``.  Each
@@ -56,13 +56,22 @@ extreme calibration frames on each side (``--trim-only`` names the tensors to
 trim) and prints the narrower ranges, to try with the converter's manual
 ranges.
 
-Not modelled: weights stay float, fused operators, table-based activations,
-the gates inside a recurrent operator, and any rule of the converter beyond
-the range sharing above.  When the converter's cosine of a layer on a frame
-matches ``chain``, min/max grids explain it; when it matches the 8-bit column
-of a 16-bit conversion, that node ran on 8 bits; when it is far below both,
-the converter does something this model does not.  This tool is part of the
-``calib_analyze.py`` family and uses its internals.
+``--fuse`` models a converter that runs a Conv, ConvTranspose or Gemm and the
+activation reading its output as one operator (``--fuse-ops``, default Relu,
+PRelu, LeakyRelu, Clip; an activation that acts per element): when that
+activation is the output's only reader, taking it as its data input, and the
+output is no graph output, the output is never quantised, and it leaves the
+tensors, the range groups and ``--sensitivity``.  The report lists the pairs,
+to hold against the converter's layer list.
+
+Not modelled: weights stay float, a fusion other than ``--fuse``'s,
+table-based activations, the gates inside a recurrent operator, and any rule
+of the converter beyond the range sharing above.  When the converter's cosine
+of a layer on a frame matches ``chain``, min/max grids explain it; when it
+matches the 8-bit column of a 16-bit conversion, that node ran on 8 bits;
+when it is far below both, the converter does something this model does
+not.  This tool is part of the ``calib_analyze.py`` family and uses its
+internals.
 """
 
 import argparse
@@ -90,6 +99,11 @@ CONTINUE_TOL = 1e-2          # a recorded state this close continues a stream
 # Concat, the first of the others) and outputs share one scale.
 SHARE_OPS = frozenset(('Concat', 'Slice', 'Split', 'Pad', 'Gather')) \
     | ca.UNFOLLOWED_OPS
+# --fuse: operators whose output an activation of FUSE_OPS (by default) reads
+# inside the same operator.
+FUSE_PRODUCERS = frozenset(('Conv', 'ConvTranspose', 'Gemm'))
+FUSE_OPS = frozenset(('Relu', 'PRelu', 'LeakyRelu', 'Clip'))
+FUSABLE_OPS = ca.ACTIVATION_OPS - {'Softmax', 'LogSoftmax'}   # per element
 SUFFIX = '__qsim'
 
 
@@ -127,6 +141,30 @@ def share_groups(nodes, names, pairs):
             if item:
                 union.join(item, node.output[0])
     return {name: union.find(name) for name in names}
+
+
+def fused_outputs(model, activations):
+    """name -> the output of the activation, for each output of a
+    ``FUSE_PRODUCERS`` node that no graph output is and that one node alone
+    reads: an operator of ``activations`` taking it as its data input.  The
+    pair runs as one operator, so that output is never quantised."""
+    readers = {}
+    for node in model.graph.node:
+        for slot, item in enumerate(node.input):
+            readers.setdefault(item, []).append((node, slot))
+    heads = {value.name for value in model.graph.output}
+    out = {}
+    for node in model.graph.node:
+        if node.op_type not in FUSE_PRODUCERS:
+            continue
+        name = node.output[0]
+        use = readers.get(name, [])
+        if name in heads or len(use) != 1:
+            continue
+        act, slot = use[0]
+        if slot == 0 and act.op_type in activations:
+            out[name] = act.output[0]
+    return out
 
 
 def grid_levels(lo, hi, kind, bits):
@@ -296,9 +334,10 @@ def compare(a, b, na):
     return cosine(a, b, na), error_rms(a, b)
 
 
-def calibration_extremes(cal, graph_path):
+def calibration_extremes(cal, graph_path, skip=frozenset()):
     """Per-frame minimum and maximum of every quantised input and every
-    followed tensor over the calibration frames; the replay result."""
+    followed tensor but ``skip`` over the calibration frames, and the names
+    and operator types of those tensors."""
     replay = ca._Replay(graph_path, cal.specs, cal.report, False)
     for a in range(0, cal.frames, ca.BLOCK):
         z = min(a + ca.BLOCK, cal.frames)
@@ -310,10 +349,15 @@ def calibration_extremes(cal, graph_path):
         flat = cal.arrays[name].reshape(cal.frames, -1)
         frame_min[name] = flat.min(axis=1).astype(np.float64)
         frame_max[name] = flat.max(axis=1).astype(np.float64)
-    for col, name in enumerate(layers['names']):
+    names, ops = [], []
+    for col, (name, op) in enumerate(zip(layers['names'], layers['ops'])):
+        if name in skip:
+            continue
+        names.append(name)
+        ops.append(op)
         frame_min[name] = layers['frame_min'][:, col].astype(np.float64)
         frame_max[name] = layers['frame_max'][:, col].astype(np.float64)
-    return frame_min, frame_max, layers
+    return frame_min, frame_max, names, ops
 
 
 def state_pairs(model):
@@ -412,18 +456,22 @@ def _discontinuity(feed, carry, pairs):
 
 def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
         share=True, trim=0.0, trim_only=None, frames=None, progress=None,
-        sensitivity=False):
+        sensitivity=False, fuse=None):
     """Measure the frames of ``target`` (``frames``: indices, default all)
     against ranges from ``cal``; with ``sensitivity`` also each range
-    group's own share of the output's error (``group_sensitivity``)."""
+    group's own share of the output's error (``group_sensitivity``); with
+    ``fuse`` (activation operator types) the outputs ``fused_outputs`` finds
+    are not quantised."""
     model = ca._load_graph(graph_path)
     feed_names = [name for name, _, _ in ca._graph_inputs(model)]
-    frame_min, frame_max, layers = calibration_extremes(cal, graph_path)
-    names = list(layers['names'])
+    fused = None if fuse is None else fused_outputs(model, fuse)
+    frame_min, frame_max, names, ops = calibration_extremes(
+        cal, graph_path, fused or frozenset())
     quantised = list(cal.names) + names
     if trim_only and trim_only - set(quantised):
         raise ValueError('--trim-only names no quantised tensor (a float '
-                         'input or a tensor the replay follows): %s' % ', '.join(
+                         'input or a tensor the replay follows that is not '
+                         'fused): %s' % ', '.join(
                              sorted(trim_only - set(quantised))))
     pairs = state_pairs(model)
     state = [name for name, _ in pairs]
@@ -489,7 +537,7 @@ def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
     if broken is not None:
         for check in checks:
             check.stream = check.stream_err = None
-    result = {'names': names, 'ops': list(layers['ops']),
+    result = {'names': names, 'ops': ops, 'fused': fused,
               'inputs': list(cal.names), 'frames': index, 'sources': sources,
               'head': head, 'checks': checks, 'rms': rms,
               'stream_broken': broken, 'stateful': bool(pairs),
@@ -592,6 +640,11 @@ def print_report(result, below=DEFAULT_BELOW, top=TOP):
     if shared:
         print('%d groups share one range, e.g. %s' % (
             len(shared), ', '.join(max(shared, key=len)[:6])))
+    if result['fused'] is not None:
+        print('%d outputs run fused with the activation reading them, not '
+              'quantised' % len(result['fused']))
+        for name, act in sorted(result['fused'].items()):
+            print('  %s -> %s' % (name, act))
     rms = result['rms']
 
     def per_frame(arrays, cuts, form):
@@ -742,6 +795,9 @@ def save(result, path):
               'frames': result['frames'],
               'sources': np.array(result['sources']),
               'rms': result['rms']}
+    if result['fused'] is not None:
+        arrays['fused'] = np.array(sorted(result['fused'].items()),
+                                   dtype=str).reshape(-1, 2)
     for check in result['checks']:
         arrays.update({check.key + '_own': check.own,
                        check.key + '_chain': check.chain,
@@ -812,16 +868,35 @@ def main(argv=None):
                         help='also quantise each range group alone on the '
                              'widest grid of --bits and list the groups by the '
                              'output error each causes')
+    parser.add_argument('--fuse', action='store_true',
+                        help='a Conv, ConvTranspose or Gemm output that only '
+                             'an activation of --fuse-ops reads runs fused '
+                             'with it and is not quantised')
+    parser.add_argument('--fuse-ops', default=None, metavar='OPS',
+                        help='comma-separated activations --fuse joins '
+                             '(default %s)' % ','.join(sorted(FUSE_OPS)))
     parser.add_argument('--save', default=None, metavar='NPZ',
                         help='write every per-frame number here (per width: '
                              '_own, _chain, _err, _clip, _steps, and with a '
                              'stream run _stream, _stream_err; with '
-                             '--sensitivity sensitivity_err, _groups, _bits)')
+                             '--sensitivity sensitivity_err, _groups, _bits; '
+                             'with --fuse fused, conv and activation '
+                             'output per row)')
     args = parser.parse_args(argv)
     if not 0 <= args.trim < 50:
         parser.error('--trim must be within 0..50')
     if args.trim_only and not args.trim:
         parser.error('--trim-only needs --trim')
+    if args.fuse_ops is not None and not args.fuse:
+        parser.error('--fuse-ops needs --fuse')
+    fuse = None
+    if args.fuse:
+        fuse = FUSE_OPS if args.fuse_ops is None else frozenset(
+            filter(None, (op.strip() for op in args.fuse_ops.split(','))))
+        if not fuse or fuse - FUSABLE_OPS:
+            parser.error('--fuse-ops takes activations that act per element '
+                         '(%s): %s' % (', '.join(sorted(FUSABLE_OPS)),
+                                       args.fuse_ops))
     with ca._graph_usage(parser):
         cal = ca.load_artifact(args.artifact, args.onnx)
         graph = ca.graph_path(cal, args.onnx)
@@ -837,7 +912,7 @@ def main(argv=None):
             cal.path, cal.frames, target.path, graph))
         result = run(cal, target, graph, args.bits, args.scheme,
                      not args.no_share, args.trim, trim_only, frames,
-                     ca.progress_line, args.sensitivity)
+                     ca.progress_line, args.sensitivity, fuse)
     print_report(result, args.below, args.top)
     if args.save:
         save(result, args.save)

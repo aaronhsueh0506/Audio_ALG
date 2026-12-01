@@ -474,11 +474,14 @@ def _single(tmp_path, nodes, out='y', outputs=None, opset=17):
     return ca.load_artifact(str(tmp_path / 'one.npz'))
 
 
+def _const(name, value):
+    return helper.make_node('Constant', [], [name],
+                            value=numpy_helper.from_array(np.asarray(value)))
+
+
 def test_an_empty_tensor_is_not_followed(tmp_path):
     """An empty Slice output has no value to quantise or measure."""
-    const = [helper.make_node('Constant', [], [name],
-                              value=numpy_helper.from_array(
-                                  np.array([v], dtype=np.int64)))
+    const = [_const(name, np.array([v], dtype=np.int64))
              for name, v in (('z0', 0), ('ax', 1))]
     art = _single(tmp_path, const + [
         helper.make_node('Slice', ['x', 'z0', 'z0', 'ax'], ['e']),
@@ -511,3 +514,127 @@ def test_graphs_the_copy_cannot_hold_are_refused(tmp_path):
     old.opset_import[0].version = 10
     with pytest.raises(ValueError, match='opset 11'):
         qs.quantised_graph(old, None, [], 8)
+
+
+SLOPES = np.array([2.0 ** -10, 0.25, 0.25, 0.25])
+CONV_BIAS = np.array([-100.0, 0.0, 0.0, 0.0])
+
+
+def _conv_prelu():
+    """y = PRelu(Conv(x)) with an identity 1x1 conv: channel 0 sits near -100,
+    which the PReLU scales to about -0.1, so the conv output's range is
+    about 50 times the activation output's."""
+    f32 = np.float32
+    return [
+        _const('shape3', np.array([1, 4, 1], dtype=np.int64)),
+        _const('shape2', np.array([1, 4], dtype=np.int64)),
+        _const('w', np.eye(4, dtype=f32).reshape(4, 4, 1)),
+        _const('b', CONV_BIAS.astype(f32)),
+        _const('slope', SLOPES.astype(f32).reshape(4, 1)),
+        helper.make_node('Reshape', ['x', 'shape3'], ['x3']),
+        helper.make_node('Conv', ['x3', 'w', 'b'], ['c']),
+        helper.make_node('PRelu', ['c', 'slope'], ['a']),
+        helper.make_node('Reshape', ['a', 'shape2'], ['y'])]
+
+
+def test_only_an_output_its_activation_alone_reads_is_fused():
+    conv = [helper.make_node('Conv', ['x3', 'w'], [name])
+            for name in ('c', 'c2', 'c3', 'c4', 'c5', 'c6')]
+    nodes = conv + [
+        helper.make_node('PRelu', ['c', 'slope'], ['a']),
+        # A second reader.
+        helper.make_node('Relu', ['c2'], ['r2']),
+        helper.make_node('Add', ['c2', 'r2'], ['s2']),
+        # A layout operator in between (the activation reads the Reshape).
+        helper.make_node('Reshape', ['c3', 'shape3'], ['c3r']),
+        helper.make_node('Relu', ['c3r'], ['r3']),
+        # A graph output.
+        helper.make_node('Relu', ['c4'], ['r4']),
+        # An activation not in the set.
+        helper.make_node('Elu', ['c5'], ['e5']),
+        # Read as the slope, not the data.
+        helper.make_node('PRelu', ['x3', 'c6'], ['p6']),
+        helper.make_node('Gemm', ['x', 'wt'], ['g']),
+        helper.make_node('LeakyRelu', ['g'], ['l']),
+        helper.make_node('ConvTranspose', ['x3', 'w'], ['t']),
+        helper.make_node('Relu', ['t'], ['tr']),
+        helper.make_node('Conv', ['x3', 'w'], ['c7']),
+        helper.make_node('Clip', ['c7', 'lo', 'hi'], ['k7']),
+        # Not one of the producers.
+        helper.make_node('MatMul', ['x', 'wt'], ['m']),
+        helper.make_node('Relu', ['m'], ['mr'])]
+    f = TensorProto.FLOAT
+    model = helper.make_model(helper.make_graph(
+        nodes, 'fuse', [helper.make_tensor_value_info('x', f, [1, 4])],
+        [helper.make_tensor_value_info(name, f, None)
+         for name in ('a', 's2', 'r3', 'c4', 'r4', 'e5', 'p6', 'l', 'tr',
+                      'k7', 'mr')]))
+    assert qs.fused_outputs(model, qs.FUSE_OPS) == {
+        'c': 'a', 'g': 'l', 't': 'tr', 'c7': 'k7'}
+    assert qs.fused_outputs(model, ('Elu',)) == {'c5': 'e5'}
+
+
+def test_a_fused_conv_output_is_not_quantised(tmp_path):
+    art = _single(tmp_path, _conv_prelu())
+    plain = _run(art, bits=(16,))
+    fused = _run(art, bits=(16,), fuse=qs.FUSE_OPS, sensitivity=True)
+    assert 'c' in plain['names'] and plain['fused'] is None
+    assert fused['fused'] == {'c': 'a'} and 'c' not in fused['names']
+    assert fused['head'] == 'a' and len(fused['ops']) == len(fused['names'])
+    check = fused['checks'][0]
+    r = check.ranges
+    assert not any('c' in group for group in fused['sensitivity']['groups'])
+
+    def frame_rms(value):
+        return np.sqrt((value ** 2).reshape(len(value), -1).mean(axis=1))
+
+    # In float32 as the graph computes (identity weights, power-of-two
+    # slopes), so no value rounds to another level than the copy's.
+    def prelu(value):
+        c = value + CONV_BIAS.astype(np.float32)
+        return np.where(c > 0, c, SLOPES.astype(np.float32) * c)
+
+    def fake_quant(value, name):
+        step, low, high = qs.grid_levels(r.lo[name], r.hi[name],
+                                         r.scheme[name], 16)
+        step = np.float32(step)
+        return np.clip(np.round(value / step), low, high).astype(
+            np.float32) * step
+
+    # Fused, the activation reads the conv of the quantised input unrounded.
+    x = art.arrays['x'][:, 0]
+    a = prelu(x)
+    aq = fake_quant(prelu(fake_quant(x, 'x')), 'a')
+    col = _col(fused, 'a')
+    np.testing.assert_allclose(
+        check.err[:, col], frame_rms(aq.astype(np.float64) - a), rtol=1e-6)
+    # Unfused, the conv output's grid (about -101..2) costs the activation
+    # far more; the activation's own grid is the same.
+    plain_check, pcol = plain['checks'][0], _col(plain, 'a')
+    assert plain_check.ranges.lo['c'] < -99
+    assert np.median(plain_check.err[:, pcol]) > 10 * np.median(
+        check.err[:, col])
+    np.testing.assert_array_equal(plain_check.own[:, pcol],
+                                  check.own[:, col])
+    with pytest.raises(ValueError, match='not fused'):
+        _run(art, bits=(16,), fuse=qs.FUSE_OPS, trim=1.0, trim_only={'c'})
+
+
+def test_fuse_on_the_command_line(tmp_path, capsys):
+    _single(tmp_path, _conv_prelu())
+    art, saved = str(tmp_path / 'one.npz'), tmp_path / 'out.npz'
+    assert qs.main([art, '--fuse', '--save', str(saved)]) == 0
+    text = capsys.readouterr().out
+    assert '1 outputs run fused' in text and '  c -> a' in text
+    assert np.load(saved)['fused'].tolist() == [['c', 'a']]
+    assert qs.main([art, '--fuse', '--fuse-ops', 'Elu']) == 0
+    assert '0 outputs run fused' in capsys.readouterr().out
+    assert qs.main([art, '--fuse', '--fuse-ops', 'Relu, PRelu']) == 0
+    assert '1 outputs run fused' in capsys.readouterr().out
+    for argv in ([art, '--fuse-ops', 'Relu'],
+                 [art, '--fuse', '--fuse-ops', 'Conv'],
+                 [art, '--fuse', '--fuse-ops', 'Softmax'],
+                 [art, '--fuse', '--fuse-ops', ',']):
+        with pytest.raises(SystemExit) as stop:
+            qs.main(argv)
+        assert stop.value.code == 2

@@ -72,7 +72,12 @@ error. `--sensitivity` quantises each group of tensors that share one range
 alone and lists the groups by the output error each causes and its share of
 the error with all of them quantised: where the output's loss comes from,
 frame by frame on the recorded state (the stream run's circulating error is
-not attributed).
+not attributed). `--fuse` models a converter that runs a Conv,
+ConvTranspose or Gemm and the activation reading it as one operator: an
+output that only one activation of `--fuse-ops` (default Relu, PRelu,
+LeakyRelu, Clip) reads, and that is no graph output, is not quantised. The
+report lists those pairs to hold against the converter's layer list; an
+ELU model needs `--fuse-ops Elu`.
 Capture the recordings to check without `--select` (`--frames`
 large enough for all of them); then the quantised copy also runs as a stream
 on its own state.

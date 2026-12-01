@@ -3,9 +3,18 @@
 `Audio_ALG/pipelines`（含它建置的 `AINR`、`AIAEC` C 程式）的重要改動記錄在此，格式依
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。README 只寫現況，改動經過寫在這裡。
 
+## [Unreleased] — 2026-12-01 — PTQ: quant_sim models a fused Conv and activation
+
+- **`PTQ/quant_sim.py --fuse`** models a converter that runs a Conv, ConvTranspose or Gemm and the activation reading its output as one operator. When that activation (`--fuse-ops`, default Relu, PRelu, LeakyRelu, Clip) is the output's only reader, takes it as its data input, and the output is no graph output, the output is never quantised: it leaves the tensors, the range groups and `--sensitivity`. `--fuse-ops` takes only activations that act per element (not Softmax or LogSoftmax). The report lists the pairs (conv output -> activation output) to hold against the converter's layer list, and `--save` adds `fused`, one pair per row. Without `--fuse` nothing changes.
+  - On the DeepVQE-S graph with the decoder activations before the shuffle, the 11 Conv and PReLU pairs fuse, among them up1's `/Conv_2_output_0 -> /PRelu_2_output_0`: the up1 conv's pre-activation range, about half of the 16-bit output error before, no longer counts.
+- **Tests.** `AINR/tests/test_quant_sim.py`:
+  - only an output that its activation alone reads as data is fused: not with a second reader, a layout operator in between, a graph output, an activation outside the set, as a PReLU slope, or behind a MatMul; Gemm with LeakyRelu, ConvTranspose with Relu and Conv with Clip are, an Elu only when named;
+  - a fused conv output with a range about 50 times its activation's leaves the ranges and the sensitivity groups, the activation's error equals an independent float32 quantisation of the input and the activation output, and unfused the same tensor loses more than ten times as much on the same own grid; `--trim-only` refuses a fused tensor;
+  - the command line prints and saves the pairs, accepts spaces in `--fuse-ops`, and refuses it without `--fuse`, with a non-activation or with Softmax.
+
 ## [Unreleased] — 2026-12-01 — AIAEC: DeepVQE-S decoder activations read their convs
 
-- **The exported DeepVQE-S graph applies each decoder upsample's activation (up3, up2, up1) before its sub-pixel shuffle**, so the activation reads its conv's output and a converter can fuse the pair. Every `activation` option acts per element, so it commutes with the shuffle and the frequency crop (a PReLU slope goes to both phases of its channel). The up1 conv's pre-activation range, mostly values the PReLU scales down, was about half of the 16-bit output error in `PTQ/quant_sim.py --sensitivity`; a converter that fuses Conv and activation no longer quantises it (`quant_sim.py` does not model fusion, so it still reports that range). Ports, state shapes and the layout version are unchanged.
+- **The exported DeepVQE-S graph applies each decoder upsample's activation (up3, up2, up1) before its sub-pixel shuffle**, so the activation reads its conv's output and a converter can fuse the pair. Every `activation` option acts per element, so it commutes with the shuffle and the frequency crop (a PReLU slope goes to both phases of its channel). The up1 conv's pre-activation range, mostly values the PReLU scales down, was about half of the 16-bit output error in `PTQ/quant_sim.py --sensitivity`; a converter that fuses Conv and activation no longer quantises it (`quant_sim.py --fuse` models that). Ports, state shapes and the layout version are unchanged.
 - **Tests.** `test_deepvqe_upsample_norms_fold_into_their_convs` runs with every activation option (PReLU with distinct slopes), leaves the model's slopes untouched and checks that all 11 activations read a Conv, before and after the batch-1 cleanup; an activation that is not per element, or a PReLU of the wrong width, is refused.
 
 ## [Unreleased] — 2026-12-01 — AIAEC: DeepVQE-S export checked against the trained model on a recording
