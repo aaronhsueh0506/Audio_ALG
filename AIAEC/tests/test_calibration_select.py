@@ -5,6 +5,7 @@ nothing."""
 
 import contextlib
 import io
+import math
 import warnings
 
 import numpy as np
@@ -176,3 +177,64 @@ def test_combinations_that_cannot_work_are_refused(work, capsys, extra, model,
         _calib(work, extra, 'refused.npz', model)
     assert message in capsys.readouterr().err
     assert not (work / 'refused.npz').exists()
+
+
+def test_skip_edges_leaves_out_each_recordings_ends_and_keeps_its_state(work):
+    import quant_sim
+
+    whole = _calib(work, ['--frames', '100000'], 'edges_all.npz')
+    edged = _calib(work, ['--frames', '100000', '--skip-edges', '0.1'],
+                   'edges.npz')
+    edge = math.ceil(0.1 * LAYOUT_GRID.frame_rate)
+    # Without it the starts are found as before, from the fresh states.
+    assert 'source_starts' not in whole.report
+    starts, reliable, _ = calib_analyze.detect_segments(whole)
+    assert reliable
+    bounds = starts + [whole.frames]
+    keep = np.concatenate([np.arange(a + edge, z - edge)
+                           for a, z in zip(bounds[:-1], bounds[1:])])
+    # The stream runs through the frames left out, so the frames kept are
+    # the whole capture's, state included.
+    assert edged.arrays.keys() == whole.arrays.keys() and all(
+        np.array_equal(edged.arrays[name], whole.arrays[name][keep])
+        for name in whole.arrays)
+    assert edged.report['source_starts'] == [
+        int(i) for i in np.searchsorted(keep, np.add(bounds[:-1], edge))]
+    assert edged.report['source_files'] == whole.report['source_files']
+    # Its first state is not zero, yet the analysis finds the state inputs
+    # and the recordings.
+    assert any(edged.arrays[name][0].any() for name in edged.state)
+    assert set(edged.state) == set(whole.state) == set(
+        edged.report['state_inputs'])
+    starts, reliable, _ = calib_analyze.detect_segments(edged)
+    assert reliable and starts == edged.report['source_starts']
+    result = quant_sim.run(edged, edged, calib_analyze.graph_path(edged),
+                           bits=(16,))
+    assert result['stream_broken'] is None
+    assert result['checks'][0].stream is not None
+    # --select scans the same frames and chooses what analyze would.
+    selected = _calib(work, ['--select', str(COUNT), '--skip-edges', '0.1'],
+                      'edges_sel.npz')
+    with contextlib.redirect_stdout(io.StringIO()):
+        calib_analyze.main(['analyze', edged.path, '--count', str(COUNT),
+                            '--out', str(work / 'edges.html'),
+                            '--output', str(work / 'edges_analyzed.npz')])
+    analyzed = calib_analyze.load_artifact(str(work / 'edges_analyzed.npz'))
+    assert _same(selected, analyzed)
+    for picked in (selected, analyzed):
+        assert 'source_starts' not in picked.report
+        assert set(picked.report['state_inputs']) == set(edged.state)
+
+
+@pytest.mark.parametrize('extra, model, message', [
+    (['--skip-edges', '-1'], 'DeepVQE_S', 'must be 0 or more'),
+    (['--skip-edges', 'nan'], 'DeepVQE_S', 'must be 0 or more'),
+    (['--skip-edges', 'inf'], 'DeepVQE_S', 'must be 0 or more'),
+    (['--skip-edges', '0.1'], 'Align_CRUSE', 'leaves its start out'),
+    (['--skip-edges', '0.1', '--events', 'ev.json'], 'Align_ULCNet',
+     'an --events hop restarts')])
+def test_skip_edges_refusals(work, capsys, extra, model, message):
+    with pytest.raises(SystemExit) as stop:
+        _calib(work, extra, 'refused.npz', model)
+    assert stop.value.code == 2
+    assert message in capsys.readouterr().err

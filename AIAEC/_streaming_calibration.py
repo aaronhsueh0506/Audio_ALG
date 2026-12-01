@@ -47,6 +47,11 @@ is not counted in ``--frames``. Without ``--events`` every control is 0 and only
 whole packets are captured; with it a short last packet is kept, zero-completed, and
 its padding slots carry frame_reset 0.
 
+``--skip-edges SEC`` runs each recording's first SEC seconds without capturing
+them and stops SEC seconds before its end; the report records where each
+recording's frames start (``source_starts``), since its first state is no
+longer zero.
+
 Every calibration run also exports and parity-checks the ONNX graph the
 tensors bind to (default ``<output>.onnx``, override with ``--onnx``).
 
@@ -60,6 +65,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 import sys
@@ -390,6 +396,12 @@ def main(model_name: str) -> None:
                              'the graph and every captured tensor carry N time '
                              'frames, --frames still counts invocations. Only '
                              '%s support N > 1' % ready_models_text())
+    parser.add_argument('--skip-edges', type=float, default=0.0,
+                        metavar='SEC',
+                        help='leave out the frames within SEC seconds of each '
+                             'recording\'s start and end (default 0): the '
+                             'stream still runs through them, but they are '
+                             'not captured')
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--events', default=None, metavar='PATH',
                         help='Align_ULCNet only: ' + EVENTS_HELP)
@@ -419,6 +431,15 @@ def main(model_name: str) -> None:
     if args.select is not None and requires_contiguous_calibration(model_name):
         parser.error('%s needs one uninterrupted stream; --select picks frames '
                      'from many' % model_name)
+    if not (math.isfinite(args.skip_edges) and args.skip_edges >= 0):
+        parser.error('--skip-edges must be 0 or more seconds')
+    if args.skip_edges and requires_contiguous_calibration(model_name):
+        parser.error('%s needs one uninterrupted stream from a fresh state; '
+                     '--skip-edges leaves its start out' % model_name)
+    if args.skip_edges and args.events and args.frames_per_call == 1:
+        parser.error('--skip-edges records one start per recording; at '
+                     '--frames-per-call 1 an --events hop restarts the state '
+                     'inside one')
     if args.events and args.jobs > 1:
         parser.error('--events counts the replayed events in one process; '
                      'leave out --jobs')
@@ -563,17 +584,22 @@ def main(model_name: str) -> None:
     if args.model_name == 'Align_ULCNet' and args.frames_per_call != 1:
         # A 0/1 control input is not an activation: no range, no integer PTQ.
         policy['frame_reset'] = 'binary_control_no_ptq'
+    state_inputs = list(input_names[split.signal_inputs:])
     frames = CalibrationFrames(
         args, input_names, onnx_path,
         {'model_family': args.model_name,
          'checkpoint_sha256': graph_metadata['checkpoint_sha256'],
-         'state_precision_policy': policy},
+         'state_precision_policy': policy,
+         'state_inputs': state_inputs},
         command=[sys.executable, os.path.join(
             os.path.dirname(os.path.abspath(__file__)), args.model_name,
             'inference.py'), 'calib'],
         argv=sys.argv[1:], rewrite=rewrite, drop=drop)
     source_files = []
+    source_starts = []
     event_frames = 0
+    # Frames left out at each end of a recording.
+    edge = math.ceil(round(args.skip_edges * grid.frame_rate, 6))
     with torch.no_grad():
         for relative, primary_path, far_path in frames.sources(pairs):
             # With --events the short last packet is kept and zero-completed
@@ -601,7 +627,8 @@ def main(model_name: str) -> None:
             if args.events:
                 clip_events = _clip_events(args, relative, primary_path,
                                            grid)
-            used = False
+            start = len(frames)
+            total = sum(real for _, real in blocks)
             for block_index, (block, real) in enumerate(blocks):
                 if clip_events is None:
                     control = [0] * args.frames_per_call
@@ -618,15 +645,19 @@ def main(model_name: str) -> None:
                         value.clone() for value in dummy[split.signal_inputs:]
                     )
                     continue
+                first = block_index * args.frames_per_call
+                if first + real > total - edge:
+                    break
                 inputs = make_signal(block, control) + state
-                frames.add(inputs)
+                if first >= edge:
+                    frames.add(inputs)
                 outputs = wrapper(*inputs)
                 state = advance_state(state, outputs)
-                used = True
                 if frames.full(args.frames):
                     break
-            if used:
+            if len(frames) > start:
                 source_files.append(relative)
+                source_starts.append(start)
             if frames.full(args.frames):
                 break
     if frames.empty() and requires_contiguous_calibration(args.model_name):
@@ -644,7 +675,7 @@ def main(model_name: str) -> None:
         lambda arrays: _calibration_report(
             args, arrays, policy, graph_metadata, onnx_path, grid, model,
             linear_error_stamp, state_layout_version, source_files,
-            frontend_stamp, event_frames),
+            frontend_stamp, event_frames, state_inputs, source_starts),
         limit=args.frames, source_names=[relative for relative, _, _ in pairs])
     print('%s: %d streaming frames, graph %s' %
           (args.output, report['frames'], onnx_path))
@@ -652,7 +683,8 @@ def main(model_name: str) -> None:
 
 def _calibration_report(args, arrays, policy, graph_metadata, onnx_path, grid,
                         model, linear_error_stamp, state_layout_version,
-                        source_files, frontend_stamp, event_frames):
+                        source_files, frontend_stamp, event_frames,
+                        state_inputs, source_starts):
     report = {
         'schema': 'aiaec-stateless-stream-calibration-v1',
         'model_family': args.model_name,
@@ -685,6 +717,7 @@ def _calibration_report(args, arrays, policy, graph_metadata, onnx_path, grid,
         'frames': int(next(iter(arrays.values())).shape[0]),
         'seed': args.seed,
         'source_files': source_files,
+        'state_inputs': state_inputs,
         'state_precision_policy': policy,
         'contiguous_state_frames': (
             int(next(iter(arrays.values())).shape[0])
@@ -695,6 +728,9 @@ def _calibration_report(args, arrays, policy, graph_metadata, onnx_path, grid,
     }
     if args.frames_per_call != 1:
         report['frames_per_call'] = int(args.frames_per_call)
+    if args.skip_edges:
+        # The first state kept is not zero; a selection drops the starts.
+        report['source_starts'] = source_starts
     if args.events:
         report['alignment_events'] = {
             'schema': EVENTS_SCHEMA,

@@ -50,6 +50,9 @@ the first `--frames` calls, give `--select COUNT` (and `--jobs N` to scan N
 recordings at a time; the result is the same): it writes the COUNT calls a
 selection keeps and an analysis page, as `PTQ/calib_analyze.py analyze` would
 choose them from a capture of every call (see `AIAEC/reference/export.md`).
+`--skip-edges 0.5` leaves out the first and last 0.5 s of each recording (the
+stream still runs through them, so the state carries on) when those frames set
+ranges no steady frame reaches.
 
 ### Checking the export against the trained model
 

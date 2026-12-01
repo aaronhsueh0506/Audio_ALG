@@ -362,8 +362,13 @@ def load_artifact(path, graph=None, threads=1):
 
 
 def segment_starts(art, state):
-    """Frame 0 and every frame where all tensors of ``state`` are exactly
-    zero: where a recording starts from a fresh state."""
+    """Where each recording starts: the capture's record (``source_starts``,
+    which a capture that leaves out each recording's first frames writes),
+    else frame 0 and every frame where all tensors of ``state`` are exactly
+    zero, a fresh state."""
+    recorded = art.report.get('source_starts')
+    if recorded:
+        return list(recorded)
     n = art.frames
     zero = np.ones(n, dtype=bool)
     for name in state:
@@ -377,18 +382,21 @@ def segment_starts(art, state):
 def detect_segments(art):
     """Frame indices where a new source file began, plus a reliability flag.
 
-    A tensor whose first frame is exactly zero is treated as state; a boundary
-    is a frame where every one of them is exactly zero again.  Trusted only if
-    the count equals the number of recorded source files.
+    The capture's record of the starts when it wrote one (``segment_starts``);
+    else a tensor whose first frame is exactly zero is treated as state and a
+    boundary is a frame where every one of them is exactly zero again.
+    Trusted only if the count equals the number of recorded source files.
     """
     if not art.state:
         return [0], False, 'no tensor starts from an all-zero state'
     starts = segment_starts(art, art.state)
     sources = art.report.get('source_files') or []
     reliable = len(starts) == len(sources)
-    note = ('%d state resets match %d source files' % (len(starts), len(sources))
+    kind = ('recorded starts' if art.report.get('source_starts')
+            else 'state resets')
+    note = ('%d %s match %d source files' % (len(starts), kind, len(sources))
             if reliable else
-            '%d state resets but %d source files' % (len(starts), len(sources)))
+            '%d %s but %d source files' % (len(starts), kind, len(sources)))
     return starts, reliable, note
 
 
@@ -2297,6 +2305,7 @@ def write_selection(pool, keep, output, fmt, make_report=None, parent=None):
                   'source_files: %s' % (len(gone), ', '.join(gone)))
         report['source_files'] = [files[i] for i in alive]
     report['frames'] = int(keep.size)
+    report.pop('source_starts', None)       # the parent's
     report['state_inputs'] = list(pool.state)
     report['selection'] = {
         'tool': 'calib_analyze',

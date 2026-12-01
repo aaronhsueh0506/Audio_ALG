@@ -49,6 +49,18 @@ processes and gives the same frames as one:
       --select 1000 --jobs 8 --format bin \
       --output calib/model
 
+`--skip-edges SEC` leaves out the frames within SEC seconds of each
+recording's start and end (at `--frames-per-call N`, every packet holding
+one). The stream still runs through the first ones, so the state of the first
+frame kept is the one the board would have there, but none of them is
+captured: a recording's first and last frames can set ranges no steady frame
+reaches. With or without `--select`; the report then records where each
+recording's frames start (`source_starts`), which `PTQ/calib_analyze.py` and
+`PTQ/quant_sim.py` read instead of looking for zero states (every capture
+records its state inputs, `state_inputs`). Align-CRUSE, which needs one
+stream from a fresh state, refuses it, and so does Align-ULCNet with
+`--events` at N = 1, whose event hops restart the state inside a recording.
+
 An artifact captured without it is analysed and reduced with
 `PTQ/calib_analyze.py analyze ARTIFACT --output SELECTED`. The capture frames
 each recording as the deployed stream does (audiolib `AcStft` at center 0: the

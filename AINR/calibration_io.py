@@ -500,6 +500,7 @@ class CalibrationFrames:
         pool = analyze.assemble(
             parts, self.facts, str(output), fmt, graph=self.graph,
             source_names=source_names, source_note='recorded by the capture',
+            state=self.facts.get('state_inputs'),
             reserve=analyze.fill_reserve(self.select))
         del parts
         analysis = analyze.analysis_of(pool, self.select, 'asym',
