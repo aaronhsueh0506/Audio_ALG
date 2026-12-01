@@ -77,7 +77,11 @@ ConvTranspose or Gemm and the activation reading it as one operator: an
 output that only one activation of `--fuse-ops` (default Relu, PRelu,
 LeakyRelu, Clip) reads, and that is no graph output, is not quantised. The
 report lists those pairs to hold against the converter's layer list; an
-ELU model needs `--fuse-ops Elu`.
+ELU model needs `--fuse-ops Elu`. `--channels NAMES` lists each channel's
+largest value and typical size for the named tensors: whether a few
+channels set a wide range, which a per-channel rescaling folded into the
+weights around the tensor would narrow, or every channel reaches it on a
+few frames.
 Capture the recordings to check without `--select` (`--frames`
 large enough for all of them); then the quantised copy also runs as a stream
 on its own state.

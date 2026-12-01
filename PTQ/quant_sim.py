@@ -64,6 +64,20 @@ output is no graph output, the output is never quantised, and it leaves the
 tensors, the range groups and ``--sensitivity``.  The report lists the pairs,
 to hold against the converter's layer list.
 
+``--channels NAMES`` lists, for each named tensor (a graph input or a
+followed tensor), the largest |value| of each channel (axis 1, where a Conv
+puts its channels) over the checked frames (the calibration frames unless
+``--against``), its median frame RMS in values
+and grid steps, and the frames on which it passes the median of the
+channels' largest |values| (those not at zero); the tensors that share its
+range, with their own extremes; and the tensor's largest |value| left were
+its few largest channels scaled down to the next.  It tells
+whether a few channels set the range, which a per-channel rescaling folded
+into the weights around the tensor narrows, or every channel reaches it on
+some frames, which only a narrower range (``--trim``) changes
+(``calib_analyze.py`` names a channel that holds a tensor's extremes over
+the pool; this sets the channels against the grid).
+
 Not modelled: weights stay float, a fusion other than ``--fuse``'s,
 table-based activations, the gates inside a recurrent operator, and any rule
 of the converter beyond the range sharing above.  When the converter's cosine
@@ -95,6 +109,7 @@ PROGRESS_FRAMES = 1000
 TRIM_SHOWN = 1e-3            # a trimmed range listed when it moves this much
 SENSITIVITY_PROGRESS = 10    # range groups between progress lines
 CONTINUE_TOL = 1e-2          # a recorded state this close continues a stream
+CHANNEL_CUTS = (1, 2, 4, 8)  # largest channels scaled down, for --channels
 # Operators that move values unchanged: their data inputs (every input of a
 # Concat, the first of the others) and outputs share one scale.
 SHARE_OPS = frozenset(('Concat', 'Slice', 'Split', 'Pad', 'Gather')) \
@@ -456,23 +471,27 @@ def _discontinuity(feed, carry, pairs):
 
 def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
         share=True, trim=0.0, trim_only=None, frames=None, progress=None,
-        sensitivity=False, fuse=None):
+        sensitivity=False, fuse=None, channels=None):
     """Measure the frames of ``target`` (``frames``: indices, default all)
     against ranges from ``cal``; with ``sensitivity`` also each range
     group's own share of the output's error (``group_sensitivity``); with
     ``fuse`` (activation operator types) the outputs ``fused_outputs`` finds
-    are not quantised."""
+    are not quantised; for each tensor of ``channels``, per frame and
+    channel (axis 1), the largest |value| and the mean square."""
     model = ca._load_graph(graph_path)
     feed_names = [name for name, _, _ in ca._graph_inputs(model)]
     fused = None if fuse is None else fused_outputs(model, fuse)
     frame_min, frame_max, names, ops = calibration_extremes(
         cal, graph_path, fused or frozenset())
     quantised = list(cal.names) + names
-    if trim_only and trim_only - set(quantised):
-        raise ValueError('--trim-only names no quantised tensor (a float '
-                         'input or a tensor the replay follows that is not '
-                         'fused): %s' % ', '.join(
-                             sorted(trim_only - set(quantised))))
+    watched = list(channels or ())
+    for flag, wanted in (('--trim-only', trim_only or ()),
+                         ('--channels', watched)):
+        if set(wanted) - set(quantised):
+            raise ValueError('%s names no quantised tensor (a float input or '
+                             'a tensor the replay follows that is not fused):'
+                             ' %s' % (flag, ', '.join(
+                                 sorted(set(wanted) - set(quantised)))))
     pairs = state_pairs(model)
     state = [name for name, _ in pairs]
     ports = set(state) | {out for _, out in pairs}
@@ -506,6 +525,14 @@ def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
     if odd:
         raise ValueError('the quantised copy handles float32 tensors only: %s'
                          % ', '.join(odd[:5]))
+    sample = dict(zip(names, first), **feeds[0])
+    for name in watched:
+        if sample[name].ndim < 2:
+            raise ValueError('--channels: %s has no axis 1 (shape %s)' % (
+                name, list(sample[name].shape)))
+    peak = {name: np.zeros((len(index), sample[name].shape[1]))
+            for name in watched}
+    ms = {name: np.zeros_like(peak[name]) for name in watched}
     sets = [(False, ranges(0.0))] + ([(True, ranges(trim))] if trim else [])
     checks = [Check(b, grid, trimmed, model, quantised, names, len(index),
                     pairs, stream) for trimmed, grid in sets for b in bits]
@@ -528,6 +555,13 @@ def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
                 broken = (int(frame),) + gap
         by_name = dict(zip(fetch, values))
         carry = {name: by_name[out] for name, out in pairs}
+        for name in watched:
+            value = by_name[name] if name in by_name else feed[name]
+            axes = tuple(a for a in range(value.ndim) if a != 1)
+            peak[name][j] = np.maximum(value.max(axis=axes),
+                                       -value.min(axis=axes))
+            ms[name][j] = np.mean(np.square(value, dtype=np.float64),
+                                  axis=axes)
         for check in checks:
             check.measure(j, feed, layer, norms)
             if stream and broken is None:
@@ -541,7 +575,11 @@ def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
               'inputs': list(cal.names), 'frames': index, 'sources': sources,
               'head': head, 'checks': checks, 'rms': rms,
               'stream_broken': broken, 'stateful': bool(pairs),
-              'trim_only': trim_only, 'calibration_frames': cal.frames}
+              'trim_only': trim_only, 'calibration_frames': cal.frames,
+              'channels': {name: (peak[name], ms[name]) for name in watched},
+              'extent': {name: (float(frame_min[name].min()),
+                                float(frame_max[name].max()))
+                         for name in frame_min} if watched else {}}
     if sensitivity:
         main = widest(checks)
         result['sensitivity'] = group_sensitivity(
@@ -731,6 +769,8 @@ def print_report(result, below=DEFAULT_BELOW, top=TOP):
         print(frame_line(j))
     if 'sensitivity' in result:
         _print_sensitivity(result, main, col, top)
+    if result['channels']:
+        _print_channels(result, main, top)
     trimmed = next((c.ranges for c in checks if c.trimmed), None)
     if trimmed is not None:
         full = main.ranges
@@ -789,6 +829,53 @@ def _print_sensitivity(result, main, col, top):
             np.sqrt(power[g]), share, row[j], result['sources'][j]))
 
 
+def _print_channels(result, main, top):
+    """Per tensor of --channels: its range, the tensors sharing it, and its
+    ``top`` largest channels (a non-finite one first)."""
+    groups = main.ranges.groups.values()
+    op = dict(zip(result['names'], result['ops']))
+    for name, (peak, ms) in result['channels'].items():
+        most = peak.max(axis=0)
+        rms = np.median(np.sqrt(ms), axis=0)
+        order = np.argsort(-np.where(np.isnan(most), np.inf, most),
+                           kind='stable')
+        ranked = most[order]
+        # A channel that stays at zero (a rectifier's) needs no steps.
+        live = most[np.isfinite(most) & (most > 0)]
+        median = float(np.median(live)) if live.size else 0.0
+        step = main.ranges.levels(name, main.bits)[0]
+        print()
+        print('channels of %s (%s; axis 1, %d channels) over the %d checked '
+              'frames; its %s range from the calibration frames %.4g..%.4g, '
+              'step %.3g' % (name, op.get(name, 'input'), len(most),
+                             len(peak), main.label, main.ranges.lo[name],
+                             main.ranges.hi[name], step))
+        members = next(m for m in groups if name in m)
+        if len(members) > 1:
+            print('  the range it shares (each tensor\'s own extremes): '
+                  + ', '.join('%s %.4g..%.4g' % ((m,) + result['extent'][m])
+                              for m in members))
+        print('  %8s %10s %10s %8s %16s  %s' % (
+            'channel', 'max |x|', 'median rms', 'steps',
+            'frames > %.3g' % median, 'frame of the max'))
+        for c in order[:top]:
+            print('  %8d %10.4g %10.4g %8.3g %16d  %s' % (
+                c, most[c], rms[c], rms[c] / step if step > 0 else np.inf,
+                np.count_nonzero(peak[:, c] > median),
+                result['sources'][int(np.nanargmax(peak[:, c]))
+                                  if np.isfinite(peak[:, c]).any() else 0]))
+        cuts = ', '.join('n=%d %.4g (%.3gx smaller)' % (
+            n, ranked[n], ranked[0] / ranked[n] if ranked[n] > 0 else np.inf)
+            for n in CHANNEL_CUTS if n < len(ranked))
+        print('  median of the non-zero channel maxima %.4g%s' % (
+            median, '; this tensor\'s largest |x| with its n largest channels '
+            'scaled down to the next: ' + cuts if cuts else ''))
+    print('  ("frames > m": the frames on which the channel passes the median '
+          'm; many: the channel is large throughout, few: on a few frames. '
+          'The shared range narrows only if the tensors that set it narrow '
+          'too.)')
+
+
 def save(result, path):
     arrays = {'names': np.array(result['names']),
               'ops': np.array(result['ops']),
@@ -812,6 +899,12 @@ def save(result, path):
         arrays['sensitivity_err'] = sens['err']
         arrays['sensitivity_groups'] = np.array(json.dumps(sens['groups']))
         arrays['sensitivity_bits'] = np.int64(sens['bits'])
+    if result['channels']:
+        arrays['channel_tensors'] = np.array(list(result['channels']),
+                                             dtype=str)
+        for k, (peak, ms) in enumerate(result['channels'].values()):
+            arrays['channel_peak_%d' % k] = peak
+            arrays['channel_ms_%d' % k] = ms
     np.savez_compressed(path, **arrays)
 
 
@@ -827,6 +920,11 @@ def _frames(text, count):
     if index.size == 0 or index[0] < 0 or index[-1] >= count:
         raise ValueError('--frames must lie in 0..%d' % (count - 1))
     return index
+
+
+def _names(text):
+    """The non-empty items of a comma-separated list, stripped."""
+    return [item.strip() for item in text.split(',') if item.strip()]
 
 
 def main(argv=None):
@@ -875,24 +973,36 @@ def main(argv=None):
     parser.add_argument('--fuse-ops', default=None, metavar='OPS',
                         help='comma-separated activations --fuse joins '
                              '(default %s)' % ','.join(sorted(FUSE_OPS)))
+    parser.add_argument('--channels', default=None, metavar='NAMES',
+                        help='comma-separated tensors whose channels (axis '
+                             '1, as a Conv\'s) to list: the largest |value| '
+                             'of each over the checked frames and its median '
+                             'frame RMS')
     parser.add_argument('--save', default=None, metavar='NPZ',
                         help='write every per-frame number here (per width: '
                              '_own, _chain, _err, _clip, _steps, and with a '
                              'stream run _stream, _stream_err; with '
                              '--sensitivity sensitivity_err, _groups, _bits; '
                              'with --fuse fused, conv and activation '
-                             'output per row)')
+                             'output per row; with --channels '
+                             'channel_tensors and per tensor k '
+                             'channel_peak_k, channel_ms_k, frames x '
+                             'channels)')
     args = parser.parse_args(argv)
     if not 0 <= args.trim < 50:
         parser.error('--trim must be within 0..50')
     if args.trim_only and not args.trim:
         parser.error('--trim-only needs --trim')
+    for flag, text in (('--trim-only', args.trim_only),
+                       ('--channels', args.channels)):
+        if text is not None and not _names(text):
+            parser.error('%s names no tensor' % flag)
     if args.fuse_ops is not None and not args.fuse:
         parser.error('--fuse-ops needs --fuse')
     fuse = None
     if args.fuse:
         fuse = FUSE_OPS if args.fuse_ops is None else frozenset(
-            filter(None, (op.strip() for op in args.fuse_ops.split(','))))
+            _names(args.fuse_ops))
         if not fuse or fuse - FUSABLE_OPS:
             parser.error('--fuse-ops takes activations that act per element '
                          '(%s): %s' % (', '.join(sorted(FUSABLE_OPS)),
@@ -906,13 +1016,13 @@ def main(argv=None):
             for warning in ca.check_pair(cal, target):
                 print('warning: ' + warning)
         frames = _frames(args.frames, target.frames) if args.frames else None
-        trim_only = (set(filter(None, args.trim_only.split(',')))
-                     if args.trim_only else None)
+        trim_only = set(_names(args.trim_only)) if args.trim_only else None
         print('calibration %s (%d frames), checking %s, graph %s' % (
             cal.path, cal.frames, target.path, graph))
         result = run(cal, target, graph, args.bits, args.scheme,
                      not args.no_share, args.trim, trim_only, frames,
-                     ca.progress_line, args.sensitivity, fuse)
+                     ca.progress_line, args.sensitivity, fuse,
+                     _names(args.channels or ''))
     print_report(result, args.below, args.top)
     if args.save:
         save(result, args.save)

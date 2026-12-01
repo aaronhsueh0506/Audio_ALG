@@ -459,8 +459,8 @@ def test_a_pow2_state_group_stays_pow2(tmp_path):
     assert alone.ranges.scheme['xb'] == 'asym'
 
 
-def _single(tmp_path, nodes, out='y', outputs=None, opset=17):
-    x = _x()
+def _single(tmp_path, nodes, out='y', outputs=None, opset=17, x=None):
+    x = _x() if x is None else x
     write_calibration_artifact(tmp_path / 'one.npz', {'x': x},
                                {'frames': len(x)}, 'npz')
     f = TensorProto.FLOAT
@@ -635,6 +635,114 @@ def test_fuse_on_the_command_line(tmp_path, capsys):
                  [art, '--fuse', '--fuse-ops', 'Conv'],
                  [art, '--fuse', '--fuse-ops', 'Softmax'],
                  [art, '--fuse', '--fuse-ops', ',']):
+        with pytest.raises(SystemExit) as stop:
+            qs.main(argv)
+        assert stop.value.code == 2
+
+
+def test_channels_tell_a_few_large_channels_from_large_frames(tmp_path,
+                                                              capsys):
+    x = _x()
+    rng = np.random.default_rng(5)
+    x[:, 0, 2] = 100 + rng.standard_normal(len(x))   # large on every frame
+    x[17, 0, 0] = 500.0                              # large on one frame
+    art = _single(tmp_path, [helper.make_node('Relu', ['x'], ['y'])], x=x)
+    result = _run(art, bits=(16,), channels=['x', 'y'])
+    flat = x[:, 0].astype(np.float64)
+    peak, square = result['channels']['x']
+    np.testing.assert_array_equal(peak, np.abs(flat))
+    np.testing.assert_allclose(square, flat ** 2)
+    np.testing.assert_array_equal(result['channels']['y'][0],
+                                  np.maximum(flat, 0))
+    qs.print_report(result)
+    text = capsys.readouterr().out.split('channels of x ')[1].split(
+        'channels of y ')[0]
+    rows = [line.split() for line in text.splitlines()[2:6]]
+    # Channel 0 sets the range on one frame; channel 2 passes the median
+    # channel max on every frame.
+    assert rows[0][:2] == ['0', '500'] and rows[0][4:] == ['1', '17']
+    assert rows[1][0] == '2' and rows[1][4] == str(len(x))
+    # A one-element channel's frame RMS is its |value|: channel 0 is small
+    # on a typical frame.
+    assert rows[0][2] == '%.4g' % np.median(np.abs(flat[:, 0]))
+    ranked = np.sort(np.abs(flat).max(axis=0))[::-1]
+    assert 'n=1 %.4g (%.3gx smaller)' % (ranked[1], ranked[0] / ranked[1]) \
+        in text
+
+
+def test_channels_on_some_frames_with_dead_and_broken_channels(tmp_path,
+                                                                capsys):
+    """Over --frames only; the median leaves out a channel that stays at
+    zero; a channel with a NaN is listed first."""
+    x = _x()
+    x[:, 0, 1] = 0.0
+    art = _single(tmp_path, [helper.make_node('Relu', ['x'], ['y'])], x=x)
+    result = _run(art, bits=(16,), frames=[3, 17, 20], channels=['x'])
+    peak, _ = result['channels']['x']
+    np.testing.assert_array_equal(peak, np.abs(x[[3, 17, 20], 0]))
+    qs.print_report(result)
+    text = capsys.readouterr().out.split('channels of x ')[1]
+    live = np.abs(x[[3, 17, 20], 0]).max(axis=0)[[0, 2, 3]]
+    assert 'over the 3 checked frames' in text
+    assert 'frames > %.3g' % np.median(live) in text
+    result['channels']['x'][0][1, 3] = np.nan
+    qs.print_report(result)
+    rows = capsys.readouterr().out.split('channels of x ')[1].splitlines()
+    assert rows[2].split()[:2] == ['3', 'nan']
+
+
+def test_channels_show_the_tensors_sharing_the_range(tmp_path, capsys):
+    x = _x()
+    result = _run(_artifact(tmp_path, 'pool', x), bits=(8,),
+                  channels=['small'])
+    big = LARGE * np.maximum(x.astype(np.float64), 0)
+    lo, hi = result['extent']['big']
+    assert lo == 0 and hi == pytest.approx(big.max(), rel=1e-6)
+    qs.print_report(result)
+    shared = next(line for line in capsys.readouterr().out.splitlines()
+                  if 'the range it shares' in line)
+    assert 'big %.4g..%.4g' % (lo, hi) in shared and 'cat ' in shared
+
+
+def test_channels_are_axis_1(tmp_path):
+    art = _single(tmp_path, [
+        _const('square', np.array([2, 2], dtype=np.int64)),
+        helper.make_node('Reshape', ['x', 'square'], ['v']),
+        helper.make_node('Relu', ['v'], ['y'])],
+        outputs=[helper.make_tensor_value_info('y', TensorProto.FLOAT,
+                                               [2, 2])])
+    peak, _ = _run(art, bits=(8,), channels=['y'])['channels']['y']
+    y = np.maximum(art.arrays['x'].reshape(-1, 2, 2), 0)
+    np.testing.assert_array_equal(peak, y.max(axis=1))
+
+
+def test_channels_need_a_quantised_tensor_with_an_axis_1(tmp_path):
+    art = _single(tmp_path, _conv_prelu())
+    with pytest.raises(ValueError, match='no quantised tensor.*: nothing'):
+        _run(art, bits=(8,), channels=['nothing'])
+    with pytest.raises(ValueError, match='no quantised tensor.*: c$'):
+        _run(art, bits=(8,), fuse=qs.FUSE_OPS, channels=['c'])
+    flat = _single(tmp_path, [
+        _const('four', np.array([4], dtype=np.int64)),
+        helper.make_node('Reshape', ['x', 'four'], ['v']),
+        helper.make_node('Relu', ['v'], ['y'])],
+        outputs=[helper.make_tensor_value_info('y', TensorProto.FLOAT, [4])])
+    with pytest.raises(ValueError, match='y has no axis 1'):
+        _run(flat, bits=(8,), channels=['y'])
+
+
+def test_channels_on_the_command_line(tmp_path, capsys):
+    _single(tmp_path, [helper.make_node('Relu', ['x'], ['y'])])
+    art, saved = str(tmp_path / 'one.npz'), tmp_path / 'out.npz'
+    assert qs.main([art, '--channels', 'x,y', '--save', str(saved)]) == 0
+    text = capsys.readouterr().out
+    assert 'channels of x (input; axis 1, 4 channels)' in text
+    data = np.load(saved)
+    assert data['channel_tensors'].tolist() == ['x', 'y']
+    assert data['channel_peak_1'].shape == data['channel_ms_1'].shape == (
+        2 * FRAMES, 4)
+    for argv in ([art, '--channels', 'nothing'], [art, '--channels', ' , '],
+                 [art, '--trim', '1', '--trim-only', ',']):
         with pytest.raises(SystemExit) as stop:
             qs.main(argv)
         assert stop.value.code == 2
