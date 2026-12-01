@@ -65,8 +65,10 @@ class _StreamFreqUpsampleCell:
     """Frame-by-frame twin of :class:`aiaec_common.FreqUpsample`.
 
     Only the inner causal conv carries time state; the sub-pixel shuffle,
-    frequency fit, norm and activation are per-frame and must run in the
-    block's offline order (norm/act come after the shuffle).
+    frequency fit, norm and activation are per-frame, in the block's offline
+    order. The export (``_streaming_export`` ``_up_step``) folds the norm
+    into the conv and applies the activation before the shuffle, which only
+    a frequency fit that pads would make inexact.
     """
 
     def __init__(self, block: FreqUpsample):

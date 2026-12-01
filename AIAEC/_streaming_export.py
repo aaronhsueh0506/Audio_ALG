@@ -518,6 +518,30 @@ def _fold_batch_norm_into_upsample_conv(conv: nn.Conv2d,
     return out
 
 
+def _activation_before_shuffle(act: nn.Module, channels: int) -> nn.Module:
+    """A copy of an upsample's activation for its conv's ``2 * channels``
+    outputs, read as ``(c, phase)`` before the sub-pixel shuffle. Every
+    activation of ``aiaec_common.ACTIVATIONS`` acts per element, so it
+    commutes with the shuffle and a frequency crop; a per-channel PReLU slope
+    goes to both phases of its channel. The model's own activation is
+    untouched."""
+    if isinstance(act, nn.PReLU):
+        if act.num_parameters not in (1, channels):
+            raise ValueError('upsample PReLU has %d slopes for %d channels'
+                             % (act.num_parameters, channels))
+        slopes = act.weight.detach()
+        out = nn.PReLU(2 * act.num_parameters if act.num_parameters > 1
+                       else 1)
+        out.weight = nn.Parameter(
+            (slopes.repeat_interleave(2) if act.num_parameters > 1
+             else slopes.clone()).contiguous(), requires_grad=False)
+        return out
+    if isinstance(act, (nn.ReLU, nn.LeakyReLU, nn.ELU)):
+        return copy.deepcopy(act)
+    raise ValueError('cannot move %s before the sub-pixel shuffle'
+                     % type(act).__name__)
+
+
 class StatelessOneFrameAIAEC(nn.Module):
     """Bind explicit tensors to an existing model's streaming reference."""
 
@@ -540,7 +564,7 @@ class StatelessOneFrameAIAEC(nn.Module):
             # owns the raw-spectrum ring. It is not model-internal state.
             self.stream_state.pop('spec_ring')
             self._fold_ccm_head()
-            self._fold_upsample_norms()
+            self._fold_upsamples()
         self.slots = _state_slots(self.stream_state)
         for slot in self.slots:
             slot.get()
@@ -596,21 +620,24 @@ class StatelessOneFrameAIAEC(nn.Module):
 
     _UPSAMPLE_NAMES = ('up3', 'up2', 'up1')
 
-    def _fold_upsample_norms(self) -> None:
-        """Move each decoder upsample's BatchNorm into its conv, so the graph
-        carries no BatchNorm after a Slice (see _up_step)."""
+    def _fold_upsamples(self) -> None:
+        """Fold each decoder upsample's BatchNorm into its conv and move its
+        activation onto the conv's output, so a converter can fuse the pair
+        (see _up_step)."""
         for name in self._UPSAMPLE_NAMES:
             cell = self.stream_state[name]
             cell.conv_cell.conv = _fold_batch_norm_into_upsample_conv(
                 cell.conv_cell.conv, cell.block.norm)
+            cell.act_on_conv = _activation_before_shuffle(
+                cell.block.act, cell.block.out_channels)
 
     def _up_step(self, name: str, value: Tensor, target: int) -> Tensor:
-        """``_StreamFreqUpsampleCell.step`` with the norm already folded into
-        the conv: shuffle, frequency crop, activation. The crop must not pad,
+        """``_StreamFreqUpsampleCell.step`` reordered for export: conv (norm
+        folded), activation, shuffle, frequency crop. The crop must not pad,
         because the norm's shift is only exact on real columns."""
         cell = self.stream_state[name]
         block = cell.block
-        value = cell.conv_cell.step(value)
+        value = cell.act_on_conv(cell.conv_cell.step(value))
         batch, _, time, frequency = value.shape
         value = value.reshape(batch, block.out_channels, 2, time, frequency)
         value = value.permute(0, 1, 3, 4, 2).reshape(
@@ -619,7 +646,7 @@ class StatelessOneFrameAIAEC(nn.Module):
             raise ValueError('%s would zero-pad %d -> %d bins: the folded '
                              'norm shift is not exact there'
                              % (name, value.shape[-1], target))
-        return block.act(value[..., :target])
+        return value[..., :target]
 
     @property
     def combines_gru_state(self) -> bool:

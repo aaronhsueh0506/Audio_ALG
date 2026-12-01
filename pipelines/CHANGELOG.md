@@ -3,6 +3,11 @@
 `Audio_ALG/pipelines`（含它建置的 `AINR`、`AIAEC` C 程式）的重要改動記錄在此，格式依
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。README 只寫現況，改動經過寫在這裡。
 
+## [Unreleased] — 2026-12-01 — AIAEC: DeepVQE-S decoder activations read their convs
+
+- **The exported DeepVQE-S graph applies each decoder upsample's activation (up3, up2, up1) before its sub-pixel shuffle**, so the activation reads its conv's output and a converter can fuse the pair. Every `activation` option acts per element, so it commutes with the shuffle and the frequency crop (a PReLU slope goes to both phases of its channel). The up1 conv's pre-activation range, mostly values the PReLU scales down, was about half of the 16-bit output error in `PTQ/quant_sim.py --sensitivity`; a converter that fuses Conv and activation no longer quantises it (`quant_sim.py` does not model fusion, so it still reports that range). Ports, state shapes and the layout version are unchanged.
+- **Tests.** `test_deepvqe_upsample_norms_fold_into_their_convs` runs with every activation option (PReLU with distinct slopes), leaves the model's slopes untouched and checks that all 11 activations read a Conv, before and after the batch-1 cleanup; an activation that is not per element, or a PReLU of the wrong width, is refused.
+
 ## [Unreleased] — 2026-12-01 — AIAEC: DeepVQE-S export checked against the trained model on a recording
 
 - **New `AIAEC/DeepVQE_S/check_export.py`.** One recording, framed as the board frames it, runs through the training forward, the streaming forward and the exported graph (ONNX Runtime, FP32, one frame per call) followed by the host CCM, and each pair's difference is printed in dB. The export's `--verify` compares the graph with the export wrapper on random inputs; this compares it with the trained model on audio, through the folded three-vector map, the folded BatchNorms and the window states.

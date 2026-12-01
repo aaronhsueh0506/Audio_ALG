@@ -246,16 +246,20 @@ def test_deepvqe_frequency_pads_are_conv_attributes_and_replay_exactly(tmp_path)
             state = tuple(expected[split.head_outputs:])
 
 
-def test_deepvqe_upsample_norms_fold_into_their_convs(tmp_path):
+@pytest.mark.parametrize('activation', ['elu', 'relu', 'leaky_relu', 'prelu'])
+def test_deepvqe_upsample_norms_fold_into_their_convs(tmp_path, activation):
     """The decoder's BatchNorms (after the sub-pixel shuffle) become conv
-    weights and a bias: no BatchNormalization node is left, and the result
-    matches the model's own streaming reference with NON-trivial statistics
-    (a default-initialised norm is the identity and would prove nothing)."""
+    weights and a bias and its activations move onto the conv outputs: no
+    BatchNormalization node is left, every activation reads a Conv (a
+    converter can fuse the pair), and the result matches the model's own
+    streaming reference with NON-trivial statistics and distinct PReLU
+    slopes (a default-initialised norm is the identity and one shared slope
+    would hide a phase mix-up)."""
     onnx = pytest.importorskip('onnx')
     from AIAEC._streaming_export import optimize_graph_file
 
     torch.manual_seed(96)
-    model = DeepVQES(GRID).eval()
+    model = DeepVQES(GRID, activation=activation).eval()
     generator = torch.Generator().manual_seed(3)
     for block in (model.up3, model.up2, model.up1):
         width = block.norm.num_features
@@ -263,9 +267,14 @@ def test_deepvqe_upsample_norms_fold_into_their_convs(tmp_path):
         block.norm.bias.data = torch.randn(width, generator=generator)
         block.norm.running_mean = torch.randn(width, generator=generator)
         block.norm.running_var = 0.5 + torch.rand(width, generator=generator)
+        if activation == 'prelu':
+            block.act.weight.data = torch.rand(width, generator=generator)
     original = model.up3.conv.conv.weight.clone()
+    slopes = [p.clone() for p in model.up1.act.parameters()]
     wrapper, dummy, names, outputs, split = _build('DeepVQE_S', model)
     assert torch.equal(model.up3.conv.conv.weight, original)
+    assert all(torch.equal(a, b)
+               for a, b in zip(model.up1.act.parameters(), slopes))
 
     state = dummy[split.signal_inputs:]
     reference_state = model.create_stream_state()
@@ -288,8 +297,27 @@ def test_deepvqe_upsample_norms_fold_into_their_convs(tmp_path):
                       output_names=outputs, opset_version=17,
                       do_constant_folding=True)
     optimize_graph_file(path)
-    assert 'BatchNormalization' not in {
-        node.op_type for node in onnx.load(path).graph.node}
+    op = {'elu': 'Elu', 'relu': 'Relu', 'leaky_relu': 'LeakyRelu',
+          'prelu': 'PRelu'}[activation]
+    for cleaned in (False, True):
+        if cleaned:
+            _batch1(path)
+        graph = onnx.load(path).graph
+        assert 'BatchNormalization' not in {
+            node.op_type for node in graph.node}
+        producer = {out: node.op_type for node in graph.node
+                    for out in node.output}
+        readers = [producer.get(node.input[0]) for node in graph.node
+                   if node.op_type == op]
+        assert len(readers) == 11 and set(readers) == {'Conv'}
+
+
+def test_an_upsample_activation_that_is_not_per_element_is_refused():
+    from AIAEC._streaming_export import _activation_before_shuffle
+    with pytest.raises(ValueError, match='GELU'):
+        _activation_before_shuffle(torch.nn.GELU(), 4)
+    with pytest.raises(ValueError, match='3 slopes for 4 channels'):
+        _activation_before_shuffle(torch.nn.PReLU(3), 4)
 
 
 def test_align_cruse_frame_index_is_explicit_int64_state():

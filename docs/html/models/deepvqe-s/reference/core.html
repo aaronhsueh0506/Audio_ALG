@@ -52,6 +52,8 @@
         ▼ (+ skip4/3/2/1 各 1x1 conv)
   state["up3"] → state["res3"] → state["up2"] → state["res2"] → state["up1"]
   （FreqUpsample＝causal conv + 頻率 sub-pixel shuffle；ResidualBlock (4,3)）
+  匯出 graph：up3/up2/up1 的 BatchNorm 折入 conv，activation 移到 shuffle 之前
+  （PReLU 斜率每個 channel 給兩個 phase），activation 直接接 conv 輸出，可與 conv 融合
         ▼
   Python reference：state["ccm_up"].step → raw [B,27,1,257] → reshape (…,3,3,3)
                     → three_vector_complex → taps [B,1,257,3,3] cplx
