@@ -81,8 +81,9 @@ python3 check_export.py --checkpoint checkpoint.pth \
   --onnx calib/deepvqe_s.onnx --mic mic.wav --far far.wav
 ```
 
-`--calib ARTIFACT [--bits 16]` also rounds the graph's head to a min/max grid over its range on the frames of that calibration artifact (captured with the same
-graph), which is what a converter that keeps only the head's own rounding leaves of it, runs the host conv and CCM on the rounded head, and reports the taps and
+`--calib ARTIFACT [--bits 16]` also rounds the graph's head to an asymmetric min/max grid over its range on the frames of that calibration artifact (captured
+with the same graph: an artifact whose checkpoint hash or layout differs from the graph's, or that records no hash, is refused), which is what a converter that
+keeps only the head's own rounding leaves of it, runs the host conv and CCM on the rounded head, and reports the taps and
 the enhanced spectrum against the FP32 ones in dB, plus the per-frame cosine of the taps (median and the five lowest frames, each with the taps RMS and the error
 RMS). It is a measurement: the exit status does not depend on it.
 
@@ -115,7 +116,9 @@ python3 inference.py calib --checkpoint checkpoint_cle.pth \
   calibration set captured from the original checkpoint does not fit the
   equalized graph.
 - The tool prints the output SNR with 8-bit weights before and after, with one
-  scale per tensor and with one scale per channel, on a random input.
+  scale per tensor and with one scale per channel, on a random input. The
+  `ccm_up` conv, which the host runs in float, is rescaled with its group but
+  not rounded.
   - CLE helps a converter with one weight scale per tensor when some channels
     are far larger than the rest.
   - Otherwise the change can go either way. On random test weights, one scale

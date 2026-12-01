@@ -1,6 +1,7 @@
 """Cross-layer equalization (``AIAEC/_equalize.py``, ``DeepVQE_S/equalize.py``)."""
 
 import copy
+import json
 import math
 
 import numpy as np
@@ -169,6 +170,26 @@ def test_weights_are_the_exported_folds():
         cle.Side(weights['ccm_up'], 0, 2).check(18)
 
 
+def test_the_weights_the_host_runs_stay_float_in_the_8_bit_score():
+    """The host runs ccm_up in float (the export's host weights): it is
+    rescaled with its group, but the 8-bit score must not round it."""
+    model = _model('prelu')
+    spec = cle._MODELS['DeepVQE_S']
+    host = [weight for weight in spec.weights(model)
+            if weight.name in spec.host]
+    assert [weight.name for weight in host] == ['ccm_up']
+    assert torch.equal(host[0].get().float(), deepvqe_ccm_up_weight(model))
+    assert 'ccm_up' in {side.weight.name for group in
+                        cle.model_groups('DeepVQE_S', model)
+                        for side in group.writers + group.readers}
+    for per_row in (False, True):
+        rounded = cle.quantized_copy('DeepVQE_S', model, per_row)
+        assert torch.equal(rounded.ccm_up.conv.conv.weight,
+                           model.ccm_up.conv.conv.weight)
+        assert not torch.equal(rounded.up1.conv.conv.weight,
+                               model.up1.conv.conv.weight)
+
+
 def test_dead_channel_keeps_its_scale():
     reference = _model('prelu')
     with torch.no_grad():
@@ -233,6 +254,10 @@ def test_cli_writes_a_checkpoint_that_exports(tmp_path, capsys):
         weights.append(deepvqe_ccm_up_weight(model))
         graph = str(path.with_suffix('.onnx'))
         _export('DeepVQE_S', model, path, graph, 1, verify=True)
+        # The weights the export hands the host are the ones the score keeps float.
+        with open(path.with_suffix('.json')) as stream:
+            assert set(json.load(stream)['host_weights']) == set(
+                cle._MODELS['DeepVQE_S'].host)
         sessions.append(ort.InferenceSession(
             graph, providers=['CPUExecutionProvider']))
     rng = np.random.default_rng(0)

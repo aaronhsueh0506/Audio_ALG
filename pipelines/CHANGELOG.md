@@ -3,6 +3,11 @@
 `Audio_ALG/pipelines`（含它建置的 `AINR`、`AIAEC` C 程式）的重要改動記錄在此，格式依
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。README 只寫現況，改動經過寫在這裡。
 
+## [Unreleased] — 2026-12-01 — DeepVQE-S host conv: the measurement and CLE follow it
+
+- **`check_export.py --calib` refuses a calibration artifact that is not the graph's own capture.** The head's range came from whatever frames the artifact held, so one captured from another checkpoint with the same shapes (for example from before or after `equalize.py`) gave a range and taps of another model. It now runs `calib_analyze`'s pairing check first (checkpoint hash and layout on both sides; an artifact or graph without the hash is refused too) and says that the head is rounded on an asymmetric min/max grid, to hold against the head port's scale the board sample prints.
+- **`equalize.py`'s 8-bit score leaves the `ccm_up` conv in float.** The host runs it in float, so rounding it measured a loss the board no longer has; it is still rescaled with its channel group, which keeps the FP32 function. The CLE table names the weights the host runs (`host`), tied by a test to the weights the export writes beside the graph.
+
 ## [Unreleased] — 2026-12-01 — DeepVQE-S: the last conv runs on the host
 
 - **The DeepVQE-S graph ends before the model's last conv (ccm_up).** Its head is that conv's input (ONNX `/Add_5_output_0`, the up1 output plus skip1, [1, 32, N, (bins + 1) / 2]), and `state_ccm_up_history` leaves the graph: 15 states, 17 inputs and 16 outputs. `deepvqe_prepost_post_frame` runs the conv (the three-vector map folded in, 36 × 32 × 4 × 3, no bias) over a window of the last four heads, the sub-pixel shuffle to the taps, then the CCM as before (`deepvqe_ccm_up_*` in `deepvqe_process.{h,c}`; Python twin `DeepVqeHostTail`). The window is host state: every state-generation advance zeroes it with the CCM ring, and a run that never started leaves it. The conv costs about 0.9, 1.8 and 3.6 million multiply-adds per hop at 16 kHz / 256, 16 kHz / 512 and 48 kHz / 1024.

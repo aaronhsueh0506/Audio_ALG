@@ -129,8 +129,9 @@ trained model and through the exported graph in FP32, followed by the host
 conv built from the weights file exported beside the graph (its sha256 is
 checked against the JSON), and prints how far apart they are (see
 `DeepVQE_S/README.md`). With `--calib ARTIFACT [--bits 16]` it also rounds the
-graph's head to a min/max grid over its range on that calibration artifact's
-frames and reports the taps and enhanced error in dB and the per-frame taps
+graph's head to an asymmetric min/max grid over its range on that calibration
+artifact's frames (the artifact must be the graph's own capture: another
+checkpoint, layout or a missing hash is refused) and reports the taps and enhanced error in dB and the per-frame taps
 cosine (median and the five lowest frames, with the taps RMS and the error
 RMS): what the head's own rounding costs after the host conv. It is a
 measurement and does not affect the exit status. The board's per-layer tool

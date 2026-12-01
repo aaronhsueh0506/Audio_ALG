@@ -1,9 +1,11 @@
 """``check_export.py --calib``: what rounding the DeepVQE-S head to its
 calibration range costs after the host's conv, measured on a recording."""
 
+import json
 import os
 
 import pytest
+import torch
 
 pytest.importorskip('onnxruntime')
 
@@ -53,3 +55,30 @@ def test_a_weights_file_from_another_export_is_refused(work, tmp_path):  # noqa:
     with pytest.raises(ValueError, match='not the ccm_up file'):
         check_export.compare(str(work / 'dv.pth'), str(work / 'pair.onnx'),
                              mic, far, 8)
+
+
+def test_a_calibration_artifact_of_another_checkpoint_is_refused(work):  # noqa: F811
+    """Same shapes, other weights: the frames are not this graph's, so the
+    head's range would come from another model."""
+    saved = torch.load(work / 'dv.pth', map_location='cpu', weights_only=False)
+    key = next(name for name, value in saved['state_dict'].items()
+               if name.endswith('weight') and value.dtype.is_floating_point)
+    saved['state_dict'][key] = saved['state_dict'][key] * 1.01
+    torch.save(saved, work / 'other.pth')
+    _calib(work, ['--frames', '64'], 'other.npz', checkpoint='other.pth')
+    _calib(work, ['--frames', '64'], 'mine.npz')
+    mic, far = (str(work / side / 'w0.wav') for side in ('primary', 'far'))
+    with pytest.raises(ValueError, match='checkpoint_sha256'):
+        check_export.compare(str(work / 'dv.pth'), str(work / 'mine.onnx'),
+                             mic, far, 8, calib=str(work / 'other.npz'))
+    # The graph's own capture passes; one that records no hash cannot be
+    # paired and is refused too.
+    check_export.compare(str(work / 'dv.pth'), str(work / 'mine.onnx'),
+                         mic, far, 8, calib=str(work / 'mine.npz'))
+    report = work / 'mine.calib.json'
+    data = json.loads(report.read_text())
+    del data['checkpoint_sha256']
+    report.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match='records no checkpoint_sha256'):
+        check_export.compare(str(work / 'dv.pth'), str(work / 'mine.onnx'),
+                             mic, far, 8, calib=str(work / 'mine.npz'))

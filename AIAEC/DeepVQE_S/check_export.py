@@ -92,9 +92,12 @@ def _ptq():
 def head_range(session, onnx_path, artifact):
     """min and max of the graph's head over a calibration artifact's frames,
     each run with its recorded state: the range a min/max converter gives
-    the head."""
+    the head. The artifact must have been captured with this graph's
+    checkpoint and layout (calib_analyze's pairing check, with the hash on
+    both sides)."""
     calib_analyze, _ = _ptq()
     art = calib_analyze.load_artifact(artifact, graph=onnx_path)
+    calib_analyze.check_pairing(art, onnx_path, require_hash=True)
     names = [value.name for value in session.get_inputs()]
     head = session.get_outputs()[0].name
     lo, hi = np.inf, -np.inf
@@ -240,8 +243,9 @@ def print_quantised(measured):
     if measured is None:
         return
     lo, hi = measured['range']
-    print('head rounded to %d bits over the calibration range %.6g .. %.6g '
-          '(step %.3g); the host runs the rest in float:'
+    print('head rounded to %d bits, asymmetric min/max over the calibration '
+          'range %.6g .. %.6g, step %.3g (the board sample prints the head '
+          'port\'s scale); the rest in float:'
           % (measured['bits'], lo, hi, measured['step']))
     for key in ('taps', 'enhanced'):
         row = measured[key]
