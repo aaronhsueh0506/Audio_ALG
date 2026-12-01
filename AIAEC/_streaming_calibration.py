@@ -729,7 +729,7 @@ def _calibration_report(args, arrays, policy, graph_metadata, onnx_path, grid,
     if args.frames_per_call != 1:
         report['frames_per_call'] = int(args.frames_per_call)
     if args.skip_edges:
-        # The first state kept is not zero; a selection drops the starts.
+        # The first state kept is not zero; a selection records its own.
         report['source_starts'] = source_starts
     if args.events:
         report['alignment_events'] = {

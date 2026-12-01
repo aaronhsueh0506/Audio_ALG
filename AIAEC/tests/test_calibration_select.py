@@ -63,6 +63,15 @@ def _same(a, b):
         np.array_equal(a.arrays[name], b.arrays[name]) for name in a.arrays)
 
 
+def _kept_starts(picked, parent_starts):
+    """Where each recording's frames start in a selection, from its kept
+    indices and the parent's recording starts."""
+    kept = picked.report['selection']['kept_indices']
+    source = [int(np.searchsorted(parent_starts, k, side='right')) - 1
+              for k in kept]
+    return [i for i in range(len(source)) if i == 0 or source[i] != source[i - 1]]
+
+
 def test_select_writes_what_analyze_chooses_from_the_whole_capture(work):
     selected = _calib(work, ['--select', str(COUNT)], 'sel.npz')
     whole = _calib(work, ['--frames', '100000'], 'all.npz')
@@ -80,6 +89,14 @@ def test_select_writes_what_analyze_chooses_from_the_whole_capture(work):
     assert 'state_align_key_ring' in selected.report['state_inputs']
     assert set(selected.report['source_files']) <= set(
         whole.report['source_files'])
+    # Each recording's kept frames start where the parent's frames say, and
+    # the selection reads back with its recordings.
+    parent, reliable, _ = calib_analyze.detect_segments(whole)
+    assert reliable
+    for picked in (selected, analyzed):
+        assert picked.report['source_starts'] == _kept_starts(picked, parent)
+        starts, reliable, _ = calib_analyze.detect_segments(picked)
+        assert reliable and len(starts) == len(picked.report['source_files'])
     for name, value in whole.arrays.items():
         assert selected.arrays[name].min() == value.min()
         assert selected.arrays[name].max() == value.max()
@@ -222,7 +239,12 @@ def test_skip_edges_leaves_out_each_recordings_ends_and_keeps_its_state(work):
     analyzed = calib_analyze.load_artifact(str(work / 'edges_analyzed.npz'))
     assert _same(selected, analyzed)
     for picked in (selected, analyzed):
-        assert 'source_starts' not in picked.report
+        # A kept recording need not start on a zero state: the selection
+        # records where each one's frames start.
+        assert picked.report['source_starts'] == _kept_starts(
+            picked, edged.report['source_starts'])
+        starts, reliable, _ = calib_analyze.detect_segments(picked)
+        assert reliable and starts == picked.report['source_starts']
         assert set(picked.report['state_inputs']) == set(edged.state)
 
 

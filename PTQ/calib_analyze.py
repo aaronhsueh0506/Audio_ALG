@@ -97,6 +97,9 @@ FOLDS = 5                    # groups of sources, each left out in turn
 FOLD_LINES = 8               # tensors a fold conclusion names
 FIXED_BAND_RATIO = 8.0
 FIXED_BAND_SHARE = 0.5       # frames whose largest index must be the same one
+# An index that sets a band's range from outside it is a few frames' peak when
+# it is a frame's largest less than this times as often as the band's lead.
+FEW_FRAMES_SHARE = 0.25
 LAYER_SCHEME = 'asym'        # the grid scored for the tensors inside the graph
 STEP_BITS = 16               # the width whose step the source table states
 LAYER_BAND_LINES = 6         # fixed bands inside the graph written one by one
@@ -463,24 +466,40 @@ def _concentration(peak, frame_ratio, frame_top):
     An index at zero needs no steps, so the medians leave zeros out: a
     rectifier with most channels off would otherwise divide by zero.
     ``top_shares`` lists the (at most three) indices most often largest on a
-    frame, with their shares."""
+    frame, with their shares. The index that sets the range (``argmax``) need
+    not be among the band's (``frame_top`` for a fixed band, ``top_shares``
+    for one that takes turns): ``top_ratio`` is the band's own largest peak on
+    the scale of ``ratio``, ``elsewhere`` says ``argmax`` is outside it,
+    ``argmax_share`` how often ``argmax`` is a frame's largest and
+    ``few_frames`` that this is rare next to the band's lead (a few frames'
+    peak, which a narrower range removes)."""
     live = ~np.isnan(frame_ratio)
     tops = frame_top[live]
     shares = (np.bincount(tops, minlength=peak.size) / tops.size if tops.size
               else np.zeros(peak.size))
-    mode = int(shares.argmax()) if tops.size else int(peak.argmax())
+    top = int(peak.argmax())
+    mode = int(shares.argmax()) if tops.size else top
     leaders = np.argsort(-shares, kind='stable')[:3]
-    return {
+    median = np.median(peak[peak > 0]) + EPS if peak[top] > 0 else None
+    c = {
         'size': int(peak.size),
-        'argmax': int(peak.argmax()),
-        'ratio': (float(peak.max() / (np.median(peak[peak > 0]) + EPS))
-                  if peak.max() > 0 else 0.0),
+        'argmax': top,
+        'ratio': float(peak[top] / median) if median else 0.0,
+        'argmax_share': float(shares[top]),
         'typical': float(np.median(frame_ratio[live])) if tops.size else 0.0,
         'frame_top': mode,
         'frame_share': float(shares[mode]) if tops.size else 0.0,
         'top_shares': [[int(i), float(shares[i])] for i in leaders
                        if shares[i] > 0],
     }
+    kind = band_kind(c)
+    band = ([mode] if kind == 'fixed' else
+            [i for i, _ in c['top_shares']] if kind == 'rotating' else [top])
+    c['top_ratio'] = float(peak[band].max() / median) if median else 0.0
+    c['elsewhere'] = top not in band
+    c['few_frames'] = bool(c['elsewhere'] and shares[top]
+                           < FEW_FRAMES_SHARE * shares[band].max())
+    return c
 
 
 class _Bands:
@@ -1261,7 +1280,7 @@ def assemble(parts, report=None, path='', fmt='npz', graph=None,
     # The k-means features, of the candidates only (rows of ``candidates``).
     features = np.stack([rows[name][field][candidates] for name in names
                          for field in ('mean', 'std', 'peak')], axis=1)
-    starts = np.flatnonzero(np.r_[True, src[1:] != src[:-1]])
+    starts = _run_starts(src)
     known = source_names is not None
     sources = {
         'reliable': known,
@@ -1994,34 +2013,52 @@ def _band_lines(bands, bits, ops=None, top=None):
                 {'fixed': fixed, 'rotating': rotating, 'loud': loud}[kind].append(
                     (name if not ops else '%s（%s）' % (name, ops[name]),
                      label, c))
-    fixed.sort(key=lambda item: -item[2]['ratio'])
-    rotating.sort(key=lambda item: -item[2]['ratio'])
+    fixed.sort(key=lambda item: -item[2]['top_ratio'])
+    rotating.sort(key=lambda item: -item[2]['top_ratio'])
     shown = fixed if top is None else fixed[:top]
     width = max(bits)
-    out = [('warn', '%s 的極端值固定落在第 %d 個%s（從 0 數）：一般 frame 裡最大的是'
-            '中位數的 %.1f 倍，%.0f%% 的 frame 最大值落在這裡；全部 frame 合起來，'
-            '最大的峰值是中位數的 %.1f 倍。整個 tensor 共用一個 scale，%d-bit 時中位數'
-            '的那一個在峰值只剩約 %s 階。這是特徵縮放的問題，刪 frame 解決不了。' % (
-                name, c['frame_top'], label, c['typical'],
-                100 * c['frame_share'], c['ratio'], width,
-                _levels(c['ratio'], width)))
-           for name, label, c in shown]
+
+    def range_note(c, label):
+        """What sets the shared scale: the index, its peak and what is left of
+        the median index there; when that index is outside the band, how
+        often it is a frame's largest and, when rarely, that a few frames'
+        peak sets it."""
+        note = ('整個 tensor 共用一個 scale，由第 %d 個%s的峰值（中位數的 %.1f 倍）決定，'
+                '%d-bit 時中位數的那一個在峰值只剩約 %s 階' % (
+                    c['argmax'], label, c['ratio'], width,
+                    _levels(c['ratio'], width)))
+        if c['elsewhere']:
+            note += '；它在 %.0f%% 的 frame 是最大' % (100 * c['argmax_share'])
+        if c['few_frames']:
+            note += '，是少數 frame 撐出來的，--trim 可以縮小這部分'
+        return note
+
+    def own(c):
+        """The band's own peak, when the range is set outside it."""
+        return ('，它自己的峰值是中位數的 %.1f 倍' % c['top_ratio']
+                if c['elsewhere'] else '')
+
+    out = []
+    for name, label, c in shown:
+        out.append(('warn', '%s 的極端值固定落在第 %d 個%s（從 0 數）：一般 frame 裡最大的是'
+                    '中位數的 %.1f 倍，%.0f%% 的 frame 最大值落在這裡%s，這是特徵縮放的'
+                    '問題，刪 frame 解決不了。%s。' % (
+                        name, c['frame_top'], label, c['typical'],
+                        100 * c['frame_share'], own(c), range_note(c, label))))
     rest = fixed[len(shown):]
     if rest:
         out.append(('warn', '另有 %d 處也固定落在同一個 channel 或位置：%s。' % (
-            len(rest), '、'.join('%s 的第 %d 個%s（%.1f 倍）' % (
-                name, c['frame_top'], label, c['ratio'])
+            len(rest), '、'.join('%s 的第 %d 個%s（%.1f 倍%s）' % (
+                name, c['frame_top'], label, c['top_ratio'],
+                '；範圍由第 %d 個決定' % c['argmax'] if c['elsewhere'] else '')
                 for name, label, c in rest))))
     for name, label, c in (rotating if top is None else rotating[:top]):
         out.append(('warn', '%s 的極端值集中在少數幾個%s，輪流出現（從 0 數，括號內是'
                     '該位置在各 frame 是最大值的比例）：%s。一般 frame 裡最大的是中位數的 '
-                    '%.1f 倍；全部 frame 合起來，最大的峰值是中位數的 %.1f 倍。整個 tensor '
-                    '共用一個 scale，%d-bit 時中位數的那一個在峰值只剩約 %s 階。這也是特徵'
-                    '縮放的問題，刪 frame 解決不了。' % (
+                    '%.1f 倍%s，這也是特徵縮放的問題，刪 frame 解決不了。%s。' % (
                         name, label, '、'.join('第 %d 個（%.0f%%）' % (i, 100 * share)
                                               for i, share in c['top_shares']),
-                        c['typical'], c['ratio'], width,
-                        _levels(c['ratio'], width))))
+                        c['typical'], own(c), range_note(c, label))))
     if loud:
         out.append(('info', '%s 的峰值集中在單一 channel 或位置（超過中位數 %g 倍），'
                     '但一般 frame 裡沒有：是少數 frame 撐出來的，不是固定的特徵縮放。'
@@ -2291,14 +2328,24 @@ def require_selectable(source):
             'different source instead.' % source.report.get('model_family'))
 
 
+def _run_starts(labels):
+    """Indices where a run of equal ``labels`` begins, the first included."""
+    labels = np.asarray(labels)
+    return np.flatnonzero(np.r_[True, labels[1:] != labels[:-1]])
+
+
 def write_selection(pool, keep, output, fmt, make_report=None, parent=None):
     """Write the frames ``keep`` of ``pool`` as a calibration artifact and
     return its report.
 
     The report is ``make_report(arrays)`` (a capture run's own) or the pool's
     with its input ranges redone; either way it records the state inputs, the
-    sources that kept a frame and the selection."""
+    sources that kept a frame, where each one's frames start here
+    (``source_starts``: a kept frame need not start from a zero state) and
+    the selection."""
     keep = np.asarray(keep, dtype=np.int64)
+    if np.any(np.diff(keep) <= 0):
+        raise ValueError('a selection keeps frames in pool order, each once')
     require_selectable(pool)
     arrays = pool.frame_arrays(keep)
     if make_report is None:
@@ -2308,6 +2355,7 @@ def write_selection(pool, keep, output, fmt, make_report=None, parent=None):
     else:
         report = dict(make_report(arrays))
     require_current_frontend(report, pool.path)
+    report.pop('source_starts', None)       # the parent's, never this one's
     if pool.sources['reliable']:
         bounds = np.array(pool.sources['starts'] + [pool.count])
         segment = np.searchsorted(bounds, keep, side='right') - 1
@@ -2318,8 +2366,9 @@ def write_selection(pool, keep, output, fmt, make_report=None, parent=None):
             print('note: %d source(s) have no frame left and leave '
                   'source_files: %s' % (len(gone), ', '.join(gone)))
         report['source_files'] = [files[i] for i in alive]
+        # In pool order, each recording's kept frames are adjacent.
+        report['source_starts'] = [int(i) for i in _run_starts(segment)]
     report['frames'] = int(keep.size)
-    report.pop('source_starts', None)       # the parent's
     report['state_inputs'] = list(pool.state)
     report['selection'] = {
         'tool': 'calib_analyze',

@@ -749,9 +749,18 @@ def test_conclusions_name_a_fixed_band_and_not_a_loud_frame(tmp_path,
     assert fixed[1].startswith('w（Add） 的極端值固定落在第 5 個channel')
     y = pool.layers['bands']['y']['channel']
     assert '一般 frame 裡最大的是中位數的 %.1f 倍' % y['typical'] in fixed[0]
-    assert '最大的峰值是中位數的 %.1f 倍' % y['ratio'] in fixed[0]
+    assert not y['elsewhere'] and not y['few_frames']
+    assert '由第 1 個channel的峰值（中位數的 %.1f 倍）決定' % y['ratio'] in fixed[0]
     assert '16-bit 時中位數的那一個在峰值只剩約 %d 階' % (32767 / y['ratio']) in fixed[0]
-    loud = [text for text in texts if '少數 frame 撐出來的' in text]
+    assert '它自己的峰值' not in fixed[0] and '少數 frame 撐出來的' not in fixed[0]
+    # w: channel 5 leads a typical frame, one loud frame on channel 2 sets
+    # the range; the line names both, each with its own peak.
+    w = pool.layers['bands']['w']['channel']
+    assert w['elsewhere'] and w['few_frames'] and w['top_ratio'] < w['ratio']
+    assert '它自己的峰值是中位數的 %.1f 倍' % w['top_ratio'] in fixed[1]
+    assert '由第 2 個channel的峰值（中位數的 %.1f 倍）決定' % w['ratio'] in fixed[1]
+    assert '它在 %.0f%% 的 frame 是最大' % (100 * w['argmax_share']) in fixed[1]
+    loud = [text for text in texts if '的峰值集中在單一' in text]
     assert len(loud) == 2       # the input x, then z inside the graph
     assert loud[0].startswith('x 的峰值') and loud[1].startswith('z（Mul） 的峰值')
     monkeypatch.setattr(calib_analyze, 'LAYER_BAND_LINES', 1)
@@ -760,7 +769,7 @@ def test_conclusions_name_a_fixed_band_and_not_a_loud_frame(tmp_path,
     shown = [text for text in texts if '的極端值固定落在' in text]
     assert len(shown) == 1 and shown[0].startswith('y（Add） ')
     assert any(text.startswith('另有 1 處也固定落在') and 'w（Add） 的第 5 個channel'
-               in text for text in texts)
+               in text and '範圍由第 2 個決定' in text for text in texts)
 
 
 def test_channels_that_take_turns_are_not_called_fixed():
@@ -782,6 +791,77 @@ def test_channels_that_take_turns_are_not_called_fixed():
     turns = [t for t in texts if '輪流出現' in t]
     assert len(turns) == 1
     assert '第 0 個（33%）、第 3 個（33%）、第 5 個（33%）' in turns[0]
+
+
+def test_the_index_that_sets_the_range_is_named_apart_from_the_band():
+    """90 frames led by channel 0 at 10 times the rest, 10 frames where
+    channel 2 reaches 10,000 times: channel 0 is the band, channel 2 sets the
+    min/max range, and the conclusion says so rather than giving channel 0
+    the 10,000."""
+    peaks = np.ones((100, 4))
+    peaks[:90, 0] = 10.0
+    peaks[90:, 2] = 10000.0
+    c = calib_analyze._concentration(peaks.max(axis=0),
+                                     *calib_analyze._frame_peaks(peaks))
+    assert c['frame_top'] == 0 and c['frame_share'] == pytest.approx(0.9)
+    assert c['argmax'] == 2 and c['argmax_share'] == pytest.approx(0.1)
+    assert c['top_ratio'] == pytest.approx(10.0 / np.median([10, 1, 10000, 1]),
+                                           rel=1e-6)
+    assert c['ratio'] == pytest.approx(10000.0 / np.median([10, 1, 10000, 1]),
+                                       rel=1e-6)
+    assert calib_analyze.band_kind(c) == 'fixed' and c['few_frames']
+    (_, text), = calib_analyze._band_lines({'x': {'channel': c}}, (16,))
+    assert '固定落在第 0 個channel' in text
+    assert '它自己的峰值是中位數的 %.1f 倍' % c['top_ratio'] in text
+    assert '由第 2 個channel的峰值（中位數的 %.1f 倍）決定' % c['ratio'] in text
+    assert '它在 10% 的 frame 是最大' in text and '--trim' in text
+
+
+def test_a_range_set_outside_channels_that_take_turns_is_named():
+    """Three channels take turns at 100 times the rest; channel 7 reaches
+    10,000 on two frames. The band rotates, and the range is set apart."""
+    peaks = np.ones((90, 8))
+    for frame in range(90):
+        peaks[frame, (0, 3, 5)[frame % 3]] = 100.0
+    peaks[[10, 50], 7] = 10000.0
+    c = calib_analyze._concentration(peaks.max(axis=0),
+                                     *calib_analyze._frame_peaks(peaks))
+    assert calib_analyze.band_kind(c) == 'rotating'
+    assert c['argmax'] == 7 and c['few_frames']
+    (_, text), = calib_analyze._band_lines({'x': {'channel': c}}, (16,))
+    assert '輪流出現' in text and '由第 7 個channel的峰值' in text
+    assert '它在 2% 的 frame 是最大' in text and '--trim' in text
+    peaks[[10, 50], 7] = 1.0              # no outlier: the band sets it
+    c = calib_analyze._concentration(peaks.max(axis=0),
+                                     *calib_analyze._frame_peaks(peaks))
+    assert not c['elsewhere'] and not c['few_frames']
+
+
+@pytest.mark.parametrize('case', ['second_channel', 'five_way'])
+def test_a_regular_channel_outside_the_band_is_not_called_a_few_frames(case):
+    """The range is set outside the band by a channel that is a frame's
+    largest often: a second channel on 45% of the frames beside a fixed one
+    on 55%, or the fourth of five channels taking turns (top_shares keeps
+    three). It is named, without --trim."""
+    if case == 'second_channel':
+        peaks = np.ones((100, 8))
+        peaks[:55, 0] = 50.0
+        peaks[55:, 1] = 80.0
+        kind, top = 'fixed', 1
+    else:
+        peaks = np.ones((100, 16))
+        for frame in range(100):
+            peaks[frame, frame % 5] = 50.0
+        peaks[3, 3] = 90.0
+        kind, top = 'rotating', 3
+    c = calib_analyze._concentration(peaks.max(axis=0),
+                                     *calib_analyze._frame_peaks(peaks))
+    assert calib_analyze.band_kind(c) == kind and c['argmax'] == top
+    assert c['elsewhere'] and not c['few_frames']
+    (_, text), = calib_analyze._band_lines({'x': {'channel': c}}, (16,))
+    assert '由第 %d 個channel的峰值' % top in text
+    assert '它在 %.0f%% 的 frame 是最大' % (100 * c['argmax_share']) in text
+    assert '--trim' not in text and '少數 frame' not in text
 
 
 def test_all_zero_frames_are_left_out_of_the_typical_frame():

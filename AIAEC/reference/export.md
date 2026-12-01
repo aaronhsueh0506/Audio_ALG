@@ -57,7 +57,9 @@ captured: a recording's first and last frames can set ranges no steady frame
 reaches. With or without `--select`; the report then records where each
 recording's frames start (`source_starts`), which `PTQ/calib_analyze.py` and
 `PTQ/quant_sim.py` read instead of looking for zero states (every capture
-records its state inputs, `state_inputs`). Align-CRUSE, which needs one
+records its state inputs, `state_inputs`). A selection, from `--select` or
+`calib_analyze.py analyze --output`, records where each recording's kept
+frames start in it, so it reads back with its recordings either way. Align-CRUSE, which needs one
 stream from a fresh state, refuses it, and so does Align-ULCNet with
 `--events` at N = 1, whose event hops restart the state inside a recording.
 
@@ -84,7 +86,9 @@ error. `--sensitivity` quantises each group of tensors that share one range
 alone and lists the groups by the output error each causes and its share of
 the error with all of them quantised: where the output's loss comes from,
 frame by frame on the recorded state (the stream run's circulating error is
-not attributed). `--fuse` models a converter that runs a Conv,
+not attributed). The groups' errors add, grow or cancel downstream, so a
+share is not what leaving that group in float would save. Weights stay
+float: `--bits` sets the activations' width only. `--fuse` models a converter that runs a Conv,
 ConvTranspose or Gemm and the activation reading it as one operator: an
 output that only one activation of `--fuse-ops` (default Relu, PRelu,
 LeakyRelu, Clip) reads, and that is no graph output, is not quantised. The

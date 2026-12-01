@@ -136,7 +136,10 @@ function concCell(c){
   const thr=D.meta.fixed_band_ratio, share=D.meta.fixed_band_share;
   const big=c.ratio>thr&&c.typical>thr, fixed=big&&c.frame_share>=share, turns=big&&!fixed, loud=c.ratio>thr&&!big;
   const at = turns ? c.top_shares.map(([i,s])=>`${i}（${(100*s).toFixed(0)}%）`).join('、') : (fixed?c.frame_top:c.argmax);
-  return `<span class="${big?'flag':''}">${c.ratio.toFixed(1)}×（一般 ${c.typical.toFixed(1)}×）@${at}/${c.size}${fixed?' 固定':turns?' 輪流':loud?' 少數 frame':''}</span>`;
+  // The band's own peak; the index that sets the range, named apart when it is outside the band.
+  const own = c.top_ratio ?? c.ratio;
+  const range = c.elsewhere ? `；範圍 ${c.ratio.toFixed(1)}× @${c.argmax}（${(100*c.argmax_share).toFixed(0)}% frame${c.few_frames?'，少數 frame':''}）` : '';
+  return `<span class="${big?'flag':''}">${own.toFixed(1)}×（一般 ${c.typical.toFixed(1)}×）@${at}/${c.size}${fixed?' 固定':turns?' 輪流':loud?' 少數 frame':''}${range}</span>`;
 }
 
 // ---- recommendation

@@ -235,6 +235,10 @@ def test_current_stamp_loads_and_survives_a_selection(tmp_path, fmt):
     output = _ulcnet_artifact(tmp_path, fmt, **_current())
     pool = calib_analyze.scan_artifact(calib_analyze.load_artifact(str(output)))
     target = tmp_path / ('pruned.npz' if fmt == 'npz' else 'pruned_bin')
+    # Out of pool order or twice, a recording's frames would not be adjacent.
+    for keep in ([1, 0, 2], [0, 1, 1]):
+        with pytest.raises(ValueError, match='pool order'):
+            calib_analyze.write_selection(pool, np.array(keep), str(target), fmt)
     calib_analyze.write_selection(pool, np.arange(5), str(target), fmt)
     if fmt == 'bin':
         _graph(str(target) + '.onnx', {'feature': ([1, 4], TensorProto.FLOAT)})

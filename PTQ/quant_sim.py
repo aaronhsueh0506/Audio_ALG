@@ -48,8 +48,11 @@ the output's error with that group alone quantised on the widest grid of
 ``--bits`` (each frame on its recorded float state unless the group holds
 it, as ``chain``), and lists the groups by that error and its share of the
 ``chain`` error with every group quantised: which ranges the output's loss
-comes from.  Error that circulates through the recurrent state (``stream``)
-is not attributed.
+comes from.  A share is one group alone against all of them together: the
+groups' errors add, grow or cancel as they pass through the graph, so the
+shares need not add up to 100% and a share is not what leaving that group in
+float would save (quantise everything but it to know that).  Error that
+circulates through the recurrent state (``stream``) is not attributed.
 
 ``--trim PCT`` repeats the check with each range set without the PCT % most
 extreme calibration frames on each side (``--trim-only`` names the tensors to
@@ -90,7 +93,9 @@ that output), so an event that starts there began a frame earlier; the
 frames of a ``--select`` artifact are not consecutive, so trace one on a
 capture of whole recordings (``--against``).
 
-Not modelled: weights stay float, a fusion other than ``--fuse``'s,
+Not modelled: weights stay float (``--bits`` is the activations' width, so
+8 against 16 compares A8 with A16, not W8A16 with W16A16), a fusion other
+than ``--fuse``'s,
 table-based activations, the gates inside a recurrent operator, and any rule
 of the converter beyond the range sharing above.  When the converter's cosine
 of a layer on a frame matches ``chain``, min/max grids explain it; when it
@@ -848,7 +853,8 @@ def _print_sensitivity(result, main, col, top):
     print('output %s error with one range group quantised alone (%d-bit): '
           'error RMS over the frames, its power as a share of the error with '
           'every group quantised (RMS %.3g; the shares need not add up to '
-          '100%%), the largest frame' % (result['head'], sens['bits'],
+          '100%%, and none is what leaving that group in float would save), '
+          'the largest frame' % (result['head'], sens['bits'],
                                          np.sqrt(whole)))
     print('  %-40s %-10s %7s %-22s %9s %7s %9s  %s' % (
         'group (first member)', 'op', 'members', 'range', 'err RMS', 'share',
@@ -1063,7 +1069,8 @@ def main(argv=None):
     parser.add_argument('--sensitivity', action='store_true',
                         help='also quantise each range group alone on the '
                              'widest grid of --bits and list the groups by the '
-                             'output error each causes')
+                             'output error each causes (not what leaving a '
+                             'group in float would save)')
     parser.add_argument('--fuse', action='store_true',
                         help='a Conv, ConvTranspose or Gemm output that only '
                              'an activation of --fuse-ops reads runs fused '

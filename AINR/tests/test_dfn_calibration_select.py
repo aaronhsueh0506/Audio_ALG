@@ -84,6 +84,10 @@ def test_select_writes_what_analyze_chooses_and_jobs_change_nothing(work):
     assert selected.report['frames'] == 25
     assert selected.report['inputs']['erb']['shape'][0] == 25
     assert len(selected.report['source_files']) <= 3
+    # Read back, the selection still knows its recordings, also with --jobs.
+    for picked in (selected, calib_analyze.load_artifact(str(root / 'two.npz'))):
+        starts, reliable, _ = calib_analyze.detect_segments(picked)
+        assert reliable and starts == picked.report['source_starts']
     assert (root / 'sel.report.html').exists()
 
 
