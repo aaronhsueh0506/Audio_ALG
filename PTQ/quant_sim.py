@@ -27,6 +27,10 @@ it, once per width of ``--bits`` (default 8,16).  Per tensor and frame:
   chain   cosine of the float tensor and the quantised copy's: what is lost
           from the inputs up to this tensor on this frame, the frame's
           recorded state inputs quantised too;
+  rms     the float tensor's RMS on the frame;
+  err     the RMS of the quantised copy's tensor minus the float one, in the
+          tensor's units: the chain's loss as an amount (on a frame whose
+          values are near zero the cosine drops while err stays small);
   steps   the frame's RMS over the grid step (how many steps its values span);
   clip    the share of its values outside the range.
 
@@ -34,7 +38,7 @@ When the checked frames are one stream per source (a capture without
 ``--select``: every recorded state input continues the float graph's state
 output of the frame before), a second run carries the quantised copy's own
 state from frame to frame, so the error that circulates through the
-recurrent state is counted too (``stream``).
+recurrent state is counted too (``stream``, with its own ``err``).
 
 ``--trim PCT`` repeats the check with each range set without the PCT % most
 extreme calibration frames on each side (``--trim-only`` names the tensors to
@@ -263,6 +267,13 @@ def cosine(a, b, na):
     return float(a.ravel() @ b / np.sqrt(na * nb))
 
 
+def compare(a, b, na):
+    """``cosine(a, b, na)`` and the RMS of ``b - a``."""
+    b = np.asarray(b, dtype=np.float64).ravel()
+    d = b - a.ravel()
+    return cosine(a, b, na), float(np.sqrt(d @ d / d.size))
+
+
 def calibration_extremes(cal, graph_path):
     """Per-frame minimum and maximum of every quantised input and every
     followed tensor over the calibration frames; the replay result."""
@@ -318,8 +329,10 @@ class Check:
         shape = (frames, len(names))
         self.own = np.ones(shape, dtype=np.float32)
         self.chain = np.ones(shape, dtype=np.float32)
+        self.err = np.zeros(shape, dtype=np.float32)
         self.clip = np.zeros(shape, dtype=np.float32)
         self.stream = np.ones(shape, dtype=np.float32) if stream else None
+        self.stream_err = np.zeros(shape, dtype=np.float32) if stream else None
         self.carry = None
 
     def measure(self, j, feed, values, norms):
@@ -331,7 +344,8 @@ class Check:
                                     self.bits,
                                     self.ranges.scheme[self.names[col]])
             self.own[j, col] = cosine(value, quantised, norms[col])
-            self.chain[j, col] = cosine(value, got[col], norms[col])
+            self.chain[j, col], self.err[j, col] = compare(value, got[col],
+                                                           norms[col])
             low, high = self.limits[col]
             self.clip[j, col] = np.count_nonzero(
                 (value < low) | (value > high)) / value.size
@@ -343,7 +357,8 @@ class Check:
             feed = dict(feed, **self.carry)
         got = self.session.run(self.stream_fetch, feed)
         for col, value in enumerate(values):
-            self.stream[j, col] = cosine(value, got[col], norms[col])
+            self.stream[j, col], self.stream_err[j, col] = compare(
+                value, got[col], norms[col])
         self.carry = {name: value for (name, _), value in
                       zip(self.pairs, got[len(self.fetch):])}
 
@@ -433,7 +448,7 @@ def run(cal, target, graph_path, bits=DEFAULT_BITS, scheme='asym',
             progress(j + 1)
     if broken is not None:
         for check in checks:
-            check.stream = None
+            check.stream = check.stream_err = None
     heads = [_followed(model, value.name, set(names))
              for value in model.graph.output]
     return {'names': names, 'ops': list(layers['ops']),
@@ -486,17 +501,31 @@ def print_report(result, below=DEFAULT_BELOW, top=TOP):
     if shared:
         print('%d groups share one range, e.g. %s' % (
             len(shared), ', '.join(max(shared, key=len)[:6])))
+    rms = result['rms']
+
+    def per_frame(arrays, cuts, form):
+        """One line per check; ``arrays(check)`` = (per-frame values, the
+        stream run's or None)."""
+        spec = ' / '.join([form] * len(cuts))
+        for check in checks:
+            values, stream = arrays(check)
+            line = '  %-16s per frame ' % check.label + spec % tuple(
+                np.percentile(values[:, col], cuts))
+            if stream is not None:
+                line += '   stream ' + spec % tuple(
+                    np.percentile(stream[:, col], cuts))
+            print(line)
+
     print()
     print('output %s, cosine per frame (min / 1st percentile / median):'
           % head)
-    for check in checks:
-        line = '  %-16s per frame %.5f / %.5f / %.5f' % (
-            (check.label,) + tuple(np.percentile(check.chain[:, col],
-                                                 (0, 1, 50))))
-        if check.stream is not None:
-            line += '   stream %.5f / %.5f / %.5f' % tuple(
-                np.percentile(check.stream[:, col], (0, 1, 50)))
-        print(line)
+    per_frame(lambda c: (c.chain, c.stream), (0, 1, 50), '%.5f')
+    print('output %s, float RMS per frame (min / median / max): %.3g / %.3g '
+          '/ %.3g' % ((head,) + tuple(np.percentile(rms[:, col],
+                                                    (0, 50, 100)))))
+    print('output %s, error RMS per frame (median / 99th percentile / max):'
+          % head)
+    per_frame(lambda c: (c.err, c.stream_err), (50, 99, 100), '%.3g')
     if not result['stateful']:
         print('  (no stream run: the graph has no state input)')
     elif result['stream_broken'] is not None:
@@ -509,40 +538,53 @@ def print_report(result, below=DEFAULT_BELOW, top=TOP):
     base = [c for c in checks if not c.trimmed]
     main = max(base, key=lambda c: c.bits)
     narrow = min(base, key=lambda c: c.bits)
-    steps = main.steps(result['rms'])
+    steps = main.steps(rms)
     print()
     print('tensors, worst frame first (%s grid; "%s chain" = the same frame '
           'on %d bits)' % (main.label, narrow.label, narrow.bits))
-    print('  %-34s %-10s %-22s %8s %8s %8s %9s %6s %11s  %s' % (
-        'tensor', 'op', 'range', 'chain', 'own', 'steps', 'clip',
-        '<%.3g' % below, '%s chain' % narrow.label, 'frame'))
+    print('  %-34s %-10s %-22s %8s %8s %9s %9s %8s %9s %6s %11s  %s' % (
+        'tensor', 'op', 'range', 'chain', 'own', 'rms', 'err', 'steps',
+        'clip', '<%.3g' % below, '%s chain' % narrow.label, 'frame'))
     for c in np.argsort(main.chain.min(axis=0), kind='stable')[:top]:
         j = int(main.chain[:, c].argmin())
         name = names[c]
-        print('  %-34s %-10s %-22s %8.5f %8.5f %8.3g %8.2f%% %5.1f%% '
-              '%11.5f  %s' % (
+        print('  %-34s %-10s %-22s %8.5f %8.5f %9.3g %9.3g %8.3g %8.2f%% '
+              '%5.1f%% %11.5f  %s' % (
                   name[-34:], ops[c][:10], '%.4g..%.4g' % (
                       main.ranges.lo[name], main.ranges.hi[name]),
-                  main.chain[j, c], main.own[j, c], steps[j, c],
-                  100 * main.clip[j, c],
+                  main.chain[j, c], main.own[j, c], rms[j, c],
+                  main.err[j, c], steps[j, c], 100 * main.clip[j, c],
                   100 * float(np.mean(main.chain[:, c] < below)),
                   narrow.chain[j, c], result['sources'][j]))
+
+    def frame_line(j):
+        return '  %s: output %.5f rms %.3g err %.3g' % (
+            result['sources'][j], main.chain[j, col], rms[j, col],
+            main.err[j, col])
+
+    listed = min(WORST_FRAMES, len(result['frames']))
     print()
     print('where the loss starts on the worst %d frames of %s (%s): the '
           'first tensor, in graph order, below %.3g' % (
-              WORST_FRAMES, head, main.label, below))
-    for j in np.argsort(main.chain[:, col], kind='stable')[:WORST_FRAMES]:
+              listed, head, main.label, below))
+    for j in np.argsort(main.chain[:, col], kind='stable')[:listed]:
         low = np.flatnonzero(main.chain[j] < below)
         if not low.size:
-            print('  %s: output %.5f, no tensor below %.3g' % (
-                result['sources'][j], main.chain[j, col], below))
+            print('%s; no tensor below %.3g' % (frame_line(j), below))
             continue
         c = int(low[0])
-        print('  %s: output %.5f; first %s (%s) chain %.5f own %.5f '
-              'steps %.3g clip %.2f%%' % (
-                  result['sources'][j], main.chain[j, col], names[c], ops[c],
-                  main.chain[j, c], main.own[j, c], steps[j, c],
-                  100 * main.clip[j, c]))
+        print('%s; first %s (%s) chain %.5f own %.5f rms %.3g err %.3g '
+              'steps %.3g clip %.2f%%'
+              % (frame_line(j), names[c], ops[c], main.chain[j, c],
+                 main.own[j, c], rms[j, c], main.err[j, c], steps[j, c],
+                 100 * main.clip[j, c]))
+    print()
+    print('the %d frames of %s with the largest error (%s; a non-finite '
+          'error first):' % (listed, head, main.label))
+    err = main.err[:, col]
+    for j in np.argsort(-np.where(np.isnan(err), np.inf, err),
+                        kind='stable')[:listed]:
+        print(frame_line(j))
     trimmed = next((c.ranges for c in checks if c.trimmed), None)
     if trimmed is not None:
         full = main.ranges
@@ -565,8 +607,9 @@ def print_report(result, below=DEFAULT_BELOW, top=TOP):
     print()
     print('own above chain: the loss comes with the inputs; own low with '
           'clip 0 and few steps: values elsewhere set a range wide for this '
-          'frame (near zero the cosine is unstable: judge by the output); '
-          'clip > 0: the frame goes past the range.')
+          'frame (near zero the cosine is unstable: err, in the tensor\'s '
+          'units, says how much is lost); clip > 0: the frame goes past the '
+          'range.')
 
 
 def save(result, path):
@@ -578,10 +621,12 @@ def save(result, path):
     for check in result['checks']:
         arrays.update({check.key + '_own': check.own,
                        check.key + '_chain': check.chain,
+                       check.key + '_err': check.err,
                        check.key + '_clip': check.clip,
                        check.key + '_steps': check.steps(result['rms'])})
         if check.stream is not None:
             arrays[check.key + '_stream'] = check.stream
+            arrays[check.key + '_stream_err'] = check.stream_err
     np.savez_compressed(path, **arrays)
 
 
@@ -633,7 +678,9 @@ def main(argv=None):
     parser.add_argument('--top', type=int, default=TOP,
                         help='tensors listed (default %(default)s)')
     parser.add_argument('--save', default=None, metavar='NPZ',
-                        help='write every per-frame number here')
+                        help='write every per-frame number here (per width: '
+                             '_own, _chain, _err, _clip, _steps, and with a '
+                             'stream run _stream, _stream_err)')
     args = parser.parse_args(argv)
     if not 0 <= args.trim < 50:
         parser.error('--trim must be within 0..50')

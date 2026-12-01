@@ -3,6 +3,19 @@
 `Audio_ALG/pipelines`（含它建置的 `AINR`、`AIAEC` C 程式）的重要改動記錄在此，格式依
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。README 只寫現況，改動經過寫在這裡。
 
+## [Unreleased] — 2026-12-01 — PTQ: quant_sim reports the error as an amount
+
+- **`PTQ/quant_sim.py` prints the float RMS and the error.** Beside each cosine it gives the frame's float RMS and the RMS of the quantised copy's tensor minus the float one, in the tensor's units (`rms`, `err`; the stream run has its own error). On a frame whose values are near zero the cosine drops while the error stays small, so a frame the cosine flags can be told from one that loses audible content.
+  - The output summary adds the float RMS (min / median / max) and the error RMS (median / 99th percentile / max) per width.
+  - The tensor table gains the `rms` and `err` columns. Each frame on the list of where the loss starts shows the output's RMS and error and those of the first tensor below the cosine threshold. A second list gives the 5 frames of the output with the largest error, a non-finite error first.
+  - `--save` adds `<width>_err` and, with a stream run, `<width>_stream_err`.
+- **Tests.** `AINR/tests/test_quant_sim.py`:
+  - the error equals an independent quantisation of the input and the tensor at 8 and 16 bits; on 8 bits, where every value rounds to zero and the cosine is lost, it is the whole float RMS, and on 16 bits it stays within the two grids' half steps;
+  - a wide width leaves no error, in the stream run too;
+  - the stream's error starts from the recorded state's; a broken stream has no stream error;
+  - the largest-error list is ordered by the wider copy's error with a non-finite one first, and a table row shows its own tensor's RMS and error;
+  - the command line prints the new lines and saves the error.
+
 ## [Unreleased] — 2026-11-30 — PTQ: what min/max quantisation keeps, per tensor and frame
 
 - **New tool (`PTQ/quant_sim.py`).** `python3 PTQ/quant_sim.py CALIB [--against TARGET]` sets every graph input and float tensor inside the graph to the min/max range of the calibration frames given to the converter. Tensors joined by Concat, Slice, Split, Pad, Gather or a layout operator share one range; a group holding a state port takes a symmetric grid; `--no-share` keeps each tensor on its own range.

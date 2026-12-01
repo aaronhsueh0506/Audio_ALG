@@ -65,7 +65,10 @@ calibration frames or on another capture (`--against`):
 It lists the tensors and frames that lose the most and where on a frame the
 loss starts. For each one it says whether the tensor's own grid is too coarse
 for that frame (a range stretched by values elsewhere) or the frame goes past
-the range. Capture the recordings to check without `--select` (`--frames`
+the range, and gives the frame's float RMS and the error's RMS in the tensor's
+units: on a frame whose values are near zero the cosine drops while the error
+stays small. A second list gives the frames of the output with the largest
+error. Capture the recordings to check without `--select` (`--frames`
 large enough for all of them); then the quantised copy also runs as a stream
 on its own state.
 

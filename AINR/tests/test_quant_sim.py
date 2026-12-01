@@ -143,6 +143,8 @@ def test_a_wide_width_keeps_the_float_result(tmp_path):
     assert check.own.min() > 1 - 1e-6
     assert check.stream.min() > 1 - 1e-6
     assert check.clip.max() == 0
+    bound = 1e-5 * result['rms'].max()
+    assert check.err.max() < bound and check.stream_err.max() < bound
 
 
 def test_one_outlier_frame_costs_the_others_and_trim_gives_it_back(tmp_path):
@@ -159,6 +161,66 @@ def test_one_outlier_frame_costs_the_others_and_trim_gives_it_back(tmp_path):
     assert plain.clip[:, col].max() == 0
     assert trimmed.own[1:, col].min() > 0.999
     assert trimmed.ranges.hi['y'] < plain.ranges.hi['y'] / 100
+
+
+def test_the_error_is_the_quantised_copy_minus_the_float_tensor(tmp_path):
+    x = _x()
+    cal_x = x.copy()
+    cal_x[7] *= 1e4
+    result = _run(_artifact(tmp_path, 'cal', cal_x),
+                  _artifact(tmp_path, 'held', x), bits=(8, 16), share=False)
+    col = _col(result, 'y')
+    y = np.maximum(x.astype(np.float64), 0)
+
+    def frame_rms(v):
+        return np.sqrt((v ** 2).reshape(len(x), -1).mean(axis=1))
+
+    np.testing.assert_allclose(result['rms'][:, col], frame_rms(y),
+                               rtol=1e-5)
+    for check in result['checks']:
+        r, bits = check.ranges, check.bits
+        xq = ca.quantize(x.astype(np.float64), r.lo['x'], r.hi['x'], bits,
+                         r.scheme['x'])
+        yq = ca.quantize(np.maximum(xq, 0), r.lo['y'], r.hi['y'], bits,
+                         r.scheme['y'])
+        np.testing.assert_allclose(check.err[:, col], frame_rms(yq - y),
+                                   rtol=1e-5, atol=1e-6)
+    # On 8 bits every value of these frames rounds to zero: the cosine is
+    # lost and the error is the whole float RMS.  On 16 bits the error stays
+    # within the two grids' half steps.
+    eight, sixteen = _check(result, '8-bit'), _check(result, '16-bit')
+    assert np.median(eight.chain[:, col]) < 0.9
+    np.testing.assert_allclose(eight.err[:, col], result['rms'][:, col],
+                               rtol=1e-5)
+    r = sixteen.ranges
+    half = (qs.grid_levels(r.lo['x'], r.hi['x'], r.scheme['x'], 16)[0]
+            + sixteen.step[col]) / 2
+    assert sixteen.err[:, col].max() <= half
+
+
+def test_the_report_lists_the_largest_errors_of_the_wider_copy(tmp_path,
+                                                                capsys):
+    result = _run(_artifact(tmp_path, 'pool', _x()), bits=(4, 8))
+    main, col = _check(result, '8-bit'), _col(result, result['head'])
+    order = [int(j) for j in np.argsort(-main.err[:, col], kind='stable')]
+    main.err[9, col] = np.nan             # a non-finite error comes first
+    qs.print_report(result)
+    text = capsys.readouterr().out
+    lines = text.split('with the largest error')[1].splitlines()[1:6]
+    want = [9] + [j for j in order if j != 9][:4]
+    assert [int(line.split()[0]) for line in lines] == want
+    rms = result['rms']
+    assert 'rms %.3g err %.3g' % (rms[want[1], col],
+                                  main.err[want[1], col]) in lines[1]
+    # A table row shows its own tensor's float RMS and the wider copy's
+    # error on its frame.
+    c = _col(result, 'y')
+    j = int(main.chain[:, c].argmin())
+    narrow = _check(result, '4-bit')
+    assert '%9.3g' % narrow.err[j, c] != '%9.3g' % main.err[j, c]
+    row = next(line for line in text.splitlines()
+               if line.startswith('  ' + result['names'][c] + ' '))
+    assert '%9.3g %9.3g' % (rms[j, c], main.err[j, c]) in row
 
 
 def test_a_frame_past_the_range_is_clipped(tmp_path):
@@ -204,8 +266,11 @@ def test_the_stream_carries_the_quantised_state(tmp_path):
     # A source's first frame starts from the recorded (zero) state.
     np.testing.assert_allclose(check.stream[starts, col],
                                check.chain[starts, col], atol=1e-6)
+    np.testing.assert_allclose(check.stream_err[starts, col],
+                               check.err[starts, col], atol=1e-6)
     # Later the carried state is this copy's own, not the recorded float one.
     assert np.abs(check.stream[:, col] - check.chain[:, col]).max() > 1e-3
+    assert np.abs(check.stream_err[:, col] - check.err[:, col]).max() > 1e-3
     assert result['sources'][FRAMES + 2] == '%d s1.wav:2' % (FRAMES + 2)
 
 
@@ -226,6 +291,7 @@ def test_frames_that_are_not_one_stream_get_no_stream_run(tmp_path):
     broken = _run(_artifact(tmp_path, 'broken', x, h), bits=(8,))
     assert broken['stream_broken'] == 5
     assert broken['checks'][0].stream is None
+    assert broken['checks'][0].stream_err is None
     part = _run(_artifact(tmp_path, 'pool', x), bits=(8,), frames=[3, 4, 9])
     assert part['checks'][0].stream is None
     assert part['stream_broken'] is None
@@ -243,9 +309,11 @@ def test_the_command_line(tmp_path, capsys):
     text = capsys.readouterr().out
     assert 'output z' in text and '16-bit trimmed' in text
     assert 'stream' in text and 'y ' in text.split('trimmed ranges')[1]
+    assert 'error RMS per frame' in text and 'largest error' in text
     data = np.load(saved)
     assert data['16bit_chain'].shape == (2 * FRAMES, len(data['names']))
-    assert '8bit_trimmed_stream' in data
+    assert data['16bit_err'].shape == data['16bit_chain'].shape
+    assert '8bit_trimmed_stream' in data and '8bit_trimmed_stream_err' in data
     for argv in ([cal, '--trim-only', 'y'], [cal, '--trim', '60'],
                  [cal, '--trim', '1', '--trim-only', 'nothing'],
                  [cal, '--frames', '0:999']):
