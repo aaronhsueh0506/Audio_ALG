@@ -10,7 +10,6 @@
 #include "audio_stft.h"
 #include "utility/mem_align.h"
 #include "stream_mem.h"
-#include "stream_range.h"
 #include "stream_run.h"
 
 /* IDLE: no pending hop (post_process refuses with -1). FRAME_OPEN: views were handed out; post_process validates the run

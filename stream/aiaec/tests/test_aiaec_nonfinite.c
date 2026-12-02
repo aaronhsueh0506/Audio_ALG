@@ -105,14 +105,14 @@ static int inst_pre(Inst *x, StreamWork *w) {
         memset(&fin, 0, sizeof(fin));
         fin.frames = x->n;
         if (PRODUCT_DV) {
-            fin.kind = AIAEC_INPUT_DEEPVQE_S;
-            fin.u.deepvqe_s.mic_re = x->plane[0]; fin.u.deepvqe_s.mic_im = x->plane[1];
-            fin.u.deepvqe_s.far_re = x->plane[2]; fin.u.deepvqe_s.far_im = x->plane[3];
+            fin.kind = AIAEC_INPUT_MIC_FAR;
+            fin.u.mic_far.mic_re = x->plane[0]; fin.u.mic_far.mic_im = x->plane[1];
+            fin.u.mic_far.far_re = x->plane[2]; fin.u.mic_far.far_im = x->plane[3];
         } else {
-            fin.kind = AIAEC_INPUT_ALIGN_ULCNET;
-            fin.u.align_ulcnet.err_re = x->plane[0]; fin.u.align_ulcnet.err_im = x->plane[1];
-            fin.u.align_ulcnet.far_re = x->plane[2]; fin.u.align_ulcnet.far_im = x->plane[3];
-            fin.u.align_ulcnet.events = x->ev; fin.u.align_ulcnet.event_count = x->n;
+            fin.kind = AIAEC_INPUT_RESIDUAL_FAR;
+            fin.u.residual_far.err_re = x->plane[0]; fin.u.residual_far.err_im = x->plane[1];
+            fin.u.residual_far.far_re = x->plane[2]; fin.u.residual_far.far_im = x->plane[3];
+            fin.u.residual_far.events = x->ev; fin.u.residual_far.event_count = x->n;
         }
         return aiaec_preprocess_freq(x->fc, &fin, w);
     } else {
@@ -120,12 +120,12 @@ static int inst_pre(Inst *x, StreamWork *w) {
         memset(&in, 0, sizeof(in));
         in.samples = x->hop_in;
         if (PRODUCT_DV) {
-            in.kind = AIAEC_INPUT_DEEPVQE_S;
-            in.u.deepvqe_s.mic_in = x->mic16; in.u.deepvqe_s.far_in = x->far16;
+            in.kind = AIAEC_INPUT_MIC_FAR;
+            in.u.mic_far.mic_in = x->mic16; in.u.mic_far.far_in = x->far16;
         } else {
-            in.kind = AIAEC_INPUT_ALIGN_ULCNET;
-            in.u.align_ulcnet.residual_in = x->plane[0]; in.u.align_ulcnet.far_in = x->plane[1];
-            in.u.align_ulcnet.events = x->ev; in.u.align_ulcnet.event_count = x->n;
+            in.kind = AIAEC_INPUT_RESIDUAL_FAR;
+            in.u.residual_far.residual_in = x->plane[0]; in.u.residual_far.far_in = x->plane[1];
+            in.u.residual_far.events = x->ev; in.u.residual_far.event_count = x->n;
         }
         return aiaec_preprocess(x->pcm, &in, w);
     }
@@ -428,18 +428,18 @@ static int section_order(void) {
     if (PRODUCT_AL && !fam) {
         AiaecInput in;
         memset(&in, 0, sizeof(in));
-        in.kind = AIAEC_INPUT_ALIGN_ULCNET; in.samples = x.hop_in;
-        in.u.align_ulcnet.residual_in = x.plane[0]; in.u.align_ulcnet.far_in = x.plane[1];
-        in.u.align_ulcnet.events = x.ev; in.u.align_ulcnet.event_count = x.n;
-        in.kind = AIAEC_INPUT_DEEPVQE_S;
+        in.kind = AIAEC_INPUT_RESIDUAL_FAR; in.samples = x.hop_in;
+        in.u.residual_far.residual_in = x.plane[0]; in.u.residual_far.far_in = x.plane[1];
+        in.u.residual_far.events = x.ev; in.u.residual_far.event_count = x.n;
+        in.kind = AIAEC_INPUT_MIC_FAR;
         CHECK(aiaec_preprocess(x.pcm, &in, &w) == AIAEC_ERR_INPUT_KIND, "order: wrong kind with a NaN plane is not INPUT_KIND");
-        in.kind = AIAEC_INPUT_ALIGN_ULCNET; in.samples = x.hop_in + 1;
+        in.kind = AIAEC_INPUT_RESIDUAL_FAR; in.samples = x.hop_in + 1;
         CHECK(aiaec_preprocess(x.pcm, &in, &w) == AIAEC_ERR_INPUT_SIZE, "order: wrong size with a NaN plane is not INPUT_SIZE");
-        in.samples = x.hop_in; in.u.align_ulcnet.event_count = 2;
+        in.samples = x.hop_in; in.u.residual_far.event_count = 2;
         CHECK(aiaec_preprocess(x.pcm, &in, &w) == AIAEC_ERR_INPUT_SIZE, "order: wrong event count with a NaN plane is not INPUT_SIZE");
-        in.u.align_ulcnet.event_count = x.n; in.u.align_ulcnet.far_in = NULL;
+        in.u.residual_far.event_count = x.n; in.u.residual_far.far_in = NULL;
         CHECK(aiaec_preprocess(x.pcm, &in, &w) == AIAEC_ERR_NULL, "order: a NULL plane with a NaN plane is not ERR_NULL");
-        in.u.align_ulcnet.far_in = x.plane[1];
+        in.u.residual_far.far_in = x.plane[1];
         CHECK(aiaec_preprocess(x.pcm, &in, &w) == AIAEC_ERR_NONFINITE_INPUT, "order: the NaN plane alone is not refused");
         /* a block is open: the bad input is a sequence error, the open block closes normally */
         x.plane[0][0] = 0.1f;
@@ -454,23 +454,23 @@ static int section_order(void) {
         memset(&fin, 0, sizeof(fin));
         fin.frames = x.n;
         if (PRODUCT_DV) {
-            fin.kind = AIAEC_INPUT_DEEPVQE_S;
-            fin.u.deepvqe_s.mic_re = x.plane[0]; fin.u.deepvqe_s.mic_im = x.plane[1];
-            fin.u.deepvqe_s.far_re = x.plane[2]; fin.u.deepvqe_s.far_im = x.plane[3];
+            fin.kind = AIAEC_INPUT_MIC_FAR;
+            fin.u.mic_far.mic_re = x.plane[0]; fin.u.mic_far.mic_im = x.plane[1];
+            fin.u.mic_far.far_re = x.plane[2]; fin.u.mic_far.far_im = x.plane[3];
         } else {
-            fin.kind = AIAEC_INPUT_ALIGN_ULCNET;
-            fin.u.align_ulcnet.err_re = x.plane[0]; fin.u.align_ulcnet.err_im = x.plane[1];
-            fin.u.align_ulcnet.far_re = x.plane[2]; fin.u.align_ulcnet.far_im = x.plane[3];
-            fin.u.align_ulcnet.events = x.ev; fin.u.align_ulcnet.event_count = x.n;
+            fin.kind = AIAEC_INPUT_RESIDUAL_FAR;
+            fin.u.residual_far.err_re = x.plane[0]; fin.u.residual_far.err_im = x.plane[1];
+            fin.u.residual_far.far_re = x.plane[2]; fin.u.residual_far.far_im = x.plane[3];
+            fin.u.residual_far.events = x.ev; fin.u.residual_far.event_count = x.n;
         }
-        fin.kind = PRODUCT_DV ? AIAEC_INPUT_ALIGN_ULCNET : AIAEC_INPUT_DEEPVQE_S;
+        fin.kind = PRODUCT_DV ? AIAEC_INPUT_RESIDUAL_FAR : AIAEC_INPUT_MIC_FAR;
         CHECK(aiaec_preprocess_freq(x.fc, &fin, &w) == AIAEC_ERR_INPUT_KIND, "order: wrong kind with a NaN plane is not INPUT_KIND");
-        fin.kind = PRODUCT_DV ? AIAEC_INPUT_DEEPVQE_S : AIAEC_INPUT_ALIGN_ULCNET; fin.frames = x.n + 1;
+        fin.kind = PRODUCT_DV ? AIAEC_INPUT_MIC_FAR : AIAEC_INPUT_RESIDUAL_FAR; fin.frames = x.n + 1;
         CHECK(aiaec_preprocess_freq(x.fc, &fin, &w) == AIAEC_ERR_INPUT_SIZE, "order: wrong frames with a NaN plane is not INPUT_SIZE");
         fin.frames = x.n;
-        if (PRODUCT_DV) fin.u.deepvqe_s.far_im = NULL; else fin.u.align_ulcnet.far_im = NULL;
+        if (PRODUCT_DV) fin.u.mic_far.far_im = NULL; else fin.u.residual_far.far_im = NULL;
         CHECK(aiaec_preprocess_freq(x.fc, &fin, &w) == AIAEC_ERR_NULL, "order: a NULL plane with a NaN plane is not ERR_NULL");
-        if (PRODUCT_DV) fin.u.deepvqe_s.far_im = x.plane[3]; else fin.u.align_ulcnet.far_im = x.plane[3];
+        if (PRODUCT_DV) fin.u.mic_far.far_im = x.plane[3]; else fin.u.residual_far.far_im = x.plane[3];
         CHECK(aiaec_preprocess_freq(x.fc, &fin, &w) == AIAEC_ERR_NONFINITE_INPUT, "order: the NaN plane alone is not refused");
         x.plane[0][0] = 0.1f;
         CHECK(aiaec_preprocess_freq(x.fc, &fin, &w) == AIAEC_OK, "order: clean preprocess");

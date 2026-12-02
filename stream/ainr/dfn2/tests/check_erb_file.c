@@ -1,4 +1,4 @@
-/* Checks dfn2_erb_file_load (the sample-side fb_*.bin reader) against dfn2_stream_init: the loaded tables are the
+/* Checks ainr_erb_file_load (the sample-side fb_*.bin reader) against dfn2_stream_init: the loaded tables are the
  * written ones (inverse transposed to band-major) and a stream over them runs byte-identically to one over tables built
  * in memory. The loader refuses (-1) a missing file, other dimensions, a truncated file and any byte after the tables;
  * values are the init's to judge: a non-finite forward value or a non-partition inverse loads fine and
@@ -10,7 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "../../dfn2_erb_file.h"
+#include "../../ainr_erb_file.h"
 #include "dfn2_stream.h"
 #include "erb_fixture.h"
 
@@ -75,7 +75,7 @@ static int load_and_init(const DFN2Grid *g, int freq_only, const char *path, voi
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = *g;
     cfg.freq_only = freq_only;
-    if (dfn2_erb_file_load(path, g->n_bins, g->n_erb, fwd, inv) != 0) return -1;
+    if (ainr_erb_file_load(path, g->n_bins, g->n_erb, fwd, inv) != 0) return -1;
     cfg.erb_fwd = fwd;
     cfg.erb_inv = inv;
     return dfn2_stream_init(&cfg, pool, bytes) != NULL;
@@ -179,7 +179,7 @@ int main(void) {
 
     /* The loaded tables are the written ones: forward as is, inverse transposed to band-major. */
     write_variant(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
-    CHECK(dfn2_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == 0, "loader refused the good file");
+    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == 0, "loader refused the good file");
     CHECK(memcmp(lfwd, fwd, elems * sizeof(float)) == 0, "forward table differs from the file");
     CHECK(memcmp(linv, inv_band_major, elems * sizeof(float)) == 0, "inverse is not the band-major transpose");
     printf("loader: tables match (forward as is, inverse transposed)\n");
@@ -212,14 +212,14 @@ int main(void) {
 
     /* Loader refusals. */
     write_variant(path, grid.n_bins, grid.n_erb + 1, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
-    CHECK(dfn2_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "other n_erb accepted");
+    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "other n_erb accepted");
     write_variant(path, grid.n_bins + 1, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
-    CHECK(dfn2_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "other n_bins accepted");
+    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "other n_bins accepted");
     write_variant(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
-    CHECK(dfn2_erb_file_load(path, grid.n_bins, grid.n_erb + 1, lfwd, linv) == -1, "caller dims differ from the file's");
+    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb + 1, lfwd, linv) == -1, "caller dims differ from the file's");
     printf("dimension mismatch correctly refused\n");
     write_variant(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems / 2);
-    CHECK(dfn2_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "truncated forward table accepted");
+    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "truncated forward table accepted");
     write_variant(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
     {   /* truncated inside the inverse table: drop the last float */
         FILE *fp = fopen(path, "rb+");
@@ -230,13 +230,13 @@ int main(void) {
         fclose(fp);
         CHECK(truncate(path, (off_t)(end - 4)) == 0, "truncate");
     }
-    CHECK(dfn2_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "file short by one float accepted");
+    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "file short by one float accepted");
     printf("short read correctly refused\n");
     remove(path);
-    CHECK(dfn2_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "missing file accepted");
-    CHECK(dfn2_erb_file_load(NULL, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "NULL path accepted");
-    CHECK(dfn2_erb_file_load(path, grid.n_bins, grid.n_erb, NULL, linv) == -1, "NULL forward buffer accepted");
-    CHECK(dfn2_erb_file_load(path, 0, grid.n_erb, lfwd, linv) == -1, "n_bins 0 accepted");
+    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "missing file accepted");
+    CHECK(ainr_erb_file_load(NULL, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "NULL path accepted");
+    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, NULL, linv) == -1, "NULL forward buffer accepted");
+    CHECK(ainr_erb_file_load(path, 0, grid.n_erb, lfwd, linv) == -1, "n_bins 0 accepted");
     printf("missing file and NULL arguments correctly refused\n");
 
     if (check_defects(&grid, fwd, inv_bin_major, path)) return 1;

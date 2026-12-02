@@ -1,6 +1,6 @@
 /* DeepVQE-S pre/post class: per-frame functions and the model state between the caller's spectra and
  * the accelerator's tensors, frequency domain only. One call carries N = grid.frames_per_call frames
- * and one accelerator run; the caller (the stream) sequences it:
+ * and one accelerator run; the caller sequences it:
  *
  *     deepvqe_prepost_pre_frame(p, k, mic_re, mic_im, far_re, far_im);   // k = 0 .. N-1
  *     deepvqe_prepost_views(p, &in, &out);        // after the last pre_frame: NaN-filled head, tensor views
@@ -26,9 +26,6 @@
 #include <stdint.h>
 
 #include "deepvqe_process.h"   /* DeepVqeCcmState, DEEPVQE_TIME_ORDER, DEEPVQE_FREQ_TAPS */
-
-/* DeepVqeGrid/DeepVqeGridSpec's frames_per_call field: N == 1 unchanged, N > 1 batches N frames
- * per accelerator call (see the lifecycle comment above). */
 
 #ifdef __cplusplus
 extern "C" {

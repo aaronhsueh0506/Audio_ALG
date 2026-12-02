@@ -84,10 +84,10 @@ int main(void) {
             if (rd(changed, sizeof(int) * (size_t)s->n) != 0 || rd(solid, sizeof(int) * (size_t)s->n) != 0) return 2;
             for (i = 0; i < s->n; ++i) { ev[i].changed = changed[i]; ev[i].solid = solid[i]; }
             memset(&fin, 0, sizeof(fin));
-            fin.kind = AIAEC_INPUT_ALIGN_ULCNET; fin.frames = s->n;
-            fin.u.align_ulcnet.err_re = p[0]; fin.u.align_ulcnet.err_im = p[1];
-            fin.u.align_ulcnet.far_re = p[2]; fin.u.align_ulcnet.far_im = p[3];
-            fin.u.align_ulcnet.events = ev; fin.u.align_ulcnet.event_count = s->n;
+            fin.kind = AIAEC_INPUT_RESIDUAL_FAR; fin.frames = s->n;
+            fin.u.residual_far.err_re = p[0]; fin.u.residual_far.err_im = p[1];
+            fin.u.residual_far.far_re = p[2]; fin.u.residual_far.far_im = p[3];
+            fin.u.residual_far.events = ev; fin.u.residual_far.event_count = s->n;
             rc = aiaec_preprocess_freq(s->ctx, &fin, &s->work);
             wri(rc);
             wri((int)s->work.action);

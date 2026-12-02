@@ -80,11 +80,11 @@ mask head does not depend on the deep-filter decoder, so the same checkpoint can
   descriptor shrink accordingly, and the output is `noisy * (mask @ erb_inv)` of the head frame, `grid.mask_lookahead`
   frames behind the input. The grid's `df_lookahead` must be 0 (`DFN2_GRID_ERR_DF_LOOKAHEAD` otherwise), `df_order` is stored as 0, and `df_bins` may reach `n_bins`. The final attenuation-limit mix (`--atten-lim`, `dfn2_prepost_set_atten_lim`) stays and acts on
   the stage-1 output in Python and in C. `../tests/test_dfn2_mask_only_c.py` compares it with numpy.
-- Board sample: `alg_ai3_dfn_lite.c` (`audio_sample/`, outside this repo) is the sample for this graph: a thin wrapper that
-  defines `DFN2_MASK_ONLY` and includes the full model's `alg_ai3_dfn.c`. Build it and every library unit with `-DDFN2_MASK_ONLY`, in an object directory of its own
+- Board sample: `alg_ai3_dfn.c` (`audio_sample/`, outside this repo) built against the lite archive (`make -C stream/ainr MASK_ONLY=1`, which defines
+  `DFN2_MASK_ONLY` inside the library; `AINR_PRODUCT_MODEL_ID` 2) is the sample for this graph; the sample has no lite-specific code. The lite and full builds each use an object directory of their own
   (objects of the other variant do not link: the link symbol is `dfn2_variant_mask_only`). It binds I/O layout 9: inputs
-  `erb, spec, h_gru` (h_gru is `(1, 3, 1, 256)`), outputs `erb_mask, h_gru_out`. The graph file is `dfn2_lite/nvt_model_48k_n1.bin` (the `graph_io_dfn2.h` row) under the sample's `SAMPLE_MODEL_DIR`, and the output goes to `/mnt/sd/audio/output/DFN2_LITE/`. Its grid comes from
-  `--sample-rate` and `--fft-size` through the sample's table (see [Choosing the grid](grid.md#choosing-the-grid)); not run on a board from this repo.
+  `erb, spec, h_gru` (h_gru is `(1, 3, 1, 256)`), outputs `erb_mask, h_gru_out`. The graph file is `dfn2_lite/nvt_model_48k_n1.bin` (`AinrGraphInfo.file`) under the sample's `SAMPLE_MODEL_DIR`, and the output goes to `/mnt/sd/audio/output/ai3_ainr_m2/` (model ID 2). Its grid comes from
+  `--sample-rate` and `--fft-size` (see [Choosing the grid](grid.md#choosing-the-grid)); not run on a board from this repo.
 
 No retraining: the quality of stage 1 alone is whatever the jointly trained mask gives (not measured here).
 

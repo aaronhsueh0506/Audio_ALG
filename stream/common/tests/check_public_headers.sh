@@ -1,9 +1,9 @@
 #!/bin/sh
 # Customer header set (docs/maintenance/models.md, "Customer header set"): one C99 translation unit with -Wpedantic
 # -Werror and the same unit as C++11, given only the documented include roots, both DFN2 products. Every
-# ainr_ / aiaec_ / stream_ / graph_io_ function the unit declares is referenced; the C++ object must reference the
-# same external symbols as the C object, none mangled (header-only static functions have no linkage to keep).
-# A positive control proves the mangling scan would fire.
+# ainr_ / aiaec_ / stream_ function the unit declares is referenced; the C++ object must reference the same external
+# symbols as the C object, none mangled (header-only static functions have no linkage to keep). The set without
+# ainr_bridge.h also compiles with no audiolib include root. A positive control proves the mangling scan would fire.
 # Usage: check_public_headers.sh CC CXX COMMON_DIR BUILD_DIR   (run from stream/common)
 set -eu
 CC=$1; CXX=$2; COMMON_DIR=$3; OUT=$4
@@ -13,17 +13,18 @@ HDR="$OUT/public_headers_probe.h"
 cat > "$HDR" <<'EOF'
 #include "ainr.h"
 #include "ainr_bridge.h"
+#include "ainr_erb_file.h"
 #include "aiaec.h"
 #include "aiaec_front.h"
-#include "stream_mem.h"
 #include "stream_run.h"
-#include "stream_bind.h"
-#include "graph_io.h"
-#include "graph_io_dfn2.h"
-#include "dfn2_erb_file.h"
-#include "graph_io_deepvqes.h"
-#include "graph_io_alignulcnet.h"
+#include "stream_check.h"
 EOF
+
+# Without the bridge, the set needs no audiolib root.
+NO_AUDIOLIB="$OUT/public_headers_no_audiolib.c"
+grep -v ainr_bridge.h "$HDR" > "$NO_AUDIOLIB"
+"$CC" -std=c99 -Wall -Wextra -Wpedantic -Werror -I../ainr -I../aiaec -I../aiaec/front -I. -fsyntax-only "$NO_AUDIOLIB"
+"$CXX" -x c++ -std=c++11 -Wall -Wextra -Wpedantic -Werror -I../ainr -I../aiaec -I../aiaec/front -I. -fsyntax-only "$NO_AUDIOLIB"
 
 mangled() { # $1 = nm -u output: 0 when it holds a C++-mangled symbol
     grep -Eq '(^|[ _])_Z[A-Za-z0-9_]+$' "$1"
@@ -34,7 +35,7 @@ for variant in full mask_only; do
     base="$OUT/public_headers_$variant"
     # shellcheck disable=SC2086
     "$CC" -std=c99 $def $ROOTS -E -P "$HDR" > "$base.i"
-    names=$(grep -oE '(ainr|aiaec|stream|graph_io)_[A-Za-z0-9_]+[[:space:]]*\(' "$base.i" | sed 's/[[:space:]]*($//' | sort -u)
+    names=$(grep -oE '(ainr|aiaec|stream)_[A-Za-z0-9_]+[[:space:]]*\(' "$base.i" | sed 's/[[:space:]]*($//' | sort -u)
     [ -n "$names" ] || { echo "check-public-headers: no function found in the header set" >&2; exit 1; }
     {
         printf '#include "%s"\n' "$HDR"
@@ -53,8 +54,8 @@ for variant in full mask_only; do
         grep -E '_Z[A-Za-z0-9_]+$' "$base.cpp.all" >&2; exit 1
     fi
     # Only the header set's own names: the compilers may lower memset and the like differently.
-    nm -u "$base.c.o" | grep -E '(^|[ _])(ainr|aiaec|stream|graph_io)_' | sort > "$base.c.u" || true
-    grep -E '(^|[ _])(ainr|aiaec|stream|graph_io)_' "$base.cpp.all" | sort > "$base.cpp.u" || true
+    nm -u "$base.c.o" | grep -E '(^|[ _])(ainr|aiaec|stream)_' | sort > "$base.c.u" || true
+    grep -E '(^|[ _])(ainr|aiaec|stream)_' "$base.cpp.all" | sort > "$base.cpp.u" || true
     if [ ! -s "$base.c.u" ] || ! cmp -s "$base.c.u" "$base.cpp.u"; then
         echo "check-public-headers: $variant: the C and C++ objects reference different symbols" >&2
         diff "$base.c.u" "$base.cpp.u" >&2 || true; exit 1

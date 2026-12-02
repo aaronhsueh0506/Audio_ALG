@@ -108,10 +108,10 @@ static void content_taps(const StreamWork *w, int n, float *taps) {
 
 static void dv_input(AiaecInput *in, const int16_t *mic, const int16_t *far, int samples) {
     memset(in, 0, sizeof(*in));
-    in->kind = AIAEC_INPUT_DEEPVQE_S;
+    in->kind = AIAEC_INPUT_MIC_FAR;
     in->samples = samples;
-    in->u.deepvqe_s.mic_in = mic;
-    in->u.deepvqe_s.far_in = far;
+    in->u.mic_far.mic_in = mic;
+    in->u.mic_far.far_in = far;
 }
 
 static int dv_grid(int sr, int fft, int n, DeepVqeGrid *grid) {
@@ -423,12 +423,12 @@ static int section_trim(int sr, int n, int fft) {
 #if PRODUCT_AL
 static void al_input(AiaecInput *in, const float *residual, const float *far, const AiaecAlignEvent *ev, int samples, int n_events) {
     memset(in, 0, sizeof(*in));
-    in->kind = AIAEC_INPUT_ALIGN_ULCNET;
+    in->kind = AIAEC_INPUT_RESIDUAL_FAR;
     in->samples = samples;
-    in->u.align_ulcnet.residual_in = residual;
-    in->u.align_ulcnet.far_in = far;
-    in->u.align_ulcnet.events = ev;
-    in->u.align_ulcnet.event_count = n_events;
+    in->u.residual_far.residual_in = residual;
+    in->u.residual_far.far_in = far;
+    in->u.residual_far.events = ev;
+    in->u.residual_far.event_count = n_events;
 }
 
 /* Normal hops, realignment/event bypass hops and a forced inference failure, against an independent
@@ -633,15 +633,15 @@ static void feed_input(const Feed *f, int samples, int n, AiaecInput *in) {
     in->samples = samples;
 #if PRODUCT_DV
     (void)n;
-    in->kind = AIAEC_INPUT_DEEPVQE_S;
-    in->u.deepvqe_s.mic_in = f->mic;
-    in->u.deepvqe_s.far_in = f->far16;
+    in->kind = AIAEC_INPUT_MIC_FAR;
+    in->u.mic_far.mic_in = f->mic;
+    in->u.mic_far.far_in = f->far16;
 #else
-    in->kind = AIAEC_INPUT_ALIGN_ULCNET;
-    in->u.align_ulcnet.residual_in = f->resid;
-    in->u.align_ulcnet.far_in = f->farf;
-    in->u.align_ulcnet.events = f->ev;
-    in->u.align_ulcnet.event_count = n;
+    in->kind = AIAEC_INPUT_RESIDUAL_FAR;
+    in->u.residual_far.residual_in = f->resid;
+    in->u.residual_far.far_in = f->farf;
+    in->u.residual_far.events = f->ev;
+    in->u.residual_far.event_count = n;
 #endif
 }
 
@@ -704,7 +704,7 @@ static int section_mismatch(void) {
 
     /* wrong kind: the other model's input */
     feed_input(&feed, 128, 1, &input);
-    input.kind = PRODUCT_DV ? AIAEC_INPUT_ALIGN_ULCNET : AIAEC_INPUT_DEEPVQE_S;
+    input.kind = PRODUCT_DV ? AIAEC_INPUT_RESIDUAL_FAR : AIAEC_INPUT_MIC_FAR;
     rc = aiaec_preprocess(ctx, &input, &work);
     CHECK(rc == AIAEC_ERR_INPUT_KIND, "mismatch: wrong kind rc=%d", rc);
     CHECK(aiaec_state_generation(ctx) == gen_before, "mismatch: state advanced after a rejected kind");
@@ -724,7 +724,7 @@ static int section_mismatch(void) {
     CHECK(rc == AIAEC_ERR_INPUT_SIZE, "mismatch: event_count=2 rc=%d", rc);
     CHECK(aiaec_state_generation(ctx) == gen_before, "mismatch: state advanced after a bad event count");
     feed_input(&feed, 128, 1, &input);
-    input.u.align_ulcnet.events = NULL;
+    input.u.residual_far.events = NULL;
     rc = aiaec_preprocess(ctx, &input, &work);
     CHECK(rc == AIAEC_ERR_NULL, "mismatch: NULL events with event_count=1 rc=%d", rc);
     CHECK(aiaec_state_generation(ctx) == gen_before, "mismatch: state advanced after NULL events");

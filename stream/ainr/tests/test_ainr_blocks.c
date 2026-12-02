@@ -100,7 +100,7 @@ static void run(const Row *r, int n, int freq, int slice_shift, int total_n, Out
     AinrConfig cfg = { r->sr, r->fft, n * (r->fft / 2), NULL, NULL, 0 };
     const int hop = r->fft / 2, nb = hop + 1;
     StreamMemReq req;
-    AinrInfo info;
+    AinrGraphInfo gi;
     AinrCtx *pcm = NULL;
     AinrFreqCtx *fq = NULL;
     void *pool;
@@ -117,13 +117,13 @@ static void run(const Row *r, int n, int freq, int slice_shift, int total_n, Out
     ErbTables erb = erb_tables_synthetic(nb, r->n_erb);
     CHECK((freq ? ainr_get_mem_size_freq(&cfg, &req) : ainr_get_mem_size(&cfg, &req)) == AINR_OK, "%d Hz N %d: sizing", r->sr, n);
     pool = alloc_aligned((size_t)req.bytes, req.alignment);
-    CHECK((freq ? ainr_init_freq_t(&cfg, &erb, pool, (size_t)req.bytes, &fq, &info)
-                : ainr_init_t(&cfg, &erb, pool, (size_t)req.bytes, &pcm, &info)) == AINR_OK,
+    CHECK((freq ? ainr_init_freq_t(&cfg, &erb, pool, (size_t)req.bytes, &fq)
+                : ainr_init_t(&cfg, &erb, pool, (size_t)req.bytes, &pcm)) == AINR_OK,
           "%d Hz N %d: init", r->sr, n);
-    CHECK(info.queue_frames == 0, "%d Hz N %d: queue_frames %d, want 0 (L + D)", r->sr, n, info.queue_frames);
-    CHECK(info.mask_lookahead == 0 && graph_io_dfn2_lookup(GRAPH_IO_DFN2_FULL, r->sr, r->fft, n, info.mask_lookahead) != NULL,
-          "%d Hz N %d: mask_lookahead %d or no graph row", r->sr, n, info.mask_lookahead);
-    out->queue = info.queue_frames;
+    CHECK(ainr_get_graph_info(&cfg, &gi) == AINR_OK && gi.queue_frames == 0 &&
+          graph_io_dfn2_lookup(GRAPH_IO_DFN2_FULL, r->sr, r->fft, n, 0) != NULL,
+          "%d Hz N %d: queue_frames %d, want 0 (L + D), or no graph row", r->sr, n, gi.queue_frames);
+    out->queue = gi.queue_frames;
     out->pcm = freq ? NULL : (int16_t *)calloc((size_t)hop * (size_t)total_n * BLOCKS, sizeof(int16_t));
     out->spec = freq ? (float *)calloc((size_t)nb * 2u * (size_t)total_n * BLOCKS, sizeof(float)) : NULL;
 

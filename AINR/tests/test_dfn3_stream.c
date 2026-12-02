@@ -1064,32 +1064,6 @@ static int stateful_stream_restarts_from_zero_after_a_reset(void) {
     return 0;
 }
 
-static int dual_input(void) {
-    DFN3PrepostConfig cfg;
-    DFN3Prepost *p;
-    float est_re[N_BINS], est_im[N_BINS];
-    int valid;
-    CHECK(config(&cfg, 1) == 0);
-    p = dfn3_prepost_create(&cfg); CHECK(p != NULL);
-    memset(est_re, 0, sizeof(est_re)); memset(est_im, 0, sizeof(est_im));
-    for (int t = 0; t < 12; ++t) {
-        spectrum(t);
-        CHECK(dfn3_prepost_pre_process_freq_dual(p, est_re, est_im, re, im) ==
-              (t >= DFN3_MASK_LOOKAHEAD ? 1 : 0));
-        if (t >= DFN3_MASK_LOOKAHEAD) CHECK(dfn3_prepost_frame_bypass(p) == 0);
-        CHECK(dfn3_prepost_post_process_freq(p, out_re, out_im, &valid) == 0);
-        CHECK(valid == (t >= DELAY));
-        if (valid) {
-            spectrum(t - DELAY);
-            for (int k = 0; k < G.n_bins; ++k) {
-                CLOSE(out_re[k], re[k]); CLOSE(out_im[k], im[k]);
-            }
-        }
-    }
-    dfn3_prepost_destroy(p);
-    return 0;
-}
-
 /* With identity heads the class between a caller-owned AcStft and AcIstft (default sqrt-Hann, analysis
  * spec_scale grid.stft_scale, synthesis ispec_scale grid.stft_unscale) delays the audio by one framing hop
  * plus DELAY frames and nothing else; a second pass after a reset repeats it. */
@@ -1308,11 +1282,10 @@ int main(int argc, char **argv) {
     CHECK(registered_scan_stops_at_the_registered_count() == 0);
     CHECK(hops_without_a_window_open_no_job() == 0);
     CHECK(stateful_stream_restarts_from_zero_after_a_reset() == 0);
-    CHECK(dual_input() == 0);
     CHECK(framed_identity() == 0);
     CHECK(norm_seed_keeps_both_ends() == 0);
     printf("DFN3 %s mask=%d df=%d: raw future taps, layout9, transactions, "
-           "reset, dual input, identity delay=%d samples PASS build=%08x "
+           "reset, identity delay=%d samples PASS build=%08x "
            "digest=%08x\n",
            SK_NEON_BACKEND_NAME, DFN3_MASK_LOOKAHEAD, DFN3_DF_LOOKAHEAD,
            (1 + DELAY) * G.hop, build_hash, digest);

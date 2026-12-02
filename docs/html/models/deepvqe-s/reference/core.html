@@ -131,11 +131,11 @@ graph state 歸應用端（浮點 host 登錄、目標平台由加速器持有�
 <tr><td>13–15</td><td>UP1 / UP2 / UP3_HISTORY</td><td><code>state_up1/2/3_history</code></td><td>(1, 32, 4, 65) / (1, 40, 4, 33) / (1, 24, 4, 17)</td></tr>
 </table>
 <p>上表是建構子預設模型（sim 通道 4、score window 5 幀、GRU 192）在 16 kHz／512 的形狀，16 kHz／512 與 48 kHz 的板端列即此模型。
-16 kHz／256 的板端列（<code>stream/aiaec/graph_io_deepvqes.h</code>）依 <code>AIAEC/DeepVQE_S/config_16k_256.ini</code> 的 <code>[model]</code>
+16 kHz／256 的 graph 列（函式庫內部的 <code>stream/aiaec/graph_io_deepvqes.h</code>，經 <code>aiaec_get_graph_info()</code> 回報）依 <code>AIAEC/DeepVQE_S/config_16k_256.ini</code> 的 <code>[model]</code>
 （<code>similarity_channels</code> 8、<code>score_kernel</code> 9,5、<code>gru_hidden</code> 256），有三個 state 不同：
 <code>state_align_key_ring</code> (1, 8, D, 33)、<code>state_align_score_history</code> (1, 8, 9, D)、<code>h_gru</code> (1, 1, 1, 256)（D = 63）；
 其餘 13 個與建構子預設相同，只隨 grid 的頻率軸與 D 改變。以建構子預設在 16 kHz／256 訓練的 graph 與這一列不符，sample 開圖後的
-<code>graph_io_check_ports()</code> 會拒絕它。</p>
+<code>stream_check_ports()</code> 會拒絕它。</p>
 <p>每個 window 輸入由 graph 的 Slice 位移：conv 與 score window 取輸入的 frame <code>1..N−1</code>（Slice axis 2，start 1，end N，step 1）
 再把新一幀 Concat 在後面；attention ring 取輸入的 slot <code>0..D−2</code> 再把新一幀 Concat 在前面。Concat 的結果就是
 <code>*_out</code>，被丟掉的那一格（conv／score window 的 frame 0、ring 的 slot D−1）只讓輸入與輸出 shape 相同，graph 不讀它。
@@ -291,7 +291,7 @@ int run_deepvqe(int D, const size_t elems[DEEPVQE_STATE_COUNT],
 <tr><td><b>公開（grid 與邊界查詢）</b></td><td><code>deepvqe_grid_make</code>、<code>deepvqe_grid_validate</code>、<code>deepvqe_prepost_state_name</code>、<code>_state_name_out</code>、<code>_descriptor_default</code>、<code>_descriptor_validate</code>；inline <code>deepvqe_prepost_taps_elements</code></td></tr>
 <tr><td><b>低階（類別內部使用）</b></td><td><code>deepvqe_process.h</code>：<code>deepvqe_ccm_init</code>、<code>deepvqe_ccm_reset</code>、<code>deepvqe_ccm_process</code></td></tr>
 
-<tr><td><b>內部（<code>static</code>）</b></td><td><code>deepvqe_prepost.c</code>：<code>pp_carve</code>、<code>pp_layout</code>、<code>pp_build_hash</code>、<code>pp_fnv1a</code>、<code>pp_check_config</code>、<code>pp_registration_ok</code>、<code>compress_planar</code>、<code>zero_registered</code>、<code>fill_nan</code>、<code>all_finite</code>、<code>dv_valid_depth</code>；<code>deepvqe_process.c</code>：<code>ccm_edge_bin</code></td></tr>
+<tr><td><b>內部（<code>static</code>）</b></td><td><code>deepvqe_prepost.c</code>：<code>pp_layout</code>、<code>pp_build_hash</code>、<code>pp_check_config</code>、<code>pp_registration_ok</code>、<code>compress_planar</code>、<code>zero_registered</code>、<code>dv_valid_depth</code>；<code>deepvqe_process.c</code>：<code>ccm_edge_bin</code></td></tr>
 </table></div>
 
 <h2 id="section-8">參數表</h2>

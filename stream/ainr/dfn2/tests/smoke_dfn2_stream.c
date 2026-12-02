@@ -1,5 +1,5 @@
-/* Smoke build only: does dfn2_stream link and run one hop without crashing. Not a correctness
- * test -- it does not check PCM against a reference; that's the separate verification harness. */
+/* dfn2_stream links and runs: the job cadence of the per-hop and packet entries, the attenuation-limit gate and
+ * the lookahead sizing (PCM against a reference is verify_vs_sample.c). */
 
 #include <math.h>
 #include <stdint.h>
@@ -8,7 +8,6 @@
 #include <string.h>
 
 #include "dfn2_stream.h"
-#include "stream_mem.h"   /* stream_saturate_s16(): shared by all three stream modules, checked once here */
 #include "erb_fixture.h"
 
 static float *alloc_filled(size_t n, float fill) {
@@ -35,23 +34,6 @@ static int fake_accelerator(DFN2PrepostOutputs *out) {
     for (i = 0; i < out->df_convp_window_elements; ++i) out->df_convp_window_next[i] = 0.0f;
 #endif
     return 0;
-}
-
-/* stream_saturate_s16(NaN) must return 0, not reach the (int16_t) cast of a non-finite float --
- * that cast is undefined behavior (confirmed under -fsanitize=undefined: "nan is outside the
- * range of representable values of type 'short'"), reachable whenever finite-but-extreme
- * accelerator output (e.g. a large mask/CCM tap, accepted since it's finite) overflows to NaN in
- * the DSP between the accelerator and this saturate. +-Inf already clip correctly without this
- * check (they compare true against a clip bound), so they're asserted here too, as a guard
- * against a future "fix" routing them through the same NaN-only early return. */
-static void check_saturate_s16_nonfinite(void) {
-    if (stream_saturate_s16(NAN) != 0) { fprintf(stderr, "stream_saturate_s16(NAN) != 0\n"); exit(1); }
-    if (stream_saturate_s16((float)INFINITY) != 32767) {
-        fprintf(stderr, "stream_saturate_s16(+Inf) != 32767\n"); exit(1);
-    }
-    if (stream_saturate_s16((float)-INFINITY) != -32768) {
-        fprintf(stderr, "stream_saturate_s16(-Inf) != -32768\n"); exit(1);
-    }
 }
 
 /* Runs the full init/hop-loop/reset cycle of the per-hop entries (frames_per_call N == 1). Every hop calls
@@ -312,7 +294,6 @@ static int run_smoke_packet(int sample_rate, int n_fft, int n_erb, int frames_pe
 }
 
 int main(void) {
-    check_saturate_s16_nonfinite();
     if (run_smoke(1) != 0) return 1;   /* a job on every hop from hop mask_lookahead */
     if (run_smoke_packet(16000, 256, 24, 8) != 0) return 1;     /* one job per packet of 8 hops */
     if (run_smoke_packet(48000, 1024, 32, 2) != 0) return 1;

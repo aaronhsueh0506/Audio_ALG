@@ -62,17 +62,17 @@ int main(int argc, char **argv) {
     memset(&in, 0, sizeof(in));
     memset(&fin, 0, sizeof(fin));
 #if AIAEC_PRODUCT_MODEL_ID == 10
-    in.kind = AIAEC_INPUT_ALIGN_ULCNET; in.samples = cfg.hop_in;
-    in.u.align_ulcnet.residual_in = f32; in.u.align_ulcnet.far_in = f32;
-    in.u.align_ulcnet.events = events; in.u.align_ulcnet.event_count = n;
-    fin.kind = AIAEC_INPUT_ALIGN_ULCNET; fin.frames = n;
-    fin.u.align_ulcnet.err_re = fin.u.align_ulcnet.err_im = fin.u.align_ulcnet.far_re = fin.u.align_ulcnet.far_im = f32;
-    fin.u.align_ulcnet.events = events; fin.u.align_ulcnet.event_count = n;
+    in.kind = AIAEC_INPUT_RESIDUAL_FAR; in.samples = cfg.hop_in;
+    in.u.residual_far.residual_in = f32; in.u.residual_far.far_in = f32;
+    in.u.residual_far.events = events; in.u.residual_far.event_count = n;
+    fin.kind = AIAEC_INPUT_RESIDUAL_FAR; fin.frames = n;
+    fin.u.residual_far.err_re = fin.u.residual_far.err_im = fin.u.residual_far.far_re = fin.u.residual_far.far_im = f32;
+    fin.u.residual_far.events = events; fin.u.residual_far.event_count = n;
 #else
-    in.kind = AIAEC_INPUT_DEEPVQE_S; in.samples = cfg.hop_in;
-    in.u.deepvqe_s.mic_in = s16; in.u.deepvqe_s.far_in = s16;
-    fin.kind = AIAEC_INPUT_DEEPVQE_S; fin.frames = n;
-    fin.u.deepvqe_s.mic_re = fin.u.deepvqe_s.mic_im = fin.u.deepvqe_s.far_re = fin.u.deepvqe_s.far_im = f32;
+    in.kind = AIAEC_INPUT_MIC_FAR; in.samples = cfg.hop_in;
+    in.u.mic_far.mic_in = s16; in.u.mic_far.far_in = s16;
+    fin.kind = AIAEC_INPUT_MIC_FAR; fin.frames = n;
+    fin.u.mic_far.mic_re = fin.u.mic_far.mic_im = fin.u.mic_far.far_re = fin.u.mic_far.far_im = f32;
 #endif
     rc = family == 0 ? aiaec_preprocess(pcm, &in, &work) : aiaec_preprocess_freq(freq, &fin, &work);
     printf("rc %d\n", rc);

@@ -1,6 +1,6 @@
-/* Model-agnostic memory and PCM helpers for the stream/ modules: StreamMemReq, the 16-byte-aligned
- * pool carve, the FNV-1a-32 fold for each module's build_flags_hash, and the float-to-int16 PCM
- * saturate. Header-only, so including it adds no link dependency. */
+/* Library-internal helpers of the stream/ modules: the 16-byte-aligned pool carve, the FNV-1a-32 fold for each
+ * module's build_flags_hash, the float-to-int16 PCM saturate and the input range check of the three model streams.
+ * Header-only; StreamMemReq is in stream_run.h. Not a customer header. */
 
 #ifndef STREAM_COMMON_MEM_H
 #define STREAM_COMMON_MEM_H
@@ -8,18 +8,15 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
+#include "stream_run.h"
 #include "utility/mem_align.h"
+#include "utility/simd_kernel_nn.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/* Pool size and alignment a library needs for one config. */
-typedef struct StreamMemReq {
-    uint64_t bytes;
-    uint32_t alignment;
-} StreamMemReq;
 
 /* Reserves `bytes` at *cursor, 16-byte aligned; base NULL only sizes (out stays NULL). -1 on size
  * overflow, with *cursor and *out untouched. */
@@ -47,6 +44,14 @@ static inline int16_t stream_saturate_s16(float v) {
     t = (int32_t)v;           /* toward zero; v - t is exact for |v| < 2^23 */
     d = v - (float)t;
     return (int16_t)(t + (d >= 0.5f) - (d <= -0.5f));
+}
+
+/* 1 when every |x[k]| <= the float whose IEEE bits are limit_bits; NaN and Inf are above any finite limit. */
+static inline int stream_plane_within(const float *x, size_t n, uint32_t limit_bits)
+{
+    float limit;
+    memcpy(&limit, &limit_bits, sizeof limit);
+    return skn_all_within_f32(x, n, limit);
 }
 
 #ifdef __cplusplus

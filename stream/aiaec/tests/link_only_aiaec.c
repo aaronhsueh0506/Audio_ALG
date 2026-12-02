@@ -11,9 +11,9 @@
 
 #include "aiaec.h"
 
-/* The customer header carries the memory-requirement type only; the graph/device port check is the samples'. */
-#ifdef STREAM_COMMON_BIND_H
-#error "aiaec.h must not include stream_bind.h"
+/* The customer header does not pull in the debug checker. */
+#ifdef STREAM_COMMON_CHECK_H
+#error "aiaec.h must not include stream_check.h"
 #endif
 
 int main(void) {
@@ -37,6 +37,12 @@ int main(void) {
         AiaecCtx *ctx = NULL;
         AiaecFreqCtx *cf = NULL;
         StreamMemReq rf;
+        AiaecGraphInfo gi;
+        rc = aiaec_get_graph_info(&cfg, &gi);
+        if (rc != AIAEC_OK || !gi.file || gi.frames != 1 || gi.ports.signal_in_count < 1) {
+            fprintf(stderr, "link_only_aiaec: FAIL shipped row graph info rc=%d (%s)\n", rc, aiaec_status_text(rc));
+            status = 1;
+        }
         if (aiaec_get_mem_size_freq(&cfg, &rf) != AIAEC_OK ||
             posix_memalign(&pool, (size_t)req.alignment, (size_t)req.bytes) != 0 || !pool ||
             posix_memalign(&pool_f, (size_t)rf.alignment, (size_t)rf.bytes) != 0 || !pool_f) {
@@ -53,8 +59,8 @@ int main(void) {
                 int16_t mic[128] = {0}, far[128] = {0}, out[128];
                 printf("link_only_aiaec: shipped 16kHz/256/N=1 row constructs\n");
                 memset(&in, 0, sizeof in);
-                in.kind = AIAEC_INPUT_DEEPVQE_S; in.samples = 128;
-                in.u.deepvqe_s.mic_in = mic; in.u.deepvqe_s.far_in = far;
+                in.kind = AIAEC_INPUT_MIC_FAR; in.samples = 128;
+                in.u.mic_far.mic_in = mic; in.u.mic_far.far_in = far;
                 if (aiaec_preprocess(ctx, &in, &work) != AIAEC_OK || work.input_count != 2 ||
                     work.output_count != 1 || work.inputs[0].w != 129u || work.outputs[0].w != 18u ||
                     aiaec_postprocess(ctx, 0, out) != AIAEC_OK) {

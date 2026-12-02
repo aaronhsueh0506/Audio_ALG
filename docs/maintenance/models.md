@@ -234,22 +234,21 @@ The product path of DFN2, DeepVQE-S and Align-ULCNet (`ainr.h` / `aiaec.h`) uses
 
 | Header | For |
 |---|---|
-| `stream/ainr/ainr.h` | DFN2 product (PCM, PCM -> spectrum, spectrum -> spectrum) |
+| `stream/ainr/ainr.h` | DFN2 product (PCM, PCM -> spectrum, spectrum -> spectrum); `ainr_get_graph_info()` reports the graph, ports, ERB file and `queue_frames` |
 | `stream/ainr/bridge/ainr_bridge.h` | DFN2 on an 8 / 16 kHz host (the 48 kHz model behind a rate bridge) |
-| `stream/ainr/dfn2_erb_file.h` | sample-side loader of the DFN2 ERB matrix file `fb_<sr>_<n_erb>.bin` (`dfn2_erb_file_load()`, header-only; the library reads no file) |
-| `stream/aiaec/aiaec.h` | DeepVQE-S and Align-ULCNet product |
+| `stream/ainr/ainr_erb_file.h` | sample-side loader of the ERB matrix file `AinrGraphInfo.erb_file` (`fb_<sr>_<n_erb>.bin`, `ainr_erb_file_load()`, header-only; the library reads no file) |
+| `stream/aiaec/aiaec.h` | DeepVQE-S and Align-ULCNet product; `aiaec_get_graph_info()` reports the graph, ports and input kind |
 | `stream/aiaec/front/aiaec_front.h` | Align-ULCNet standalone sample (links `libaiaec_front.a` and the AEC library) |
-| `stream/common/graph_io.h` with `stream/ainr/graph_io_dfn2.h`, `stream/aiaec/graph_io_deepvqes.h`, `stream/aiaec/graph_io_alignulcnet.h` | graph wiring tables and port checks (header-only) |
-| `stream/common/stream_bind.h` | port binding helpers; compile `stream/common/stream_bind.c` into the sample |
-| `stream/common/stream_mem.h` | `StreamMemReq` (included by `ainr.h` / `aiaec.h`) and `stream_saturate_s16()` |
-| `stream/common/stream_run.h` | `StreamWork` (the block's tensors, action and state generation) and the run status values `STREAM_RUN_OK`, `STREAM_RUN_NOT_STARTED`, `STREAM_RUN_FAILED` (included by `ainr.h` / `aiaec.h`; header-only, SDK-free) |
+| `stream/common/stream_run.h` | `StreamMemReq`, `StreamPortShape` and `StreamWiring` (the reported graph), `StreamWork` (the block's tensors, action and state generation) and the run status values `STREAM_RUN_OK`, `STREAM_RUN_NOT_STARTED`, `STREAM_RUN_FAILED` (included by `ainr.h` / `aiaec.h`; header-only, SDK-free) |
+| `stream/common/stream_check.h` (optional) | debug checker: `stream_check_ports(&gi.ports, ...)` and `stream_check_work(&gi.ports, &work)`, in its own archive `libstream_check.a` (`make -C stream/common`, `print-lib-path`); the board samples link it only with `SAMPLE_CHECK`, and no product library carries it |
 
-Include roots: the directory of each header used, `stream/common`, audiolib `common/`
-(`stream_mem.h` includes `utility/mem_align.h`) and, with `ainr_bridge.h`, audiolib
-`common/include` (`fft_wrapper.h`). An application on a frequency-domain core also includes the
+`graph_io.h`, `graph_io_*.h` and `stream_mem.h` are library-internal and not part of the set: the graph tables are compiled into the libraries and reached through `ainr_get_graph_info()` / `aiaec_get_graph_info()`.
+
+Include roots: the directory of each header used and `stream/common`; audiolib roots (`common/`, `common/include`
+for `fft_wrapper.h`) are needed only for `ainr_bridge.h`. An application on a frequency-domain core also includes the
 `lib/ainr/**` / `lib/aiaec/**` headers its model page names. No library reads a file: the sample opens the graph
-file (`SAMPLE_MODEL_DIR "/" cfg.file`, the name from the `graph_io_<model>.h` row) and the ERB file, and passes the ERB tables and their `n_erb` to `AinrConfig`.
-The DFN2, DeepVQE-S and Align-ULCNet library sources include no stream header; `stream/common` is on the include path of the stream `.c` files (which include `stream_run.h` and `stream_range.h`).
+file (`SAMPLE_MODEL_DIR "/" gi.file`, `gi` from `ainr_get_graph_info()` / `aiaec_get_graph_info()`) and, for AINR, loads `gi.erb_file` with `gi.n_bins` / `gi.n_erb` and passes the ERB tables and `n_erb` to `AinrConfig`.
+The DFN2, DeepVQE-S and Align-ULCNet library sources include no stream header; `stream/common` is on the include path of the stream `.c` files (which include `stream_run.h` and `stream_mem.h`).
 
 - [ ] Every header of the set compiles in one C99 translation unit with `-Wpedantic -Werror`
       and as C++11, given only the include roots above, and keeps C linkage:

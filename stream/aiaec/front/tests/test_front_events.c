@@ -175,9 +175,9 @@ static void test_pool_and_input_gates(void) {
     {
         AiaecInput in;
         aiaec_front_fill_align_input(&out, &in);
-        CHECK(in.kind == AIAEC_INPUT_ALIGN_ULCNET && in.samples == 256 &&
-              in.u.align_ulcnet.residual_in == out.formed_hop && in.u.align_ulcnet.far_in == out.raw_far &&
-              in.u.align_ulcnet.events == out.events && in.u.align_ulcnet.event_count == 2, "fill_align_input");
+        CHECK(in.kind == AIAEC_INPUT_RESIDUAL_FAR && in.samples == 256 &&
+              in.u.residual_far.residual_in == out.formed_hop && in.u.residual_far.far_in == out.raw_far &&
+              in.u.residual_far.events == out.events && in.u.residual_far.event_count == 2, "fill_align_input");
     }
 
     for (i = 0; i < (int)guard; ++i)

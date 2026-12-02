@@ -9,33 +9,21 @@
 
 #define DFN3_MODEL_IO_STATE_TENSORS 2
 
-/* Reserve `count` floats at *cursor, 16-byte aligned, saturating on overflow. base==NULL
- * sizes only. */
-static int io_carve(unsigned char *base, size_t *cursor, size_t count, float **out)
-{
-    size_t aligned = ck_align16_size(*cursor);
-    size_t next = ck_add_size(aligned, ck_mul_size(count, sizeof(float)));
-    if (MEM_SIZE_INVALID(next)) return -1;
-    if (base && out) *out = (float *)(base + aligned);
-    *cursor = next;
-    return 0;
-}
-
 /* The block's one walk, shared by dfn3_model_io_mem_size() (base==NULL) and
  * dfn3_model_io_init(). */
 static int io_layout(DFN3ModelIOState *state, unsigned char *base, const DFN3Grid *g,
                      size_t *total)
 {
     size_t cursor = 0;
-    float *erb = NULL;
-    float *spec = NULL;
-    if (io_carve(base, &cursor, (size_t)DFN3_MODEL_INPUT_FRAMES * (size_t)g->n_erb, &erb) != 0 ||
-        io_carve(base, &cursor,
-                 (size_t)2 * DFN3_MODEL_INPUT_FRAMES * (size_t)g->df_bins, &spec) != 0)
+    void *erb = NULL;
+    void *spec = NULL;
+    if (ck_carve(base, &cursor, (size_t)DFN3_MODEL_INPUT_FRAMES * (size_t)g->n_erb, sizeof(float), &erb) != 0 ||
+        ck_carve(base, &cursor,
+                 (size_t)2 * DFN3_MODEL_INPUT_FRAMES * (size_t)g->df_bins, sizeof(float), &spec) != 0)
         return -1;
     if (state) {
-        state->erb_window = erb;
-        state->spec_window = spec;
+        state->erb_window = (float *)erb;
+        state->spec_window = (float *)spec;
     }
     *total = ck_align16_size(cursor);
     return MEM_SIZE_INVALID(*total) ? -1 : 0;
@@ -161,11 +149,6 @@ static void dfn3_model_io_push_spec_window(float *window, const float *frame, in
     }
 }
 
-static int all_finite(const float *values, size_t count)
-{
-    return skn_all_finite_f32(values, count);
-}
-
 /* Check the recurrent arrays the accelerator wrote in place (element counts): 0 when all are finite, else both arrays
  * are zeroed and -1 is returned. A NULL array or a count of 0 returns -1 and touches nothing. */
 static int dfn3_model_io_validate_arrays(float *gru_hidden, size_t gru_count,
@@ -173,8 +156,8 @@ static int dfn3_model_io_validate_arrays(float *gru_hidden, size_t gru_count,
 {
     if (gru_hidden == NULL || gru_count == 0u || df_convp_history == NULL ||
         convp_count == 0u) return -1;
-    if (all_finite(gru_hidden, gru_count) &&
-        all_finite(df_convp_history, convp_count)) return 0;
+    if (skn_all_finite_f32(gru_hidden, gru_count) &&
+        skn_all_finite_f32(df_convp_history, convp_count)) return 0;
     /* Zero is the only state a stream can restart from after an in-place overwrite. */
     memset(gru_hidden, 0, gru_count * sizeof(float));
     memset(df_convp_history, 0, convp_count * sizeof(float));

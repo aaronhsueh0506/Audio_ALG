@@ -68,7 +68,8 @@ OBJ_DIR := $(BUILD_DIR)/simd$(SIMD)-$(CFG_SIG)
 STREAM_SOURCES := aiaec.c
 STREAM_HEADERS := aiaec.h aiaec_internal.h aiaec_product.h deepvqe_s/deepvqe_stream.h ../../lib/aiaec/deepvqe_s/deepvqe_prepost.h \
 	ulcnet/ulcnet_stream.h ../../lib/aiaec/ulcnet/ulcnet_prepost.h \
-	../../lib/aiaec/ulcnet/ulcnet_model_io.h ../common/stream_mem.h ../common/stream_range.h ../common/stream_run.h
+	../../lib/aiaec/ulcnet/ulcnet_model_io.h graph_io_deepvqes.h graph_io_alignulcnet.h \
+	../common/graph_io.h ../common/stream_mem.h ../common/stream_run.h
 
 LIB := $(OBJ_DIR)/libaiaec.a
 LIB_OBJECTS := $(OBJ_DIR)/aiaec.o
@@ -133,7 +134,7 @@ ULCNET_STREAM_HEADERS := ulcnet/ulcnet_stream.h
 TEST_SOURCES := $(DEEPVQE_CORE_SOURCES) deepvqe_s/deepvqe_stream.c \
 	$(ULCNET_CORE_SOURCES) $(ULCNET_STREAM_SOURCES) aiaec.c
 TEST_DEPS := $(DEEPVQE_CORE_HEADERS) $(ULCNET_CORE_HEADERS) $(ULCNET_STREAM_HEADERS) \
-	$(STREAM_HEADERS) $(wildcard tests/*.h) $(COMMON_LIB) $(COMMON_HEADERS)
+	$(STREAM_HEADERS) $(wildcard tests/*.h) ../common/tests/stream_test_work.h $(COMMON_LIB) $(COMMON_HEADERS)
 
 # The product a test binary is built for is chosen by compiling aiaec.c with
 # -DAIAEC_PRODUCT_MODEL_ID=<id> (aiaec_product.h) -- the only way a test reaches the other model;
@@ -150,7 +151,7 @@ define RUN_PER_PRODUCT
 	done
 endef
 
-# test_aiaec_catalog: refusal order, the N values with no graph_io row (accepted by the library), and the registered
+# test_aiaec_catalog: refusal order, the N values with no graph row (accepted by the library), and the registered
 # rows (both models: 16k/256 N=1, 16k/512 N=1 and N=4, 48k/1024 N=1 and N=2).
 test-aiaec-catalog: $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_PRODUCT,test_aiaec_catalog,)
@@ -193,22 +194,21 @@ test-aiaec-product: $(TEST_DEPS) | _cfg_guard
 	[ -n "$$h1" ] && [ -n "$$h2" ] && [ "$$h1" != "$$h2" ] || { echo "FAIL: the two products' pool sizes are equal or missing ($$h1 / $$h2)" >&2; exit 1; }; \
 	echo "test-aiaec-product: PASS (pool sizes differ: $$h1 vs $$h2)"
 
-# test-aiaec-graph-io: the graph rows (graph_io_deepvqes.h, graph_io_alignulcnet.h) against the
-# StreamWork of real pre calls, per product. The port check of the
-# model-config header links ../common/stream_bind.c (samples only, not the archive).
+# test-aiaec-graph-io: the graph rows (graph_io_deepvqes.h, graph_io_alignulcnet.h) against aiaec_get_graph_info() and
+# the StreamWork of real pre calls, per product; stream_check_work() links ../common/stream_check.c (never in the archive).
 test-aiaec-graph-io: $(TEST_DEPS) tests/test_aiaec_graph_io.c graph_io_deepvqes.h graph_io_alignulcnet.h ../common/graph_io.h | _cfg_guard
 	@set -e; for spec in $(PRODUCTS); do \
 	  tag=$${spec%%=*}; id=$${spec##*=}; \
 	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -DAIAEC_PRODUCT_MODEL_ID=$$id \
-	    tests/test_aiaec_graph_io.c $(TEST_SOURCES) ../common/stream_bind.c "$(COMMON_LIB)" $(LDFLAGS) -lm \
+	    tests/test_aiaec_graph_io.c $(TEST_SOURCES) ../common/stream_check.c "$(COMMON_LIB)" $(LDFLAGS) -lm \
 	    -o "$(OBJ_DIR)/test_aiaec_graph_io_$$tag"; \
 	  "$(OBJ_DIR)/test_aiaec_graph_io_$$tag"; \
 	done
 
-# graph-io-dumper: tests/dump_graph_io.c prints the rows of both model-config headers and their layout constants;
+# graph-io-dumper: tests/dump_graph_io.c prints the rows of both graph tables and their layout constants;
 # AIAEC/tests/test_aiaec_bind_info_pin.py compares them with a fresh export. Prints the binary path.
-$(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_deepvqes.h graph_io_alignulcnet.h ../common/graph_io.h ../common/stream_bind.c ../common/stream_bind.h | _cfg_guard
-	$(CC) $(CFLAGS) tests/dump_graph_io.c ../common/stream_bind.c -lm -o "$@"
+$(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_deepvqes.h graph_io_alignulcnet.h ../common/graph_io.h ../common/stream_run.h | _cfg_guard
+	$(CC) $(CFLAGS) tests/dump_graph_io.c -lm -o "$@"
 
 graph-io-dumper: $(OBJ_DIR)/dump_graph_io
 	@echo "$(abspath $(OBJ_DIR))/dump_graph_io"
@@ -241,7 +241,7 @@ packet-driver: $(TEST_DEPS) | _cfg_guard
 LINK_ONLY_AIAEC_BIN := $(OBJ_DIR)/link_only_aiaec
 
 # Struct-taking entries aiaec.h exports.
-AIAEC_STRUCT_SYMS := aiaec_get_mem_size aiaec_init aiaec_preprocess \
+AIAEC_STRUCT_SYMS := aiaec_get_mem_size aiaec_get_graph_info aiaec_init aiaec_preprocess \
 	aiaec_get_mem_size_freq aiaec_init_freq aiaec_preprocess_freq
 
 $(LINK_ONLY_AIAEC_BIN): tests/link_only_aiaec.c aiaec.h $(LIB) deepvqe-lib ulcnet-lib $(COMMON_LIB) | _cfg_guard
@@ -260,11 +260,8 @@ link-only-aiaec: $(LINK_ONLY_AIAEC_BIN)
 	for sym in aiaec_status_text aiaec_postprocess aiaec_postprocess_freq; do \
 	  nm "$(LIB)" 2>/dev/null | grep -Eq " T _?$$sym$$" || { echo "FAIL: $$sym not exported by $(LIB)" >&2; exit 1; }; \
 	done; \
-	if nm "$(LIB)" 2>/dev/null | grep -Eq ' T _?aiaec_[a-z_]*_spec$$'; then \
-	  echo "FAIL: $(LIB) exports an unexpected aiaec_*_spec entry" >&2; exit 1; \
-	fi; \
-	if nm "$(LIB)" 2>/dev/null | grep -Eq 'stream_check_ports|stream_port_shape'; then \
-	  echo "FAIL: $(LIB) carries the sample-side port check (stream_bind)" >&2; exit 1; \
+	if nm "$(LIB)" 2>/dev/null | grep -Eq 'stream_check_(ports|work)'; then \
+	  echo "FAIL: $(LIB) carries the debug checker (libstream_check.a)" >&2; exit 1; \
 	fi; \
 	nm "$$dv" 2>/dev/null | grep -Eq ' T _?deepvqe_stream_post_process_freq$$' || { echo "FAIL: deepvqe_stream_post_process_freq not exported by $$dv" >&2; exit 1; }; \
 	for sym in ulcnet_stream_pre_process_f32 ulcnet_stream_pre_process_freq ulcnet_stream_pre_process_packet_f32 ulcnet_stream_pre_process_packet_freq ulcnet_stream_get_mem_size ulcnet_prepost_views ulcnet_prepost_init ulcnet_model_io_pre_frame ulcnet_model_io_views ulcnet_model_io_descriptor_validate; do \

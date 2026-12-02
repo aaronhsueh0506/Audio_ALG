@@ -37,8 +37,7 @@ static AinrCtx *make_pcm(const AinrConfig *cfg, const ErbTables *erb) {
     StreamMemReq req;
     if (ainr_get_mem_size(cfg, &req) != AINR_OK) return NULL;
     AinrCtx *ctx = NULL;
-    AinrInfo info;
-    if (ainr_init_t(cfg, erb, alloc_aligned((size_t)req.bytes, req.alignment), (size_t)req.bytes, &ctx, &info) != AINR_OK)
+    if (ainr_init_t(cfg, erb, alloc_aligned((size_t)req.bytes, req.alignment), (size_t)req.bytes, &ctx) != AINR_OK)
         return NULL;
     return ctx;
 }
@@ -49,7 +48,6 @@ static int run_case(int sr, int fft, int n_erb, int n, const char *label) {
     AinrCtx *ctx;
     AinrFreqCtx *fq;
     StreamWork io;
-    AinrInfo info;
     int16_t *buf;
     double e_off, e_lim, e_lim2;
     int n_bins = fft / 2 + 1;
@@ -89,7 +87,7 @@ static int run_case(int sr, int fft, int n_erb, int n, const char *label) {
     /* Same refusals on the _freq family. */
     if (ainr_get_mem_size_freq(&cfg, &req) != AINR_OK) FAIL("freq size");
     fq = NULL;
-    if (ainr_init_freq_t(&cfg, &erb, alloc_aligned((size_t)req.bytes, req.alignment), (size_t)req.bytes, &fq, &info) != AINR_OK) fq = NULL;
+    if (ainr_init_freq_t(&cfg, &erb, alloc_aligned((size_t)req.bytes, req.alignment), (size_t)req.bytes, &fq) != AINR_OK) fq = NULL;
     if (!fq) FAIL("freq init failed");
     z = (float *)calloc((size_t)n * (size_t)n_bins * 4u, sizeof(float));
     buf = (int16_t *)calloc((size_t)cfg.hop_in, sizeof(int16_t));

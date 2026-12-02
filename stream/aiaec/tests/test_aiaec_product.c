@@ -42,13 +42,13 @@ static int pre_zero_n4(AiaecCtx *ctx, StreamWork *work) {
     memset(&in, 0, sizeof(in));
     in.samples = 1024;
 #if AIAEC_TEST_PRODUCT == 1
-    in.kind = AIAEC_INPUT_DEEPVQE_S;
-    in.u.deepvqe_s.mic_in = pcm; in.u.deepvqe_s.far_in = pcm;
+    in.kind = AIAEC_INPUT_MIC_FAR;
+    in.u.mic_far.mic_in = pcm; in.u.mic_far.far_in = pcm;
     (void)f; (void)ev;
 #else
-    in.kind = AIAEC_INPUT_ALIGN_ULCNET;
-    in.u.align_ulcnet.residual_in = f; in.u.align_ulcnet.far_in = f;
-    in.u.align_ulcnet.events = ev; in.u.align_ulcnet.event_count = 4;
+    in.kind = AIAEC_INPUT_RESIDUAL_FAR;
+    in.u.residual_far.residual_in = f; in.u.residual_far.far_in = f;
+    in.u.residual_far.events = ev; in.u.residual_far.event_count = 4;
     (void)pcm;
 #endif
     return aiaec_preprocess(ctx, &in, work);

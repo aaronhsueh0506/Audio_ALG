@@ -42,17 +42,16 @@ static const char *fam_name(Family f) { return f == FAM_PCM ? "pcm" : "freq"; }
 
 static int fam_init(Fam *f, const ErbTables *erb) {
     StreamMemReq req;
-    AinrInfo info;
     void *pool;
     switch (f->family) {
     case FAM_PCM:
         if (ainr_get_mem_size(&f->cfg, &req) != AINR_OK) return 1;
         pool = alloc_aligned((size_t)req.bytes, req.alignment);
-        return ainr_init_t(&f->cfg, erb, pool, (size_t)req.bytes, &f->pcm, &info) != AINR_OK || !f->pcm;
+        return ainr_init_t(&f->cfg, erb, pool, (size_t)req.bytes, &f->pcm) != AINR_OK || !f->pcm;
     default:
         if (ainr_get_mem_size_freq(&f->cfg, &req) != AINR_OK) return 1;
         pool = alloc_aligned((size_t)req.bytes, req.alignment);
-        return ainr_init_freq_t(&f->cfg, erb, pool, (size_t)req.bytes, &f->freq, &info) != AINR_OK || !f->freq;
+        return ainr_init_freq_t(&f->cfg, erb, pool, (size_t)req.bytes, &f->freq) != AINR_OK || !f->freq;
     }
 }
 

@@ -139,11 +139,6 @@ int dfn3_prepost_set_atten_lim(DFN3Prepost *p, float atten_lim_db);
  * output_delay, plus one framing hop). */
 int dfn3_prepost_pre_process_freq(DFN3Prepost *p, const float *spec_re, const float *spec_im);
 
-/* Dual input: `est` feeds the features and heads, `app` the noisy ring the mask, deep filter and attenuation limit
- * act on (est == app is pre_process_freq()). Returns as there. */
-int dfn3_prepost_pre_process_freq_dual(DFN3Prepost *p, const float *est_re, const float *est_im,
-                                       const float *app_re, const float *app_im);
-
 /* Publish the open frame's accelerator boundary and NaN-fill the heads. Returns 0, or -1 if no frame is open. */
 int dfn3_prepost_frame_open(DFN3Prepost *p, DFN3PrepostInputs *inputs,
                             DFN3PrepostOutputs *outputs);

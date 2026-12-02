@@ -1,6 +1,6 @@
 /* ainr.h implementation: a block-level (hop_in samples per call) wrapper over dfn2_stream's hop entries (N == 1) and
- * packet entries (N > 1). The bound model's grid comes from dfn2_grids.h; the ERB tables are the caller's, and the
- * library reads no file. */
+ * packet entries (N > 1). The bound model's grid comes from dfn2_grids.h, its graphs from graph_io_dfn2.h; the ERB
+ * tables are the caller's, and the library reads no file. */
 
 #include "ainr.h"
 #include "ainr_product.h"
@@ -11,6 +11,7 @@
 #include "dfn2_grid.h"
 #include "dfn2_grids.h"
 #include "dfn2_stream.h"
+#include "graph_io_dfn2.h"
 #include "stream_mem.h"
 
 /* Every model_id this archive variant (full or mask-only) can be bound to. AINR_PRODUCT_MODEL_ID must be one of them; a
@@ -54,7 +55,7 @@ struct AinrFreqCtx { AinrCore core; };
 typedef enum AinrFamily { AINR_FAMILY_PCM = 0, AINR_FAMILY_FREQ } AinrFamily;
 
 /* cfg to the bound model's grid and N. Order: the bound model belongs to this archive variant; a grid for (sr, fft);
- * hop_in divisibility; N within DFN2_MODEL_MAX_FRAMES_PER_CALL. Which N has a graph is the sample's graph_io table. */
+ * hop_in divisibility; N within DFN2_MODEL_MAX_FRAMES_PER_CALL. Which N has a graph is ainr_get_graph_info()'s. */
 static int ainr_resolve(const AinrConfig *cfg, DFN2Grid *grid, int *n_out)
 {
     const DFN2GridSpec *row;
@@ -157,11 +158,35 @@ int ainr_get_mem_size_freq(const AinrConfig *cfg, StreamMemReq *req)
     return ainr_get_mem_size_family(AINR_FAMILY_FREQ, cfg, req);
 }
 
-static void ainr_fill_info(const DFN2Grid *grid, AinrInfo *info);
+int ainr_get_graph_info(const AinrConfig *cfg, AinrGraphInfo *info)
+{
+    const GraphIoDfn2Row *row;
+    GraphIoConfig g;
+    StreamMemReq req;
+    DFN2Grid grid;
+    int n, rc;
 
-/* Shared by both families. Writes *core and *info only on success; a refused pool is not written. */
+    if (!info) return AINR_ERR_NULL;
+    memset(info, 0, sizeof *info);
+    rc = ainr_resolve(cfg, &grid, &n);
+    if (rc == AINR_OK) rc = ainr_mem_size_resolved(AINR_FAMILY_PCM, n, &grid, &req);   /* the sizing call's refusals */
+    if (rc != AINR_OK) return rc;
+    row = graph_io_dfn2_lookup(GRAPH_IO_DFN2_PRODUCT, cfg->sr, cfg->fft, n, grid.mask_lookahead);
+    if (!row || graph_io_expand(&row->row, &g) != GRAPH_IO_OK) return AINR_ERR_NO_GRAPH;
+    info->file = g.file;
+    info->model_id = AINR_BOUND_MODEL_ID;
+    info->frames = n;
+    info->ports = g.wiring;
+    info->erb_file = row->erb_file;
+    info->n_bins = grid.n_bins;
+    info->n_erb = grid.n_erb;
+    info->queue_frames = dfn2_prepost_latency_frames(&grid);
+    return AINR_OK;
+}
+
+/* Shared by both families. Writes *core only on success; a refused pool is not written. */
 static int ainr_init_common(AinrFamily family, const AinrConfig *cfg, void *pool, size_t pool_bytes,
-                            AinrCore **core_out, AinrInfo *info)
+                            AinrCore **core_out)
 {
     StreamMemReq req;
     int status;
@@ -171,7 +196,7 @@ static int ainr_init_common(AinrFamily family, const AinrConfig *cfg, void *pool
     AinrLayout lay;
 
     *core_out = (AinrCore *)0;
-    if (!cfg || !info) return AINR_ERR_NULL;
+    if (!cfg) return AINR_ERR_NULL;
     status = ainr_resolve(cfg, &grid, &n);
     if (status != AINR_OK) return status;
     if (!pool) return AINR_ERR_NULL;
@@ -194,31 +219,30 @@ static int ainr_init_common(AinrFamily family, const AinrConfig *cfg, void *pool
     lay.core->n = n;
     lay.core->scratch = lay.scratch;
     lay.core->block_open = 0;
-    ainr_fill_info(&grid, info);
     *core_out = lay.core;
     return AINR_OK;
 }
 
 /* The public contexts are one-member wrappers around AinrCore, so a core pointer converts to the
  * context pointer. *ctx is NULL on every refusal. */
-int ainr_init(const AinrConfig *cfg, void *pool, size_t pool_bytes, AinrCtx **ctx, AinrInfo *info)
+int ainr_init(const AinrConfig *cfg, void *pool, size_t pool_bytes, AinrCtx **ctx)
 {
     AinrCore *core = (AinrCore *)0;
     int rc;
 
     if (!ctx) return AINR_ERR_NULL;
-    rc = ainr_init_common(AINR_FAMILY_PCM, cfg, pool, pool_bytes, &core, info);
+    rc = ainr_init_common(AINR_FAMILY_PCM, cfg, pool, pool_bytes, &core);
     *ctx = (AinrCtx *)core;
     return rc;
 }
 
-int ainr_init_freq(const AinrConfig *cfg, void *pool, size_t pool_bytes, AinrFreqCtx **ctx, AinrInfo *info)
+int ainr_init_freq(const AinrConfig *cfg, void *pool, size_t pool_bytes, AinrFreqCtx **ctx)
 {
     AinrCore *core = (AinrCore *)0;
     int rc;
 
     if (!ctx) return AINR_ERR_NULL;
-    rc = ainr_init_common(AINR_FAMILY_FREQ, cfg, pool, pool_bytes, &core, info);
+    rc = ainr_init_common(AINR_FAMILY_FREQ, cfg, pool, pool_bytes, &core);
     *ctx = (AinrFreqCtx *)core;
     return rc;
 }
@@ -441,17 +465,6 @@ int ainr_postprocess_freq(AinrFreqCtx *ctx, int run_status, float *out_re, float
     return status;
 }
 
-/* ---------------------------------------------------------------------------------------------
- * Init info: queue length, mask_lookahead.
- * ------------------------------------------------------------------------------------------- */
-
-static void ainr_fill_info(const DFN2Grid *grid, AinrInfo *info)
-{
-    memset(info, 0, sizeof(*info));
-    info->queue_frames = dfn2_prepost_latency_frames(grid);
-    info->mask_lookahead = grid->mask_lookahead;
-}
-
 const char *ainr_status_text(int code)
 {
     switch (code) {
@@ -460,11 +473,12 @@ const char *ainr_status_text(int code)
     case AINR_ERR_MODEL_ID: return "the product's bound model does not belong to this archive variant";
     case AINR_ERR_GRID: return "no grid of the bound model for (sr, fft)";
     case AINR_ERR_IN_HOP: return "hop_in is not a positive multiple of model_hop";
-    case AINR_ERR_FRAMES_PER_CALL: return "frames_per_call beyond DFN2_MODEL_MAX_FRAMES_PER_CALL";
+    case AINR_ERR_FRAMES_PER_CALL: return "frames per call (hop_in / model_hop) beyond the model's maximum";
     case AINR_ERR_POOL: return "pool too small or misaligned";
     case AINR_ERR_ERB_TABLES: return "ERB tables missing, of another band count than the grid's, or refused (a non-finite or negative forward value, or an inverse that is not a partition of unity)";
     case AINR_ERR_SEQUENCE: return "preprocess/postprocess called out of sequence";
     case AINR_ERR_NONFINITE_INPUT: return "non-finite input (spectrum bin or attenuation limit); refused, state untouched";
+    case AINR_ERR_NO_GRAPH: return "no graph registered for this configuration";
     default: return "unknown ainr status";
     }
 }

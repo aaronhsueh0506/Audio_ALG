@@ -213,12 +213,12 @@ static void expected_edges(const Sched *s, int *edge) {
 
 static void freq_input(AiaecFreqInput *fin, int hop0, int frames, const AiaecAlignEvent *ev) {
     memset(fin, 0, sizeof(*fin));
-    fin->kind = AIAEC_INPUT_ALIGN_ULCNET;
+    fin->kind = AIAEC_INPUT_RESIDUAL_FAR;
     fin->frames = frames;
-    fin->u.align_ulcnet.err_re = g_ere + (size_t)hop0 * BINS; fin->u.align_ulcnet.err_im = g_eim + (size_t)hop0 * BINS;
-    fin->u.align_ulcnet.far_re = g_fre + (size_t)hop0 * BINS; fin->u.align_ulcnet.far_im = g_fim + (size_t)hop0 * BINS;
-    fin->u.align_ulcnet.events = ev + hop0;
-    fin->u.align_ulcnet.event_count = frames;
+    fin->u.residual_far.err_re = g_ere + (size_t)hop0 * BINS; fin->u.residual_far.err_im = g_eim + (size_t)hop0 * BINS;
+    fin->u.residual_far.far_re = g_fre + (size_t)hop0 * BINS; fin->u.residual_far.far_im = g_fim + (size_t)hop0 * BINS;
+    fin->u.residual_far.events = ev + hop0;
+    fin->u.residual_far.event_count = frames;
 }
 
 typedef struct Run {
@@ -348,12 +348,12 @@ static int section_spectra(void) {
 
 static void block_input(AiaecInput *in, int block, const AiaecAlignEvent *ev) {
     memset(in, 0, sizeof(*in));
-    in->kind = AIAEC_INPUT_ALIGN_ULCNET;
+    in->kind = AIAEC_INPUT_RESIDUAL_FAR;
     in->samples = HOP_IN;
-    in->u.align_ulcnet.residual_in = g_resid + (size_t)block * HOP_IN;
-    in->u.align_ulcnet.far_in = g_far + (size_t)block * HOP_IN;
-    in->u.align_ulcnet.events = ev + (size_t)block * NF;
-    in->u.align_ulcnet.event_count = NF;
+    in->u.residual_far.residual_in = g_resid + (size_t)block * HOP_IN;
+    in->u.residual_far.far_in = g_far + (size_t)block * HOP_IN;
+    in->u.residual_far.events = ev + (size_t)block * NF;
+    in->u.residual_far.event_count = NF;
 }
 
 /* _freq at N=4 fed by an analyser that is never restarted: what the PCM family must equal through an external ISTFT */
@@ -378,10 +378,10 @@ static void run_freq_continuous_analyser(const Sched *s, Run *r) {
         AiaecFreqInput fin;
         StreamWork w;
         memset(&fin, 0, sizeof(fin));
-        fin.kind = AIAEC_INPUT_ALIGN_ULCNET; fin.frames = NF;
-        fin.u.align_ulcnet.err_re = ere + (size_t)p * NF * BINS; fin.u.align_ulcnet.err_im = eim + (size_t)p * NF * BINS;
-        fin.u.align_ulcnet.far_re = fre + (size_t)p * NF * BINS; fin.u.align_ulcnet.far_im = fim + (size_t)p * NF * BINS;
-        fin.u.align_ulcnet.events = s->ev + (size_t)p * NF; fin.u.align_ulcnet.event_count = NF;
+        fin.kind = AIAEC_INPUT_RESIDUAL_FAR; fin.frames = NF;
+        fin.u.residual_far.err_re = ere + (size_t)p * NF * BINS; fin.u.residual_far.err_im = eim + (size_t)p * NF * BINS;
+        fin.u.residual_far.far_re = fre + (size_t)p * NF * BINS; fin.u.residual_far.far_im = fim + (size_t)p * NF * BINS;
+        fin.u.residual_far.events = s->ev + (size_t)p * NF; fin.u.residual_far.event_count = NF;
         CHECK(aiaec_preprocess_freq(c.freq, &fin, &w) == AIAEC_OK, "freq with a continuous analyser: packet %d", p);
         accel_run(&acc, &w, NF);
         CHECK(aiaec_postprocess_freq(c.freq, 0, r->re + (size_t)p * NF * BINS, r->im + (size_t)p * NF * BINS) == AIAEC_OK, "freq post %d", p);
@@ -484,16 +484,16 @@ static void run_pcm(const Sched *s, int n, int freq, PcmRun *r) {
                 ac_stft_push_planar(af.stft, g_far + (size_t)(h0 + k) * HOP, fre + (size_t)k * BINS, fim + (size_t)k * BINS);
             }
             memset(&fin, 0, sizeof(fin));
-            fin.kind = AIAEC_INPUT_ALIGN_ULCNET; fin.frames = n;
-            fin.u.align_ulcnet.err_re = ere; fin.u.align_ulcnet.err_im = eim;
-            fin.u.align_ulcnet.far_re = fre; fin.u.align_ulcnet.far_im = fim;
-            fin.u.align_ulcnet.events = s->ev + h0; fin.u.align_ulcnet.event_count = n;
+            fin.kind = AIAEC_INPUT_RESIDUAL_FAR; fin.frames = n;
+            fin.u.residual_far.err_re = ere; fin.u.residual_far.err_im = eim;
+            fin.u.residual_far.far_re = fre; fin.u.residual_far.far_im = fim;
+            fin.u.residual_far.events = s->ev + h0; fin.u.residual_far.event_count = n;
             rc = aiaec_preprocess_freq(c.freq, &fin, &w);
         } else {
             memset(&in, 0, sizeof(in));
-            in.kind = AIAEC_INPUT_ALIGN_ULCNET; in.samples = HOP * n;
-            in.u.align_ulcnet.residual_in = g_resid + (size_t)h0 * HOP; in.u.align_ulcnet.far_in = g_far + (size_t)h0 * HOP;
-            in.u.align_ulcnet.events = s->ev + h0; in.u.align_ulcnet.event_count = n;
+            in.kind = AIAEC_INPUT_RESIDUAL_FAR; in.samples = HOP * n;
+            in.u.residual_far.residual_in = g_resid + (size_t)h0 * HOP; in.u.residual_far.far_in = g_far + (size_t)h0 * HOP;
+            in.u.residual_far.events = s->ev + h0; in.u.residual_far.event_count = n;
             rc = aiaec_preprocess(c.blk, &in, &w);
         }
         CHECK(rc == AIAEC_OK, "%s n=%d: preprocess block %d rc=%d", s->name, n, b, rc);
@@ -728,7 +728,7 @@ static int section_frame_reset_inputs(void) {
         AiaecFreqInput fin;
         StreamWork w[2];
         block_input(&in, 0, none);
-        in.samples = HOP; in.u.align_ulcnet.event_count = 1;
+        in.samples = HOP; in.u.residual_far.event_count = 1;
         freq_input(&fin, 0, 1, none);
         CHECK(aiaec_preprocess(c1.blk, &in, &w[0]) == AIAEC_OK && aiaec_preprocess_freq(c1.freq, &fin, &w[1]) == AIAEC_OK,
               "N=1: preprocess");
@@ -764,9 +764,9 @@ static int section_tail(void) {
         AiaecInput in;
         StreamWork w;
         memset(&in, 0, sizeof(in));
-        in.kind = AIAEC_INPUT_ALIGN_ULCNET; in.samples = HOP_IN;
-        in.u.align_ulcnet.residual_in = resid + (size_t)b * HOP_IN; in.u.align_ulcnet.far_in = farz + (size_t)b * HOP_IN;
-        in.u.align_ulcnet.events = ev; in.u.align_ulcnet.event_count = NF;
+        in.kind = AIAEC_INPUT_RESIDUAL_FAR; in.samples = HOP_IN;
+        in.u.residual_far.residual_in = resid + (size_t)b * HOP_IN; in.u.residual_far.far_in = farz + (size_t)b * HOP_IN;
+        in.u.residual_far.events = ev; in.u.residual_far.event_count = NF;
         CHECK(aiaec_preprocess(c.blk, &in, &w) == AIAEC_OK, "tail preprocess %d", b);
         accel_run(&acc, &w, NF);
         CHECK(aiaec_postprocess(c.blk, 0, out + (size_t)b * HOP_IN) == AIAEC_OK, "tail postprocess %d", b);
@@ -883,7 +883,7 @@ static int section_gates(void) {
     StreamWork w;
     AiaecAlignEvent one[1] = { { 0, 0 } };
     AiaecConfig n1 = cfg_n(1), n2 = cfg_n(2), n16 = cfg_n(16), n65 = cfg_n(65), bad = cfg_n(NF);
-    GraphIoConfig gmc;
+    GraphIoConfig gc;
     StreamMemReq rq;
     unsigned int gen0;
 
@@ -892,10 +892,10 @@ static int section_gates(void) {
     gen0 = aiaec_state_generation(c.blk);
 
     block_input(&in, 0, s.ev);
-    in.u.align_ulcnet.event_count = 1; in.u.align_ulcnet.events = one;
+    in.u.residual_far.event_count = 1; in.u.residual_far.events = one;
     CHECK(aiaec_preprocess(c.blk, &in, &w) == AIAEC_ERR_INPUT_SIZE, "one event for an N=4 block must be refused");
     block_input(&in, 0, s.ev);
-    in.u.align_ulcnet.events = NULL;
+    in.u.residual_far.events = NULL;
     CHECK(aiaec_preprocess(c.blk, &in, &w) == AIAEC_ERR_NULL, "NULL events");
     CHECK(aiaec_state_generation(c.blk) == gen0, "state advanced after NULL events");
     block_input(&in, 0, s.ev);
@@ -915,9 +915,9 @@ static int section_gates(void) {
     CHECK(aiaec_postprocess(c.blk, 0, pcm) == AIAEC_ERR_SEQUENCE, "second postprocess");
 
     /* N in the model's range is the library's to accept; a graph for it is the sample's graph_io lookup */
-    CHECK(aiaec_get_mem_size(&n2, &rq) == AIAEC_OK && graph_io_alignulcnet_find(16000, 512, 2, &gmc) == GRAPH_IO_ERR_NO_ROW,
+    CHECK(aiaec_get_mem_size(&n2, &rq) == AIAEC_OK && graph_io_alignulcnet_find(16000, 512, 2, &gc) == GRAPH_IO_ERR_NO_ROW,
           "N=2: accepted, no graph_io row");
-    CHECK(aiaec_get_mem_size(&n16, &rq) == AIAEC_OK && graph_io_alignulcnet_find(16000, 512, 16, &gmc) == GRAPH_IO_ERR_NO_ROW,
+    CHECK(aiaec_get_mem_size(&n16, &rq) == AIAEC_OK && graph_io_alignulcnet_find(16000, 512, 16, &gc) == GRAPH_IO_ERR_NO_ROW,
           "N=16: accepted, no graph_io row");
     CHECK(aiaec_get_mem_size(&n65, &rq) == AIAEC_ERR_FRAMES_PER_CALL, "N=65 is beyond the model stream's range");
     bad.hop_in = HOP_IN + 1;

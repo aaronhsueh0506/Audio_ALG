@@ -25,11 +25,11 @@ The model ships one self-contained config per board grid: `config_16k_256.ini`, 
 python3 train.py --config config_16k_512.ini --packed-dir /path/to/packed/all --gpu 0 --mmap
 ```
 
-The logit window of the graph is the score kernel's time size and is fixed per grid by the board rows (`stream/aiaec/graph_io_alignulcnet.h`, mirrored by `SCORE_WINDOW_BY_GRID` in `export_onnx.py`): 9 at 16 kHz / FFT 256 (`config_16k_256.ini`), 5 at 16 kHz / FFT 512 and 48 kHz (the constructor default). The exporter refuses any other, so a FFT 256 checkpoint trained with the constructor's score kernel does not export.
+The logit window of the graph is the score kernel's time size and is fixed per grid by the library's graph rows (`stream/aiaec/graph_io_alignulcnet.h`, reported by `aiaec_get_graph_info()`, mirrored by `SCORE_WINDOW_BY_GRID` in `export_onnx.py`): 9 at 16 kHz / FFT 256 (`config_16k_256.ini`), 5 at 16 kHz / FFT 512 and 48 kHz (the constructor default). The exporter refuses any other, so a FFT 256 checkpoint trained with the constructor's score kernel does not export.
 
 ## Release data kept out of the customer manual
 
-The customer manual lists only `{sr, fft, hop_in}`. The rest is resolved by the compiled-in catalog of `stream/aiaec/aiaec.c` and the product binding in `stream/aiaec/aiaec_product.h` (`AIAEC_PRODUCT_MODEL_ID`, 10 = Align-ULCNet; a single-model build `AIAEC_MODEL=align` binds it by default): the delay depth. The graph file per `(sr, fft, N)` is the board sample's `stream/aiaec/graph_io_alignulcnet.h` row (`alignulcnet_<sr/1000>k_fft<fft>_n<N>.bin`, opened under the sample's `SAMPLE_MODEL_DIR`). The delay depth is `D = ceil(0.5 s * sr / model_hop)`: 63 at 16 kHz / FFT 256 (hop 128) and 32 at 16 kHz / FFT 512 (hop 256). The exported alignment depth must equal it; when the checkpoint's depth differs, pass `--max-delay-frames D` to export and calibration (for example `--max-delay-frames 32` for a 16 kHz / FFT 512 export). Quantization choices (the sample's model directory) and the physical graph files are release data, not manual content.
+The customer manual lists only `{sr, fft, hop_in}`. The rest is resolved by the compiled-in catalog of `stream/aiaec/aiaec.c` and the product binding in `stream/aiaec/aiaec_product.h` (`AIAEC_PRODUCT_MODEL_ID`, 10 = Align-ULCNet; a single-model build `AIAEC_MODEL=align` binds it by default): the delay depth. The graph file of a configuration is reported by `aiaec_get_graph_info()` (`AiaecGraphInfo.file`, `alignulcnet/nvt_model.bin` for every row, from the library's table `stream/aiaec/graph_io_alignulcnet.h`) and opened by the sample under its `SAMPLE_MODEL_DIR`. The delay depth is `D = ceil(0.5 s * sr / model_hop)`: 63 at 16 kHz / FFT 256 (hop 128) and 32 at 16 kHz / FFT 512 (hop 256). The exported alignment depth must equal it; when the checkpoint's depth differs, pass `--max-delay-frames D` to export and calibration (for example `--max-delay-frames 32` for a 16 kHz / FFT 512 export). Quantization choices (the sample's model directory) and the physical graph files are release data, not manual content.
 
 ## Graph port order
 
@@ -37,12 +37,12 @@ Inputs are the signal inputs followed by the four state inputs; outputs are the 
 the four state outputs named `<input>_out`; state `k` is input `signal_in + k` and output `1 + k` with equal shapes. The signal
 inputs are `error_mag`, `far_mag`, `error_cos`, `error_sin` (layout 18, `--frames-per-call 1`: 8 inputs, 5 outputs); at
 `--frames-per-call N > 1` (layout 19) `frame_reset` `[1, N]` is appended as the last signal input (9 inputs, 5 outputs). One
-description generator produces both. `stream/aiaec` keeps no port list: `StreamWork` carries the block's signals and the head, and the
-graph's wiring (including the four state shapes, `logit_history` `[1, 32, W, D]` with the row's window W) is the board sample's model configuration (`stream/aiaec/graph_io_alignulcnet.h`, shared helper `stream/common/graph_io.h`), which binds by
+description generator produces both. `StreamWork` carries the block's signals and the head, and `aiaec_get_graph_info()` reports the
+graph's wiring (`AiaecGraphInfo.ports`, including the four state shapes, `logit_history` `[1, 32, W, D]` with the row's window W, and a `peer` per state port) from the library's table (`stream/aiaec/graph_io_alignulcnet.h`); the sample binds by
 position, never by name. The stream computes `frame_reset` from the per-hop events (hop 3 of a packet alone: `0 0 1 0 0 0 0 0`) and the
 sample moves it like any other signal input. `AIAEC/tests/test_aiaec_bind_info_pin.py` compares the `StreamWork` views of real pre calls
 with a fresh export for N = 1 and N = 4 (16 kHz / FFT 512) and asserts this name order. Fixed-point state ports need `zero_point` 0 at both ends
-(the sample's `stream_check_ports()` refuses a graph that does not).
+(the sample's optional `stream_check_ports()` refuses a graph that does not).
 
 ## Alignment events in Python (`--events`)
 

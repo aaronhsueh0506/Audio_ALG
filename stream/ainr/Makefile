@@ -3,8 +3,7 @@ CXX ?= c++
 AR  ?= ar
 RANLIB ?= ranlib
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
-# Same hook/convention as the per-model stream Makefiles (dfn2 and, eventually, gtcrn/rnnoise_erb/
-# dfn3): reaches this directory's own compiles and every sub-make below.
+# Same hook/convention as the dfn2 stream Makefile: reaches this directory's own compiles and every sub-make below.
 EXTRA_CFLAGS ?=
 override CFLAGS += -ffp-contract=off -fno-math-errno -I. -Idfn2 -I../../lib/ainr/dfn2 -I../common $(EXTRA_CFLAGS)
 LDFLAGS ?=
@@ -54,14 +53,14 @@ OBJ_DIR := $(BUILD_DIR)/simd$(SIMD)-mask$(MASK_ONLY)-$(CFG_SIG)
 # ainr.c dispatches by model_id (DFN2 full/lite today) -- it lives here, one level above dfn2/,
 # instead of inside its own build. It only needs dfn2/'s headers, never recompiles dfn2's core.
 STREAM_SOURCES := ainr.c
-STREAM_HEADERS := ainr.h ainr_product.h dfn2_grids.h dfn2/dfn2_stream.h ../../lib/ainr/dfn2/dfn2_grid.h ../common/stream_mem.h ../common/stream_range.h ../common/stream_run.h
+STREAM_HEADERS := ainr.h ainr_product.h dfn2_grids.h graph_io_dfn2.h dfn2/dfn2_stream.h ../../lib/ainr/dfn2/dfn2_grid.h ../common/graph_io.h ../common/stream_mem.h ../common/stream_run.h
 LIB := $(OBJ_DIR)/libainr.a
 LIB_OBJECTS := $(OBJ_DIR)/ainr.o
 VPATH := . ../common
 
 .PHONY: all lib print-lib-path print-cflags print-sources test dfn2-lib \
 	test-ainr-dfn2 test-ainr-freq test-ainr-latency test-ainr-blocks test-ainr-freq-nonfinite \
-	test-ainr-state-generation test-ainr-pool-gates test-ainr-product test-ainr-graph-io \
+	test-ainr-state-generation test-ainr-pool-gates test-ainr-atten-lim test-ainr-product test-ainr-graph-io \
 	test-link-only-ainr work-dumper graph-io-dumper audit-no-stdio clean _cfg_guard
 
 all: lib
@@ -109,9 +108,9 @@ CORE_HEADERS := ../../lib/ainr/dfn2/dfn2_grid.h \
 	../../lib/ainr/dfn2/dfn2_model_io_priv.h \
 	../../lib/ainr/dfn2/dfn2_prepost.h
 
-# The test fixtures and the sample-side headers the suites include (ERB file reader, graph rows).
-TEST_FIXTURE := tests/ainr_test_fixture.h dfn2/tests/erb_fixture.h dfn2_erb_file.h graph_io_dfn2.h \
-	../common/graph_io.h ../common/stream_bind.h
+# The test fixtures and the headers the suites include (ERB file reader, graph rows).
+TEST_FIXTURE := tests/ainr_test_fixture.h dfn2/tests/erb_fixture.h ainr_erb_file.h graph_io_dfn2.h \
+	../common/graph_io.h ../common/stream_check.h ../common/tests/stream_test_work.h
 
 AINR_TEST_BIN := $(OBJ_DIR)/test_ainr_dfn2
 AINR_TEST_SOURCES := tests/test_ainr_dfn2.c $(CORE_SOURCES) dfn2/dfn2_stream.c ainr.c
@@ -185,9 +184,9 @@ endif
 		$(GENERIC_TEST_SOURCES) "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$(OBJ_DIR)/test_ainr_blocks"
 	"$(OBJ_DIR)/test_ainr_blocks"
 
-# work-dumper: builds tests/dump_work.c for this variant and prints the binary path. It prints the init result
-# and the StreamWork views (counts, shapes, element counts) of one config from real preprocess calls, for the
-# Python pins and the sample model-config check to compare against the exporter.
+# work-dumper: builds tests/dump_work.c for this variant and prints the binary path. It prints the grid's lookaheads,
+# the graph info status and the StreamWork views (counts, shapes, element counts) of one config from real preprocess
+# calls, for the Python pins to compare against the exporter.
 $(OBJ_DIR)/dump_work: tests/dump_work.c $(TEST_FIXTURE) $(GENERIC_TEST_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
 	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) tests/dump_work.c $(GENERIC_TEST_SOURCES) \
 		"$(COMMON_LIB)" $(LDFLAGS) -lm -o "$@"
@@ -214,10 +213,10 @@ test-ainr-product: tests/test_ainr_product.c $(TEST_FIXTURE) $(GENERIC_TEST_SOUR
 	  "$(OBJ_DIR)/test_ainr_product_$$test"; \
 	done
 
-# test-ainr-graph-io: the DFN2 graph rows (graph_io_dfn2.h) against the library of their model and the StreamWork of
-# real preprocess calls (tests/test_ainr_graph_io.c): this variant's own model, and for the full build also the
-# mask_lookahead 0 model (AINR_MODEL_ID_DFN2_FULL_L0), which owns the 32 kHz and the 48 kHz mask_lookahead 0 rows.
-# The port check of the model-config header links ../common/stream_bind.c (samples only, not the archive).
+# test-ainr-graph-io: the DFN2 graph rows (graph_io_dfn2.h) against ainr_get_graph_info() of their model and the
+# StreamWork of real preprocess calls (tests/test_ainr_graph_io.c): this variant's own model, and for the full build also
+# the mask_lookahead 0 model (AINR_MODEL_ID_DFN2_FULL_L0), which owns the 32 kHz and the 48 kHz mask_lookahead 0 rows.
+# stream_check_work() links ../common/stream_check.c (never in the archive).
 ifeq ($(MASK_ONLY),1)
 GRAPH_IO_EXTRA_SPECS :=
 else
@@ -227,21 +226,21 @@ test-ainr-graph-io: tests/test_ainr_graph_io.c $(TEST_FIXTURE) $(GENERIC_TEST_SO
 	@set -e; for spec in "0 " $(GRAPH_IO_EXTRA_SPECS); do \
 	  set -- $$spec; tag=$$1; shift; \
 	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) "$$@" tests/test_ainr_graph_io.c $(GENERIC_TEST_SOURCES) \
-	    ../common/stream_bind.c "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$(OBJ_DIR)/test_ainr_graph_io_$$tag"; \
+	    ../common/stream_check.c "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$(OBJ_DIR)/test_ainr_graph_io_$$tag"; \
 	  "$(OBJ_DIR)/test_ainr_graph_io_$$tag"; \
 	done
 
 # graph-io-dumper: tests/dump_graph_io.c prints the rows of graph_io_dfn2.h and the tables' layout constants;
 # the Python pin AINR/tests/test_dfn2_port_order.py compares them with a fresh export. Prints the binary path.
-$(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_dfn2.h ../common/graph_io.h ../common/stream_bind.c ../common/stream_bind.h | _cfg_guard
-	$(CC) $(CFLAGS) tests/dump_graph_io.c ../common/stream_bind.c -lm -o "$@"
+$(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_dfn2.h ../common/graph_io.h ../common/stream_run.h | _cfg_guard
+	$(CC) $(CFLAGS) tests/dump_graph_io.c -lm -o "$@"
 
 graph-io-dumper: $(OBJ_DIR)/dump_graph_io
 	@echo "$(abspath $(OBJ_DIR))/dump_graph_io"
 
 # test-link-only-ainr: builds BOTH full and mask-only dfn2/ archives (sub-make, as ainr.c is built here), then
 # links tests/link_only_ainr.c -- which #includes ONLY ainr.h -- against each; both must complete a real round trip.
-AINR_SYMBOLS := ainr_get_mem_size ainr_init ainr_get_mem_size_freq ainr_init_freq
+AINR_SYMBOLS := ainr_get_mem_size ainr_get_graph_info ainr_init ainr_get_mem_size_freq ainr_init_freq
 
 test-link-only-ainr:
 	@$(MAKE) --no-print-directory -C dfn2 MASK_ONLY=0 SIMD=$(SIMD) $(TOOLCHAIN_FWD) lib >/dev/null
@@ -266,8 +265,8 @@ test-link-only-ainr:
 	  for sym in $(AINR_SYMBOLS); do \
 	    nm "$$lib" 2>/dev/null | grep -Eq " T _?$$sym$$" || { echo "FAIL: $$sym not exported by $$lib" >&2; exit 1; }; \
 	  done; \
-	  if nm "$$lib" 2>/dev/null | grep -Eq " [Tt] _?stream_check_ports$$"; then \
-	    echo "FAIL: $$lib carries the sample-side port check (stream_bind.o)" >&2; exit 1; fi; \
+	  if nm "$$lib" 2>/dev/null | grep -Eq " [Tt] _?stream_check_(ports|work)$$"; then \
+	    echo "FAIL: $$lib carries the debug checker (libstream_check.a)" >&2; exit 1; fi; \
 	done; \
 	echo "test-link-only-ainr: PASS (both archives export ainr_* and behave as documented)"
 

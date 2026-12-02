@@ -24,22 +24,21 @@ static int get_size(Fam f, const AinrConfig *cfg, StreamMemReq *req) {
 }
 
 /* Init through the family's entry over `erb`; the context pointer goes to *ctx_out (NULL when refused).
- * The family's context pointer starts as junk, so a path that forgets to clear it is caught. info
- * may be NULL to test the argument check. */
+ * The family's context pointer starts as junk, so a path that forgets to clear it is caught. */
 static char g_junk;
 
-static int try_init(Fam f, const AinrConfig *cfg, const ErbTables *erb, void *pool, size_t bytes, void **ctx_out, AinrInfo *info) {
+static int try_init(Fam f, const AinrConfig *cfg, const ErbTables *erb, void *pool, size_t bytes, void **ctx_out) {
     int rc;
     switch (f) {
     case FAM_PCM: {
         AinrCtx *c = (AinrCtx *)(void *)&g_junk;
-        rc = ainr_init_t(cfg, erb, pool, bytes, &c, info);
+        rc = ainr_init_t(cfg, erb, pool, bytes, &c);
         *ctx_out = c;
         break;
     }
     default: {
         AinrFreqCtx *c = (AinrFreqCtx *)(void *)&g_junk;
-        rc = ainr_init_freq_t(cfg, erb, pool, bytes, &c, info);
+        rc = ainr_init_freq_t(cfg, erb, pool, bytes, &c);
         *ctx_out = c;
         break;
     }
@@ -53,22 +52,18 @@ static int try_init(Fam f, const AinrConfig *cfg, const ErbTables *erb, void *po
 
 #define REQUIRE(c, what) do { if (!(c)) { fprintf(stderr, "%s/%s: %s\n", label, fam_name(f), what); return 1; } } while (0)
 
-/* A refused init: the code, ctx NULL, info as it was, the pool's bytes as they were. */
+/* A refused init: the code, ctx NULL, the pool's bytes as they were. */
 static int refused(Fam f, const AinrConfig *cfg, const ErbTables *erb, unsigned char *pool, size_t pool_off,
                    size_t bytes, size_t span, int want, const char *what, const char *label) {
-    AinrInfo info, before;
     unsigned char *snap = (unsigned char *)malloc(span);
     void *ctx = NULL;
     int rc;
     if (!snap) exit(1);
     memset(pool, 0xC3, span);
     memcpy(snap, pool, span);
-    memset(&info, 0x5a, sizeof(info));
-    before = info;
-    rc = try_init(f, cfg, erb, pool + pool_off, bytes, &ctx, &info);
+    rc = try_init(f, cfg, erb, pool + pool_off, bytes, &ctx);
     EXPECT(rc, want, what);
     REQUIRE(ctx == NULL, "ctx not NULL after a refusal");
-    REQUIRE(memcmp(&info, &before, sizeof(info)) == 0, "info written by a refusal");
     REQUIRE(memcmp(snap, pool, span) == 0, "pool written by a refusal");
     free(snap);
     return 0;
@@ -104,7 +99,6 @@ static int run_family(Fam f, const AinrConfig *cfg, const ErbTables *erb, int n_
     StreamMemReq req;
     unsigned char *buf;
     size_t bytes;
-    AinrInfo info;
     void *ctx = NULL;
     int rc;
 
@@ -119,17 +113,16 @@ static int run_family(Fam f, const AinrConfig *cfg, const ErbTables *erb, int n_
     if (posix_memalign((void **)&buf, 64, bytes + 128) != 0) exit(1);
 
     /* exact pool (blocks run on it stay inside it), then a larger one */
-    memset(&info, 0, sizeof(info));
     memset(buf + bytes, 0xC3, 128);
-    rc = try_init(f, cfg, erb, buf, bytes, &ctx, &info);
+    rc = try_init(f, cfg, erb, buf, bytes, &ctx);
     EXPECT(rc, AINR_OK, "exact pool");
-    REQUIRE(ctx != NULL && info.mask_lookahead == (cfg->sr == 48000 ? 1 : 0), "exact pool: ctx/info not set");
+    REQUIRE(ctx != NULL, "exact pool: ctx not set");
     EXPECT(run_blocks(f, ctx, cfg), AINR_OK, "blocks on the exact pool");
     {
         size_t k;
         for (k = 0; k < 128; ++k) REQUIRE(buf[bytes + k] == 0xC3, "a write past the exact pool");
     }
-    rc = try_init(f, cfg, erb, buf, bytes + 64, &ctx, &info);
+    rc = try_init(f, cfg, erb, buf, bytes + 64, &ctx);
     EXPECT(rc, AINR_OK, "larger pool");
     REQUIRE(ctx != NULL, "larger pool: ctx NULL");
 
@@ -141,17 +134,14 @@ static int run_family(Fam f, const AinrConfig *cfg, const ErbTables *erb, int n_
 
     /* NULL arguments */
     {
-        AinrInfo i2;
         void *c2 = NULL;
-        EXPECT(try_init(f, cfg, erb, NULL, bytes, &c2, &i2), AINR_ERR_NULL, "NULL pool");
+        EXPECT(try_init(f, cfg, erb, NULL, bytes, &c2), AINR_ERR_NULL, "NULL pool");
         REQUIRE(c2 == NULL, "NULL pool: ctx set");
-        EXPECT(try_init(f, cfg, erb, buf, bytes, &c2, NULL), AINR_ERR_NULL, "NULL info");
-        REQUIRE(c2 == NULL, "NULL info: ctx set");
-        EXPECT(try_init(f, NULL, erb, buf, bytes, &c2, &i2), AINR_ERR_NULL, "NULL cfg");
+        EXPECT(try_init(f, NULL, erb, buf, bytes, &c2), AINR_ERR_NULL, "NULL cfg");
         REQUIRE(c2 == NULL, "NULL cfg: ctx set");
     }
 
-    /* NULL tables, either or both: AINR_ERR_ERB_TABLES, ctx NULL, info untouched, and the pool not written */
+    /* NULL tables, either or both: AINR_ERR_ERB_TABLES, ctx NULL, and the pool not written */
     {
         const ErbTables no_fwd = { NULL, erb->inv, erb->n_erb }, no_inv = { erb->fwd, NULL, erb->n_erb },
                          none = { NULL, NULL, erb->n_erb };
@@ -175,30 +165,26 @@ static int run_family(Fam f, const AinrConfig *cfg, const ErbTables *erb, int n_
     }
 
     /* tables the init refuses (an inverse that is not a partition of unity, a NaN / Inf / negative forward value): the
-     * same code, ctx NULL, info untouched */
+     * same code, ctx NULL */
     {
         static const char *const WHAT[4] = { "non-partition inverse", "NaN first forward value", "Inf last forward value",
                                              "negative forward value" };
         int d;
         for (d = 0; d < 4; ++d) {
-            AinrInfo i5, before5;
             void *c5 = NULL;
             ErbTables bad = d == 0 ? erb_tables_non_partition(cfg->fft / 2 + 1, n_erb) : erb_tables_synthetic(cfg->fft / 2 + 1, n_erb);
             size_t elems = (size_t)(cfg->fft / 2 + 1) * (size_t)n_erb;
             if (d == 1) bad.fwd[0] = (float)NAN;
             if (d == 2) bad.fwd[elems - 1u] = (float)INFINITY;
             if (d == 3) bad.fwd[elems / 2u] = -0.5f;
-            memset(&i5, 0x5a, sizeof(i5));
-            before5 = i5;
-            EXPECT(try_init(f, cfg, &bad, buf, bytes, &c5, &i5), AINR_ERR_ERB_TABLES, WHAT[d]);
+            EXPECT(try_init(f, cfg, &bad, buf, bytes, &c5), AINR_ERR_ERB_TABLES, WHAT[d]);
             REQUIRE(c5 == NULL, "refused tables: ctx set");
-            REQUIRE(memcmp(&i5, &before5, sizeof(i5)) == 0, "refused tables: info written");
             erb_tables_free(&bad);
         }
     }
 
     /* the refusals left nothing behind: the same pool initialises again */
-    rc = try_init(f, cfg, erb, buf, bytes, &ctx, &info);
+    rc = try_init(f, cfg, erb, buf, bytes, &ctx);
     EXPECT(rc, AINR_OK, "init after refusals");
     REQUIRE(ctx != NULL, "init after refusals: ctx NULL");
     free(buf);

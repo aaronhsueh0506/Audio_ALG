@@ -24,9 +24,6 @@ and the property that the library holds no grid of its own:
                          generator, shared by the C suites, holds on every grid
   variant link symbol    objects built for mask-only and full do not link; the grid and the
                          pair are not in the symbol
-
-The digests of the shipped grids are printed for the record; they are not pinned, because the
-chain runs log10f / powf of the C library it is linked with.
 """
 
 import concurrent.futures
@@ -233,20 +230,6 @@ def test_the_chain_driver_rejects_bad_arguments(matrix):
     done = subprocess.run([str(exe), '16000', '960', '24', '96', '1', '1'],
                           capture_output=True, text=True)
     assert done.returncode == 3 and 'audiolib' in done.stdout, done.stdout
-
-
-def test_the_digests_of_the_shipped_grids_are_printed_for_the_record(matrix, capsys):
-    """Not pinned: the chain runs log10f / powf of the C library it is linked with."""
-    rows = [('g48_1_1', 'full', 'g48', (1, 1)), ('g16_0_0', 'full', 'g16', (0, 0)),
-            ('g32_0_0', 'full', 'g32', (0, 0)), ('m48_1_0', 'mask', 'g48', (1, 0))]
-    with capsys.disabled():
-        print()
-        for label, config, grid_name, pair in rows:
-            for simd in SIMD_MODES:
-                out = matrix.run_chain(config, simd, GRIDS[grid_name], pair)
-                backend = re.search(r'backend=(\S+)', out).group(1)
-                print('  chain digest %-8s %-6s %s  (%s)' % (
-                    label, 'neon' if simd else 'scalar', _digest(out), backend))
 
 
 # ---------------------------------------------------------------------------

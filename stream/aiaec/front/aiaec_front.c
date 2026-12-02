@@ -209,10 +209,10 @@ void aiaec_front_fill_align_input(const AiaecFrontOut *out, AiaecInput *in) {
     if (!in) return;
     memset(in, 0, sizeof(*in));
     if (!out) return;
-    in->kind = AIAEC_INPUT_ALIGN_ULCNET;
+    in->kind = AIAEC_INPUT_RESIDUAL_FAR;
     in->samples = out->samples;
-    in->u.align_ulcnet.residual_in = out->formed_hop;
-    in->u.align_ulcnet.far_in = out->raw_far;
-    in->u.align_ulcnet.events = out->events;
-    in->u.align_ulcnet.event_count = out->event_count;
+    in->u.residual_far.residual_in = out->formed_hop;
+    in->u.residual_far.far_in = out->raw_far;
+    in->u.residual_far.events = out->events;
+    in->u.residual_far.event_count = out->event_count;
 }

@@ -7,33 +7,21 @@
 #include "utility/mem_align.h"
 #include "utility/simd_kernel_nn.h"
 
-/* Reserve `count` floats at *cursor, 16-byte aligned, saturating on overflow. base==NULL
- * sizes only. */
-static int io_carve(unsigned char *base, size_t *cursor, size_t count, float **out)
-{
-    size_t aligned = ck_align16_size(*cursor);
-    size_t next = ck_add_size(aligned, ck_mul_size(count, sizeof(float)));
-    if (MEM_SIZE_INVALID(next)) return -1;
-    if (base && out) *out = (float *)(base + aligned);
-    *cursor = next;
-    return 0;
-}
-
 /* The block's one walk, shared by dfn2_model_io_mem_size() (base==NULL) and
  * dfn2_model_io_init(). */
 static int io_layout(DFN2ModelIOState *state, unsigned char *base, const DFN2Grid *g,
                      size_t *total)
 {
     size_t cursor = 0;
-    float *erb = NULL;
-    float *spec = NULL;
-    if (io_carve(base, &cursor, (size_t)g->input_frames * (size_t)g->n_erb, &erb) != 0 ||
-        io_carve(base, &cursor,
-                 (size_t)2 * (size_t)g->input_frames * (size_t)g->df_bins, &spec) != 0)
+    void *erb = NULL;
+    void *spec = NULL;
+    if (ck_carve(base, &cursor, (size_t)g->input_frames * (size_t)g->n_erb, sizeof(float), &erb) != 0 ||
+        ck_carve(base, &cursor,
+                 (size_t)2 * (size_t)g->input_frames * (size_t)g->df_bins, sizeof(float), &spec) != 0)
         return -1;
     if (state) {
-        state->erb_window = erb;
-        state->spec_window = spec;
+        state->erb_window = (float *)erb;
+        state->spec_window = (float *)spec;
     }
     *total = ck_align16_size(cursor);
     return MEM_SIZE_INVALID(*total) ? -1 : 0;
@@ -178,11 +166,6 @@ static void dfn2_model_io_push_spec_window(float *window, const float *frame, in
     }
 }
 
-static int all_finite(const float *values, size_t count)
-{
-    return skn_all_finite_f32(values, count);
-}
-
 int dfn2_model_io_validate_arrays(float *gru_hidden, size_t gru_count,
                                   float *df_convp_history, size_t convp_count)
 {
@@ -192,8 +175,8 @@ int dfn2_model_io_validate_arrays(float *gru_hidden, size_t gru_count,
 #else
     if (convp_count != 0u && df_convp_history == NULL) return -1;
 #endif
-    if (all_finite(gru_hidden, gru_count) &&
-        (convp_count == 0u || all_finite(df_convp_history, convp_count))) return 0;
+    if (skn_all_finite_f32(gru_hidden, gru_count) &&
+        (convp_count == 0u || skn_all_finite_f32(df_convp_history, convp_count))) return 0;
     /* Zero is the only state a stream can restart from after an in-place overwrite. */
     memset(gru_hidden, 0, gru_count * sizeof(float));
     if (convp_count != 0u) memset(df_convp_history, 0, convp_count * sizeof(float));

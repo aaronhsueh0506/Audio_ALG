@@ -49,39 +49,10 @@ struct DFN3Prepost {
     void *heap_base;         /* set by _create; NULL for an _init instance */
 };
 
-/* Reserve `count` elements of `elem` bytes at *cursor, 16-byte aligned; base==NULL sizes only. Overflow
- * saturates (audiolib mem_align.h). */
-static int pp_carve(unsigned char *base, size_t *cursor, size_t count, size_t elem,
-                    void **out) {
-    size_t aligned = ck_align16_size(*cursor);
-    size_t next = ck_add_size(aligned, ck_mul_size(count, elem));
-    if (MEM_SIZE_INVALID(next)) return -1;
-    if (base && out) *out = base + aligned;
-    *cursor = next;
-    return 0;
-}
-
-static uint32_t pp_fnv1a_u32(uint32_t h, uint32_t v) {
-    int i;
-    for (i = 0; i < 4; ++i) {
-        h ^= (v >> (i * 8)) & 0xffu;
-        h *= 16777619u;
-    }
-    return h;
-}
-
-static uint32_t pp_fnv1a_str(uint32_t h, const char *s) {
-    while (*s) {
-        h ^= (uint32_t)(unsigned char)*s++;
-        h *= 16777619u;
-    }
-    return h;
-}
-
 /* Build identity a pool is valid for: the whole grid, the layout, carve and feature versions. The state
  * registration is not in it (borrowed buffers change no pool byte). */
 static uint32_t pp_build_hash(const DFN3Grid *grid) {
-    uint32_t h = 2166136261u;
+    uint32_t h = AC_FNV1A_SEED;
     const float tuning[] = {
         grid->erb_norm_tau_sec, grid->spec_norm_tau_sec,
         grid->erb_norm_alpha, grid->spec_norm_alpha, grid->stft_scale, grid->stft_unscale,
@@ -89,26 +60,26 @@ static uint32_t pp_build_hash(const DFN3Grid *grid) {
         grid->spec_norm_init_lo, grid->spec_norm_init_hi,
     };
     size_t i;
-    h = pp_fnv1a_u32(h, (uint32_t)grid->sample_rate);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->n_fft);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->hop);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->n_bins);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->n_erb);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->df_bins);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->df_order);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->mask_lookahead);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->df_lookahead);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->output_delay);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->df_history);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->ring);
-    h = pp_fnv1a_u32(h, (uint32_t)DFN3_MODEL_IO_LAYOUT_VERSION);
-    h = pp_fnv1a_u32(h, (uint32_t)DFN3_PREPOST_CARVE_VERSION);
-    h = pp_fnv1a_u32(h, (uint32_t)DFN3_MODEL_INPUT_FRAMES);
-    h = pp_fnv1a_str(h, DFN3_FEATURE_VERSION);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->sample_rate);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->n_fft);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->hop);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->n_bins);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->n_erb);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->df_bins);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->df_order);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->mask_lookahead);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->df_lookahead);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->output_delay);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->df_history);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->ring);
+    h = ac_fnv1a_u32(h, (uint32_t)DFN3_MODEL_IO_LAYOUT_VERSION);
+    h = ac_fnv1a_u32(h, (uint32_t)DFN3_PREPOST_CARVE_VERSION);
+    h = ac_fnv1a_u32(h, (uint32_t)DFN3_MODEL_INPUT_FRAMES);
+    h = ac_fnv1a_str(h, DFN3_FEATURE_VERSION);
     for (i = 0; i < sizeof tuning / sizeof tuning[0]; ++i) {
         uint32_t bits;
         memcpy(&bits, &tuning[i], sizeof bits);
-        h = pp_fnv1a_u32(h, bits);
+        h = ac_fnv1a_u32(h, bits);
     }
     return ac_memreq_abi_hash(h);
 }
@@ -151,14 +122,14 @@ static int pp_layout(DFN3Prepost *p, unsigned char *base,
     blocks->io_bytes = dfn3_model_io_mem_size(g);
     if (blocks->state_bytes == 0u || blocks->io_bytes == 0u) return -1;
 
-    if (pp_carve(base, &cursor, 1u, sizeof(DFN3Prepost), &ptr) != 0) return -1;
-    if (pp_carve(base, &cursor, 1u, sizeof(DFN3State), &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, 1u, sizeof(DFN3Prepost), &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, 1u, sizeof(DFN3State), &ptr) != 0) return -1;
     if (base && p) p->dsp = (DFN3State *)ptr;
-    if (pp_carve(base, &cursor, blocks->state_bytes, 1u, &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, blocks->state_bytes, 1u, &ptr) != 0) return -1;
     blocks->state = ptr;
-    if (pp_carve(base, &cursor, 1u, sizeof(DFN3ModelIOState), &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, 1u, sizeof(DFN3ModelIOState), &ptr) != 0) return -1;
     if (base && p) p->io = (DFN3ModelIOState *)ptr;
-    if (pp_carve(base, &cursor, blocks->io_bytes, 1u, &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, blocks->io_bytes, 1u, &ptr) != 0) return -1;
     blocks->io = ptr;
 
     if (p) {
@@ -170,7 +141,7 @@ static int pp_layout(DFN3Prepost *p, unsigned char *base,
         slots[10] = &p->apply_re;      slots[11] = &p->apply_im;
     }
     for (i = 0; i < n_float_regions; ++i) {
-        if (pp_carve(base, &cursor, float_counts[i], sizeof(float), &ptr) != 0)
+        if (ck_carve(base, &cursor, float_counts[i], sizeof(float), &ptr) != 0)
             return -1;
         if (base && p) *slots[i] = (float *)ptr;
     }
@@ -364,10 +335,6 @@ int dfn3_prepost_output_frame_index(const DFN3Prepost *p, long long *frame) {
 
 /* ---- per-frame stages ---- */
 
-static void pp_fill_nan(float *values, size_t count) {
-    skn_fill_f32(values, count, (float)NAN);
-}
-
 /* Features and graph window, shared by both entries. Returns 1 with a frame open; 0 for the first
  * mask_lookahead frames, whose window is incomplete: the enhance clock advances without heads and no frame
  * opens; -1 on error. */
@@ -405,24 +372,6 @@ int dfn3_prepost_pre_process_freq(DFN3Prepost *p, const float *spec_re,
     return pp_begin_frame(p, p->spec_re, p->spec_im);
 }
 
-int dfn3_prepost_pre_process_freq_dual(DFN3Prepost *p, const float *est_re,
-                                       const float *est_im, const float *app_re,
-                                       const float *app_im) {
-    size_t bins;
-    if (!p || !est_re || !est_im || !app_re || !app_im) return -1;
-    if (p->frame_open) return -1;
-    bins = (size_t)p->grid.n_bins;
-    if (!skn_all_finite_f32(est_re, bins) || !skn_all_finite_f32(est_im, bins) ||
-        !skn_all_finite_f32(app_re, bins) || !skn_all_finite_f32(app_im, bins))
-        return -1;
-    /* The application spectrum is read again at commit, so it is copied. */
-    memcpy(p->apply_re, app_re, bins * sizeof(float));
-    memcpy(p->apply_im, app_im, bins * sizeof(float));
-    p->enhanced_re = p->apply_re;
-    p->enhanced_im = p->apply_im;
-    return pp_begin_frame(p, est_re, est_im);
-}
-
 int dfn3_prepost_frame_open(DFN3Prepost *p, DFN3PrepostInputs *inputs,
                             DFN3PrepostOutputs *outputs) {
     if (!p || !inputs || !outputs || !p->frame_open) return -1;
@@ -438,8 +387,8 @@ int dfn3_prepost_frame_open(DFN3Prepost *p, DFN3PrepostInputs *inputs,
     inputs->spec_window_elements = dfn3_prepost_spec_window_elements(&p->grid);
 
     /* NaN heads: a partial accelerator write fails the commit. The recurrent state is left as is. */
-    pp_fill_nan(p->head_erb_mask, dfn3_prepost_erb_mask_elements(&p->grid));
-    pp_fill_nan(p->head_coefs, dfn3_prepost_coefs_elements(&p->grid));
+    skn_fill_f32(p->head_erb_mask, dfn3_prepost_erb_mask_elements(&p->grid), (float)NAN);
+    skn_fill_f32(p->head_coefs, dfn3_prepost_coefs_elements(&p->grid), (float)NAN);
 
     memset(outputs, 0, sizeof(*outputs));
     outputs->erb_mask = p->head_erb_mask;

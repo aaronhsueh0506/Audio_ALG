@@ -39,19 +39,6 @@ struct UlcnetModelIoState {
     uint32_t state_generation;
 };
 
-/* Pool arithmetic uses audiolib's saturating helpers: overflow pins the cursor to SIZE_MAX (MEM_SIZE_INVALID). */
-
-/* Reserve count * elem bytes at *cursor, aligned; base == NULL sizes only. */
-static int mio_carve(unsigned char *base, size_t *cursor, size_t count, size_t elem,
-                     void **out) {
-    size_t aligned = ck_align16_size(*cursor);
-    size_t next = ck_add_size(aligned, ck_mul_size(count, elem));
-    if (MEM_SIZE_INVALID(next)) return -1;
-    if (base && out) *out = base + aligned;
-    *cursor = next;
-    return 0;
-}
-
 /* Walk the layout once: base == NULL sizes it, otherwise it also carves into `state`; get_mem_requirements and init
  * share this walk so their order agrees. */
 static int mio_layout(UlcnetModelIoState *state, unsigned char *base, size_t bins, size_t frames,
@@ -70,9 +57,9 @@ static int mio_layout(UlcnetModelIoState *state, unsigned char *base, size_t bin
         slots[4] = &state->error_ri;   slots[5] = &state->output;
         slots[6] = &state->frame_reset;
     }
-    if (mio_carve(base, &cursor, 1u, sizeof(UlcnetModelIoState), &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, 1u, sizeof(UlcnetModelIoState), &ptr) != 0) return -1;
     for (i = 0; i < used; ++i) {
-        if (mio_carve(base, &cursor, counts[i], sizeof(float), &ptr) != 0) return -1;
+        if (ck_carve(base, &cursor, counts[i], sizeof(float), &ptr) != 0) return -1;
         if (base && slots[i]) *slots[i] = (float *)ptr;
     }
     *total = ck_align16_size(cursor);
@@ -166,8 +153,9 @@ int ulcnet_model_io_descriptor_validate(
     return 0;
 }
 
-int ulcnet_model_io_descriptor_grid(const UlcnetModelIoDescriptor *descriptor,
-                                    UlcnetGrid *grid) {
+/* Derive the grid from a descriptor: 0 and *grid written if it validates against that grid, else -1 (untouched). */
+static int ulcnet_model_io_descriptor_grid(const UlcnetModelIoDescriptor *descriptor,
+                                           UlcnetGrid *grid) {
     UlcnetGridSpec spec;
     UlcnetGrid made;
     if (!descriptor || !grid) return -1;

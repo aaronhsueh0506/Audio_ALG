@@ -10,8 +10,8 @@
 
 #include "ainr.h"
 
-#ifdef STREAM_COMMON_BIND_H
-#error "ainr.h must not pull in the sample-side graph/device wiring header"
+#ifdef STREAM_COMMON_CHECK_H
+#error "ainr.h must not include stream_check.h"
 #endif
 
 #ifdef AINR_TEST_EXPECT_LITE
@@ -22,6 +22,7 @@
 #define EXPECT_INPUT_COUNT  2
 #define EXPECT_OUTPUT_COUNT 1
 #define EXPECT_BYPASS       1     /* blocks without a job after init (mask_lookahead) */
+#define EXPECT_QUEUE        1     /* mask_lookahead + df_lookahead */
 #else
 #define EXPECT_SR           16000
 #define EXPECT_FFT          256
@@ -30,6 +31,7 @@
 #define EXPECT_INPUT_COUNT  2
 #define EXPECT_OUTPUT_COUNT 3
 #define EXPECT_BYPASS       0
+#define EXPECT_QUEUE        0
 #endif
 
 static void *alloc_aligned(size_t bytes, unsigned int alignment) {
@@ -88,7 +90,7 @@ static int run_round_trip(void) {
     StreamMemReq req;
     void *pool;
     AinrCtx *ctx = NULL;
-    AinrInfo info;
+    AinrGraphInfo gi;
     float *erb_fwd, *erb_inv;
     int hop = EXPECT_FFT / 2;
     int16_t pcm_in[EXPECT_FFT / 2], pcm_out[EXPECT_FFT / 2];
@@ -105,14 +107,15 @@ static int run_round_trip(void) {
     cfg.n_erb = EXPECT_N_ERB;
 
     if (ainr_get_mem_size(&cfg, &req) != AINR_OK) { fprintf(stderr, "ainr_get_mem_size fail\n"); return 1; }
-    pool = alloc_aligned((size_t)req.bytes, req.alignment);
-    if (ainr_init(&cfg, pool, (size_t)req.bytes, &ctx, &info) != AINR_OK || !ctx) {
-        fprintf(stderr, "ainr_init fail\n"); return 1;
-    }
-
-    if (info.mask_lookahead != EXPECT_BYPASS) {
-        fprintf(stderr, "ainr_init: mask_lookahead %d, expected %d\n", info.mask_lookahead, EXPECT_BYPASS);
+    if (ainr_get_graph_info(&cfg, &gi) != AINR_OK || !gi.file || !gi.erb_file || gi.frames != 1 ||
+        gi.n_bins != EXPECT_N_BINS || gi.n_erb != EXPECT_N_ERB || gi.queue_frames != EXPECT_QUEUE ||
+        gi.ports.signal_in_count != EXPECT_INPUT_COUNT || gi.ports.head_out_count != EXPECT_OUTPUT_COUNT) {
+        fprintf(stderr, "ainr_get_graph_info: not this variant's graph\n");
         return 1;
+    }
+    pool = alloc_aligned((size_t)req.bytes, req.alignment);
+    if (ainr_init(&cfg, pool, (size_t)req.bytes, &ctx) != AINR_OK || !ctx) {
+        fprintf(stderr, "ainr_init fail\n"); return 1;
     }
     for (i = 0; i < hop; ++i) pcm_in[i] = (int16_t)((i * 13) % 211 - 100);
     for (b = 0; b < EXPECT_BYPASS; ++b) {
@@ -152,7 +155,6 @@ static int run_round_trip_freq(void) {
     StreamMemReq req;
     void *pool;
     AinrFreqCtx *ctx = NULL;
-    AinrInfo info;
     float *erb_fwd, *erb_inv;
     int hop = EXPECT_FFT / 2;
     float in_re[EXPECT_N_BINS], in_im[EXPECT_N_BINS];
@@ -171,7 +173,7 @@ static int run_round_trip_freq(void) {
 
     if (ainr_get_mem_size_freq(&cfg, &req) != AINR_OK) { fprintf(stderr, "ainr_get_mem_size_freq fail\n"); return 1; }
     pool = alloc_aligned((size_t)req.bytes, req.alignment);
-    if (ainr_init_freq(&cfg, pool, (size_t)req.bytes, &ctx, &info) != AINR_OK || !ctx) { fprintf(stderr, "ainr_init_freq fail\n"); return 1; }
+    if (ainr_init_freq(&cfg, pool, (size_t)req.bytes, &ctx) != AINR_OK || !ctx) { fprintf(stderr, "ainr_init_freq fail\n"); return 1; }
 
     for (i = 0; i < EXPECT_N_BINS; ++i) { in_re[i] = 0.01f * (float)i; in_im[i] = -0.005f * (float)i; }
     for (b = 0; b < EXPECT_BYPASS; ++b) {

@@ -23,7 +23,7 @@ Set AIAEC_PIN_DUMPERS to ``<deepvqe_s dumper><pathsep><align_ulcnet dumper>`` to
 builds (the mutation check of this test) instead of building the repository's.
 
 The graph rows are compared with the same exports: ``make -C stream/aiaec graph-io-dumper`` prints every row of
-the two model-config headers (AIAEC_GRAPH_IO_DUMPER compares another build), and each row must equal the fresh
+the two graph tables (AIAEC_GRAPH_IO_DUMPER compares another build), and each row must equal the fresh
 export: layout version, port counts and order, every input and output shape, the state names and their order, each
 state's shape at both ends, the state output name ``<input>_out`` and frame_reset as the last signal (Align-ULCNet
 N > 1) and the graph file ``<model>/nvt_model.bin`` (model deepvqes or alignulcnet), one per model. The row set

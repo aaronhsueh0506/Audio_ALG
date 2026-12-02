@@ -78,22 +78,21 @@ static inline AinrConfig ainr_cfg_with(const AinrConfig *cfg, const ErbTables *t
     return c;
 }
 
-static inline int ainr_init_t(const AinrConfig *cfg, const ErbTables *t, void *pool, size_t bytes, AinrCtx **ctx,
-                              AinrInfo *info)
+static inline int ainr_init_t(const AinrConfig *cfg, const ErbTables *t, void *pool, size_t bytes, AinrCtx **ctx)
 {
     AinrConfig c;
-    if (!cfg) return ainr_init(NULL, pool, bytes, ctx, info);
+    if (!cfg) return ainr_init(NULL, pool, bytes, ctx);
     c = ainr_cfg_with(cfg, t);
-    return ainr_init(&c, pool, bytes, ctx, info);
+    return ainr_init(&c, pool, bytes, ctx);
 }
 
 static inline int ainr_init_freq_t(const AinrConfig *cfg, const ErbTables *t, void *pool, size_t bytes,
-                                   AinrFreqCtx **ctx, AinrInfo *info)
+                                   AinrFreqCtx **ctx)
 {
     AinrConfig c;
-    if (!cfg) return ainr_init_freq(NULL, pool, bytes, ctx, info);
+    if (!cfg) return ainr_init_freq(NULL, pool, bytes, ctx);
     c = ainr_cfg_with(cfg, t);
-    return ainr_init_freq(&c, pool, bytes, ctx, info);
+    return ainr_init_freq(&c, pool, bytes, ctx);
 }
 
 /* A deterministic non-silent hop of int16 samples; `seed` moves the pattern. */

@@ -74,7 +74,7 @@ CORE_HEADERS := ../../../lib/ainr/dfn2/dfn2_grid.h \
 	../../../lib/ainr/dfn2/dfn2_prepost.h
 
 STREAM_SOURCES := dfn2_stream.c
-STREAM_HEADERS := dfn2_stream.h ../../common/stream_mem.h ../../common/stream_range.h ../../common/stream_run.h
+STREAM_HEADERS := dfn2_stream.h ../../common/stream_mem.h ../../common/stream_run.h
 TEST_HEADERS := tests/erb_fixture.h
 
 LIB := $(OBJ_DIR)/libdfn2_stream.a
@@ -86,7 +86,7 @@ VPATH := ../../../lib/ainr/dfn2
 SMOKE_BIN := $(OBJ_DIR)/smoke_dfn2_stream
 SMOKE_SOURCES := tests/smoke_dfn2_stream.c $(CORE_SOURCES) dfn2_stream.c
 
-# The sample-side ERB file reader (../dfn2_erb_file.h) against dfn2_stream_init.
+# The sample-side ERB file reader (../ainr_erb_file.h) against dfn2_stream_init.
 ERB_FILE_CHECK_BIN := $(OBJ_DIR)/check_erb_file
 ERB_FILE_CHECK_SOURCES := tests/check_erb_file.c $(CORE_SOURCES) dfn2_stream.c
 
@@ -162,7 +162,7 @@ $(SMOKE_BIN): $(SMOKE_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(TEST_HEADERS)
 smoke: $(SMOKE_BIN)
 	"$(SMOKE_BIN)"
 
-$(ERB_FILE_CHECK_BIN): $(ERB_FILE_CHECK_SOURCES) ../dfn2_erb_file.h $(CORE_HEADERS) $(STREAM_HEADERS) $(TEST_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
+$(ERB_FILE_CHECK_BIN): $(ERB_FILE_CHECK_SOURCES) ../ainr_erb_file.h $(CORE_HEADERS) $(STREAM_HEADERS) $(TEST_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
 	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) $(ERB_FILE_CHECK_SOURCES) "$(COMMON_LIB)" \
 		$(LDFLAGS) -lm -o "$@"
 
@@ -226,7 +226,7 @@ $(LOOKAHEAD_BLOCKS_BIN): $(LOOKAHEAD_BLOCKS_SOURCES) $(CORE_HEADERS) $(STREAM_HE
 lookahead-blocks: $(LOOKAHEAD_BLOCKS_BIN)
 	"$(LOOKAHEAD_BLOCKS_BIN)"
 
-$(ERB_PARTITION_BIN): $(ERB_PARTITION_SOURCES) ../dfn2_erb_file.h $(CORE_HEADERS) $(STREAM_HEADERS) $(TEST_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
+$(ERB_PARTITION_BIN): $(ERB_PARTITION_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(TEST_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
 	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) $(ERB_PARTITION_SOURCES) "$(COMMON_LIB)" \
 		$(LDFLAGS) -lm -o "$@"
 

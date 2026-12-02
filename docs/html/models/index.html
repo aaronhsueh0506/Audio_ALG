@@ -27,22 +27,21 @@
 </tbody></table>
 
 <p><a href="reference/onnx.html">ONNX 張量邊界、state、匯出與 PTQ calibration</a></p>
-<p>DFN2、DeepVQE-S、Align-ULCNet 的客戶介面（<code>stream/ainr/ainr.h</code>、<code>stream/aiaec/aiaec.h</code>）以主機和替身加速器驗證，各模型首頁列出組態與驗證狀態。沒有交付 graph 的組態在 init 被拒絕。目標板上的真實 graph、量化、cache／DMA 與每 hop 耗時，需在部署時另外核對。</p>
-<p>三個模型的 init 都回 0 或負的錯誤碼，並填一份精簡的 info：圖路徑，DFN2 另有延遲欄位 <code>queue_frames</code>（DeepVQE-S 與 Align-ULCNet 只回圖路徑）。stream 函式庫不描述圖的埠：客戶只設 <code>sr、fft、hop_in</code>，N = <code>hop_in / (fft / 2)</code> 由 sample 從 config 算；每個已交付 graph 的訊號、head 與 state 的 shape 放在各函式庫旁的模型設定（<code>stream/ainr/graph_io_dfn2.h</code>、<code>stream/aiaec/graph_io_deepvqes.h</code>、<code>stream/aiaec/graph_io_alignulcnet.h</code>，只有標頭，<code>ainr.h</code>／<code>aiaec.h</code> 不引用），共用的接線程式是 <code>stream/common/graph_io.h</code>。圖的埠順序是同一條規則：輸入為訊號再接 state、輸出為 head 再接 state，所以 sample 依位置綁埠並以 SDK 無關的檢查器 <code>stream_check_ports()</code>（<code>stream/common</code>）檢查，細節見<a href="dfn2/reference/board.html#info">板端整合</a>。</p>
+<p>DFN2、DeepVQE-S、Align-ULCNet 的客戶介面（<code>stream/ainr/ainr.h</code>、<code>stream/aiaec/aiaec.h</code>）以主機和替身加速器驗證，各模型首頁列出組態與驗證狀態。不在登錄表內的組態在 get_mem_size 與 init 被拒絕，沒有交付 graph 的組態由 <code>*_get_graph_info()</code> 回 <code>*_ERR_NO_GRAPH</code>。目標板上的真實 graph、量化、cache／DMA 與每 hop 耗時，需在部署時另外核對。</p>
+<p>三個模型的 init 都回 0 或負的錯誤碼，不回報圖。init 之前，<code>ainr_get_graph_info()</code>／<code>aiaec_get_graph_info()</code> 從同一份組態回報產品所跑的圖：graph 檔（相對 sample 的模型目錄）、數字模型 ID、N、埠表（<code>StreamWiring</code>，每個 state 埠有 <code>peer</code>）；AIAEC 另有 <code>input_kind</code>，DFN2 另有 ERB 檔名、<code>n_bins</code>、<code>n_erb</code> 與延遲欄位 <code>queue_frames</code>。客戶只設 <code>sr、fft、hop_in</code>，N = <code>hop_in / (fft / 2)</code>；有效但沒有交付 graph 的組態回 <code>AINR_ERR_NO_GRAPH</code>／<code>AIAEC_ERR_NO_GRAPH</code>（-11）。每個已交付 graph 的訊號、head 與 state 的 shape 放在函式庫內部的表（<code>stream/ainr/graph_io_dfn2.h</code>、<code>stream/aiaec/graph_io_deepvqes.h</code>、<code>stream/aiaec/graph_io_alignulcnet.h</code>，共用機制 <code>stream/common/graph_io.h</code>），sample 不引用。圖的埠順序是同一條規則：輸入為訊號再接 state、輸出為 head 再接 state，所以 sample 依位置綁埠，並可用 SDK 無關的選用檢查器 <code>stream_check_ports(&amp;gi.ports, ...)</code>、<code>stream_check_work(&amp;gi.ports, &amp;work)</code>（<code>stream/common/stream_check.h</code>）檢查，細節見<a href="dfn2/reference/board.html#info">板端整合</a>。</p>
 
 <h2 id="customer-headers">客戶標頭與 include 路徑</h2>
 <p>三個模型的產品路徑（<code>ainr.h</code>／<code>aiaec.h</code>）用下列本庫標頭。直接用頻域 core 的應用另外 include 各模型首頁所列的 <code>lib/ainr/</code>、<code>lib/aiaec/</code> 標頭。</p>
 <table><thead><tr><th>標頭</th><th>用途</th></tr></thead><tbody>
-<tr><td><code>stream/ainr/ainr.h</code></td><td>DFN2 產品介面</td></tr>
+<tr><td><code>stream/ainr/ainr.h</code></td><td>DFN2 產品介面（含 <code>ainr_get_graph_info()</code>）</td></tr>
+<tr><td><code>stream/ainr/ainr_erb_file.h</code></td><td>sample 端載入 ERB 矩陣檔（<code>ainr_erb_file_load()</code>，只有標頭）</td></tr>
 <tr><td><code>stream/ainr/bridge/ainr_bridge.h</code></td><td>8／16 kHz host 經取樣率 bridge 接 48 kHz 模型</td></tr>
-<tr><td><code>stream/aiaec/aiaec.h</code></td><td>DeepVQE-S 與 Align-ULCNet 產品介面</td></tr>
+<tr><td><code>stream/aiaec/aiaec.h</code></td><td>DeepVQE-S 與 Align-ULCNet 產品介面（含 <code>aiaec_get_graph_info()</code>）</td></tr>
 <tr><td><code>stream/aiaec/front/aiaec_front.h</code></td><td>沒有自己 AEC 的 Align-ULCNet 獨立 sample</td></tr>
-<tr><td><code>stream/common/graph_io.h</code> 與 <code>stream/ainr/graph_io_dfn2.h</code>、<code>stream/aiaec/graph_io_deepvqes.h</code>、<code>stream/aiaec/graph_io_alignulcnet.h</code></td><td>graph 接線表與埠檢查（只有標頭）</td></tr>
-<tr><td><code>stream/common/stream_bind.h</code></td><td>埠綁定；sample 另編譯 <code>stream/common/stream_bind.c</code></td></tr>
-<tr><td><code>stream/common/stream_run.h</code></td><td><code>StreamWork</code>（區塊的 tensor、action 與 state generation）與 run status（<code>STREAM_RUN_OK</code>／<code>NOT_STARTED</code>／<code>FAILED</code>）；<code>ainr.h</code>／<code>aiaec.h</code> 會引用它，只有標頭、與 SDK 無關</td></tr>
-<tr><td><code>stream/common/stream_mem.h</code></td><td><code>StreamMemReq</code>（<code>ainr.h</code>／<code>aiaec.h</code> 已引用）與 <code>stream_saturate_s16()</code></td></tr>
+<tr><td><code>stream/common/stream_run.h</code></td><td><code>StreamMemReq</code>、<code>StreamPortShape</code>、<code>StreamWiring</code>（回報的圖）、<code>StreamWork</code>（區塊的 tensor、action 與 state generation）與 run status（<code>STREAM_RUN_OK</code>／<code>NOT_STARTED</code>／<code>FAILED</code>）；<code>ainr.h</code>／<code>aiaec.h</code> 會引用它，只有標頭、與 SDK 無關</td></tr>
+<tr><td><code>stream/common/stream_check.h</code>（選用）</td><td>除錯用檢查器：<code>stream_check_ports()</code>、<code>stream_check_work()</code>；獨立的 debug archive <code>libstream_check.a</code>（<code>make -C stream/common</code>，路徑用 <code>print-lib-path</code>），board sample 只在 <code>SAMPLE_CHECK</code> 時連結，產品 lib 不含它</td></tr>
 </tbody></table>
-<p>include 路徑：所用標頭各自的目錄、<code>stream/common</code>、audiolib 的 <code>common/</code>（<code>stream_mem.h</code> 引用 <code>utility/mem_align.h</code>）；用 <code>ainr_bridge.h</code> 時再加 audiolib 的 <code>common/include</code>（<code>fft_wrapper.h</code>）。例：<code>cc app.c -Istream/aiaec -Istream/common -I$AUDIOLIB/common …</code>，完整建置指令見各模型首頁。<code>make -C stream/common check-public-headers</code>（包含在 <code>make -C stream/common test</code>）只用這些 include 路徑，把整組標頭當成一個 C99（<code>-Wpedantic -Werror</code>）與 C++11 的編譯單元編譯（DFN2 full 與 lite 各一次），並確認每個宣告的函式都是 C linkage（沒有被 mangle）。</p>
+<p><code>graph_io.h</code>、<code>graph_io_*.h</code> 與 <code>stream_mem.h</code> 是函式庫內部的標頭，不是客戶標頭。include 路徑：所用標頭各自的目錄與 <code>stream/common</code>；audiolib 的路徑（<code>common/</code> 與 <code>common/include</code>）只有 <code>ainr_bridge.h</code> 需要。例：<code>cc app.c -Istream/aiaec -Istream/common …</code>，完整建置指令見各模型首頁。<code>make -C stream/common check-public-headers</code>（包含在 <code>make -C stream/common test</code>）只用這些 include 路徑，把整組標頭當成一個 C99（<code>-Wpedantic -Werror</code>）與 C++11 的編譯單元編譯（DFN2 full 與 lite 各一次），並確認每個宣告的函式都是 C linkage（沒有被 mangle）。</p>
 </main>
 </body>
 </html>

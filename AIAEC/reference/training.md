@@ -180,7 +180,7 @@ there).
 The activation changes no graph port or state shape; only the activation op of
 the exported graph differs.
 
-The board rows follow the shipped configs: the 16 kHz / FFT 256 rows of
+The graph rows follow the shipped configs: the 16 kHz / FFT 256 rows of
 `stream/aiaec/graph_io_deepvqes.h` and `graph_io_alignulcnet.h` take the
 `config_16k_256.ini` values above, the 16 kHz / FFT 512 and 48 kHz rows the
 constructor defaults of their own configs. The Align-ULCNet exporter (and `inference.py calib`) refuses a score
@@ -189,7 +189,7 @@ in `export_onnx.py`: 9 at FFT 256, 5 at 16 kHz / 512 and 48 kHz); such a model
 still trains and runs in Python inference. The delay size of the kernel and
 `joint2_stride` change no graph port. A DeepVQE-S graph exports with any
 `similarity_channels`, `gru_hidden` or `score_kernel`, but only the values its
-grid's rows were built from bind on the board (`graph_io_check_ports()` refuses
+grid's rows were built from bind on the board (the sample's `stream_check_ports()` refuses
 the others after opening the graph). A FFT 256
 model trained with the constructor defaults is therefore not a board graph: its
 DeepVQE-S graph does not match the 16 kHz / FFT 256 row and its Align-ULCNet

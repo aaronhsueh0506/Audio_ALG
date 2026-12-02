@@ -106,13 +106,13 @@ static void expect_row(int sr, int fft, int hop_in) {
         memset(&in, 0, sizeof(in));
         in.samples = hop_in;
 #if PRODUCT_DV
-        in.kind = AIAEC_INPUT_DEEPVQE_S;
-        in.u.deepvqe_s.mic_in = zeros16; in.u.deepvqe_s.far_in = zeros16;
+        in.kind = AIAEC_INPUT_MIC_FAR;
+        in.u.mic_far.mic_in = zeros16; in.u.mic_far.far_in = zeros16;
 #else
         memset(no_event, 0, sizeof(no_event));
-        in.kind = AIAEC_INPUT_ALIGN_ULCNET;
-        in.u.align_ulcnet.residual_in = zeros_f; in.u.align_ulcnet.far_in = zeros_f;
-        in.u.align_ulcnet.events = no_event; in.u.align_ulcnet.event_count = (int)nf;
+        in.kind = AIAEC_INPUT_RESIDUAL_FAR;
+        in.u.residual_far.residual_in = zeros_f; in.u.residual_far.far_in = zeros_f;
+        in.u.residual_far.events = no_event; in.u.residual_far.event_count = (int)nf;
 #endif
         CHECK(aiaec_preprocess(ctx, &in, &work) == AIAEC_OK && work.action == STREAM_WORK_SUBMIT &&
               work.output_count >= 1 && work.inputs[0].w == bins,

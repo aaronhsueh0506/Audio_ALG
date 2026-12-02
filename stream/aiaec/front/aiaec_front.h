@@ -77,7 +77,7 @@ const char *aiaec_front_status_text(int code);
  * neither (CHANGED is solid so the LOCKED hop after it is not a second event). */
 AiaecAlignEvent aiaec_front_event_from_delay_state(int delay_state);
 
-/* AIAEC_INPUT_ALIGN_ULCNET arm of AiaecInput from one front output. */
+/* AIAEC_INPUT_RESIDUAL_FAR arm of AiaecInput from one front output. */
 void aiaec_front_fill_align_input(const AiaecFrontOut *out, AiaecInput *in);
 
 #ifdef __cplusplus

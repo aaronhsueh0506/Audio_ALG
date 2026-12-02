@@ -50,73 +50,43 @@ struct DFN2Prepost {
     void *heap_base;
 };
 
-/* ---- pool arithmetic: audiolib's saturating helpers (overflow pins the cursor to SIZE_MAX) ---- */
-
-/* Reserve `count` elements of `elem` bytes at *cursor, aligned; base==NULL sizes only. */
-static int pp_carve(unsigned char *base, size_t *cursor, size_t count, size_t elem,
-                    void **out) {
-    size_t aligned = ck_align16_size(*cursor);
-    size_t next = ck_add_size(aligned, ck_mul_size(count, elem));
-    if (MEM_SIZE_INVALID(next)) return -1;
-    if (base && out) *out = base + aligned;
-    *cursor = next;
-    return 0;
-}
-
-static uint32_t pp_fnv1a_u32(uint32_t h, uint32_t v) {
-    int i;
-    for (i = 0; i < 4; ++i) {
-        h ^= (v >> (i * 8)) & 0xffu;
-        h *= 16777619u;
-    }
-    return h;
-}
-
-static uint32_t pp_fnv1a_str(uint32_t h, const char *s) {
-    while (*s) {
-        h ^= (uint32_t)(unsigned char)*s++;
-        h *= 16777619u;
-    }
-    return h;
-}
-
 /* Build identity a pool is valid for: the whole grid, the variant, the layout, carve and
  * feature versions, so a pool handed across a grid or checkpoint-contract change is refused.
  * The state registration is not in it: borrowed buffers change no pool byte. */
 static uint32_t pp_build_hash(const DFN2Grid *grid) {
-    uint32_t h = 2166136261u;
+    uint32_t h = AC_FNV1A_SEED;
     const float tuning[] = {
         grid->erb_norm_alpha, grid->spec_norm_alpha,
         dfn2_stft_scale(grid->n_fft), dfn2_stft_unscale(grid->n_fft),
     };
     size_t i;
     DFN2_REQUIRE_VARIANT_LINK();
-    h = pp_fnv1a_u32(h, (uint32_t)grid->sample_rate);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->n_fft);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->hop);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->n_bins);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->n_erb);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->df_bins);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->df_order);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->mask_lookahead);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->df_lookahead);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->df_history);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->ring);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->frames_per_call);
-    h = pp_fnv1a_u32(h, (uint32_t)grid->input_frames);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->sample_rate);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->n_fft);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->hop);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->n_bins);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->n_erb);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->df_bins);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->df_order);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->mask_lookahead);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->df_lookahead);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->df_history);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->ring);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->frames_per_call);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->input_frames);
 #ifdef DFN2_MASK_ONLY
-    h = pp_fnv1a_u32(h, 1u);
+    h = ac_fnv1a_u32(h, 1u);
 #else
-    h = pp_fnv1a_u32(h, 0u);
+    h = ac_fnv1a_u32(h, 0u);
 #endif
-    h = pp_fnv1a_u32(h, (uint32_t)DFN2_MODEL_IO_LAYOUT_VERSION);
-    h = pp_fnv1a_u32(h, (uint32_t)DFN2_PREPOST_CARVE_VERSION);
-    h = pp_fnv1a_u32(h, (uint32_t)DFN2_MODEL_INPUT_FRAMES);
-    h = pp_fnv1a_str(h, DFN2_FEATURE_VERSION);
+    h = ac_fnv1a_u32(h, (uint32_t)DFN2_MODEL_IO_LAYOUT_VERSION);
+    h = ac_fnv1a_u32(h, (uint32_t)DFN2_PREPOST_CARVE_VERSION);
+    h = ac_fnv1a_u32(h, (uint32_t)DFN2_MODEL_INPUT_FRAMES);
+    h = ac_fnv1a_str(h, DFN2_FEATURE_VERSION);
     for (i = 0; i < sizeof tuning / sizeof tuning[0]; ++i) {
         uint32_t bits;
         memcpy(&bits, &tuning[i], sizeof bits);
-        h = pp_fnv1a_u32(h, bits);
+        h = ac_fnv1a_u32(h, bits);
     }
     return ac_memreq_abi_hash(h);
 }
@@ -157,14 +127,14 @@ static int pp_layout(DFN2Prepost *p, unsigned char *base,
     blocks->io_bytes = dfn2_model_io_mem_size(g);
     if (blocks->state_bytes == 0u || blocks->io_bytes == 0u) return -1;
 
-    if (pp_carve(base, &cursor, 1u, sizeof(DFN2Prepost), &ptr) != 0) return -1;
-    if (pp_carve(base, &cursor, 1u, sizeof(DFN2State), &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, 1u, sizeof(DFN2Prepost), &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, 1u, sizeof(DFN2State), &ptr) != 0) return -1;
     if (base && p) p->dsp = (DFN2State *)ptr;
-    if (pp_carve(base, &cursor, blocks->state_bytes, 1u, &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, blocks->state_bytes, 1u, &ptr) != 0) return -1;
     blocks->state = ptr;
-    if (pp_carve(base, &cursor, 1u, sizeof(DFN2ModelIOState), &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, 1u, sizeof(DFN2ModelIOState), &ptr) != 0) return -1;
     if (base && p) p->io = (DFN2ModelIOState *)ptr;
-    if (pp_carve(base, &cursor, blocks->io_bytes, 1u, &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, blocks->io_bytes, 1u, &ptr) != 0) return -1;
     blocks->io = ptr;
 
     if (p) {
@@ -179,7 +149,7 @@ static int pp_layout(DFN2Prepost *p, unsigned char *base,
 #endif
     }
     for (i = 0; i < n_float_regions; ++i) {
-        if (pp_carve(base, &cursor, float_counts[i], sizeof(float), &ptr) != 0)
+        if (ck_carve(base, &cursor, float_counts[i], sizeof(float), &ptr) != 0)
             return -1;
         if (base && p) *slots[i] = (float *)ptr;
     }
@@ -354,12 +324,6 @@ int dfn2_prepost_set_atten_lim(DFN2Prepost *p, float atten_lim_db) {
 
 /* ---- per-frame stages ------------------------------------------------ */
 
-#ifndef DFN2_MASK_ONLY
-static int pp_all_finite(const float *values, size_t count) {
-    return skn_all_finite_f32(values, count);
-}
-#endif
-
 int dfn2_prepost_pre_frame(DFN2Prepost *p, const float *est_re, const float *est_im) {
     if (!p || !est_re || !est_im) return -1;
     dfn2_compute_features(p->dsp, est_re, est_im, p->feat_erb, p->feat_spec);
@@ -421,7 +385,7 @@ int dfn2_prepost_validate_run(DFN2Prepost *p) {
                            DFN2_PREPOST_HEAD_LIMIT) &&
         skn_all_within_f32(p->head_coefs, dfn2_prepost_coefs_elements(&p->grid),
                            DFN2_PREPOST_HEAD_LIMIT) &&
-        pp_all_finite(p->head_alpha, dfn2_prepost_alpha_elements(&p->grid));
+        skn_all_finite_f32(p->head_alpha, dfn2_prepost_alpha_elements(&p->grid));
 #endif
     state_finite = dfn2_model_io_validate_state(p->io) == 0;
     if (!state_finite || !heads_finite) {

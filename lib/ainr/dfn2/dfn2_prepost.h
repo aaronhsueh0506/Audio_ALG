@@ -58,7 +58,7 @@ typedef struct DFN2PrepostConfig {
     float        atten_lim_db;  /* |x| dB limit, sign ignored; 0 disables  */
     /* Optional recurrent-state registration (borrowed, element counts) under the rules of dfn2_model_io_init():
      * all pairs or none, a pointer with count 0 refused, df_convp_history NULL/0 with DFN2_MASK_ONLY. Zeroed at
-     * init and reset, finite-checked at every commit; not in the pool size or hash. */
+     * init and reset, finite-checked at every validate_run; not in the pool size or hash. */
     float       *gru_hidden;
     size_t       gru_hidden_elements;
     float       *df_convp_history;
@@ -160,7 +160,7 @@ int dfn2_prepost_set_erb_matrices(DFN2Prepost *p, const float *erb_fwd,
                                   const float *erb_inv);
 
 /* |atten_lim_db| dB attenuation limit (sign ignored, 0 disables), between calls only; -1 on NULL or non-finite.
- * With N frames per call the enhance stage runs at the commit, so the limit applies to the whole next committed call. */
+ * Read at each post_frame, so it applies to every frame post-processed after the call. */
 int dfn2_prepost_set_atten_lim(DFN2Prepost *p, float atten_lim_db);
 
 /* Pre, one frame: features of est (n_bins bins, MODEL scale) and the graph windows advance. Bins are not checked: each must be

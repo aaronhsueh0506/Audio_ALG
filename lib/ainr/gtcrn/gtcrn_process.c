@@ -264,18 +264,6 @@ void gtcrn_model_output(GTCRNProcess* p, const float* mask_erb, const float* spe
     }
 }
 
-/* Reserve `count` elements of `elem` bytes at *cursor, aligned; base==NULL sizes only. The audiolib
- * helpers saturate: overflow pins the cursor to SIZE_MAX, which MEM_SIZE_INVALID catches. */
-static int pp_carve(unsigned char* base, size_t* cursor, size_t count, size_t elem, void** out)
-{
-    size_t aligned = ck_align16_size(*cursor);
-    size_t next = ck_add_size(aligned, ck_mul_size(count, elem));
-    if (MEM_SIZE_INVALID(next)) return -1;
-    if (base && out) *out = base + aligned;
-    *cursor = next;
-    return 0;
-}
-
 /* One walk for sizing (base==NULL) and carving (p receives the scratch pointers), so get_mem_size
  * and init agree on the order. */
 static int pp_layout(GTCRNProcess* p, unsigned char* base, const GTCRNGrid* g, size_t* total)
@@ -283,40 +271,31 @@ static int pp_layout(GTCRNProcess* p, unsigned char* base, const GTCRNGrid* g, s
     const size_t n_bins = (size_t)g->n_bins;
     size_t cursor = 0;
     void* ptr = NULL;
-    if (pp_carve(base, &cursor, 1u, sizeof(GTCRNProcess), &ptr) != 0) return -1;
-    if (pp_carve(base, &cursor, n_bins, sizeof(float), &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, 1u, sizeof(GTCRNProcess), &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, n_bins, sizeof(float), &ptr) != 0) return -1;
     if (base && p) p->scratch_mag = (float*)ptr;
-    if (pp_carve(base, &cursor, n_bins, sizeof(float), &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, n_bins, sizeof(float), &ptr) != 0) return -1;
     if (base && p) p->scratch_re = (float*)ptr;
-    if (pp_carve(base, &cursor, n_bins, sizeof(float), &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, n_bins, sizeof(float), &ptr) != 0) return -1;
     if (base && p) p->scratch_im = (float*)ptr;
     *total = ck_align16_size(cursor);
     return MEM_SIZE_INVALID(*total) ? -1 : 0;
-}
-
-static uint32_t pp_fnv1a_u32(uint32_t h, uint32_t v)
-{
-    for (int i = 0; i < 4; ++i) {
-        h ^= (v >> (i * 8)) & 0xffu;
-        h *= 16777619u;
-    }
-    return h;
 }
 
 /* Build identity a pool is valid for: the whole grid, the layout and carve versions. The state
  * registration is not in it: the buffers are borrowed and change no pool byte. */
 static uint32_t pp_build_hash(const GTCRNGrid* g)
 {
-    uint32_t h = 2166136261u;
-    h = pp_fnv1a_u32(h, (uint32_t)g->n_fft);
-    h = pp_fnv1a_u32(h, (uint32_t)g->hop);
-    h = pp_fnv1a_u32(h, (uint32_t)g->n_bins);
-    h = pp_fnv1a_u32(h, (uint32_t)g->erb_low_bins);
-    h = pp_fnv1a_u32(h, (uint32_t)g->erb_high_bands);
-    h = pp_fnv1a_u32(h, (uint32_t)g->erb_bands);
-    h = pp_fnv1a_u32(h, (uint32_t)g->erb_high_bins);
-    h = pp_fnv1a_u32(h, (uint32_t)GTCRN_MODEL_LAYOUT_VERSION);
-    h = pp_fnv1a_u32(h, (uint32_t)GTCRN_PROCESS_CARVE_VERSION);
+    uint32_t h = AC_FNV1A_SEED;
+    h = ac_fnv1a_u32(h, (uint32_t)g->n_fft);
+    h = ac_fnv1a_u32(h, (uint32_t)g->hop);
+    h = ac_fnv1a_u32(h, (uint32_t)g->n_bins);
+    h = ac_fnv1a_u32(h, (uint32_t)g->erb_low_bins);
+    h = ac_fnv1a_u32(h, (uint32_t)g->erb_high_bands);
+    h = ac_fnv1a_u32(h, (uint32_t)g->erb_bands);
+    h = ac_fnv1a_u32(h, (uint32_t)g->erb_high_bins);
+    h = ac_fnv1a_u32(h, (uint32_t)GTCRN_MODEL_LAYOUT_VERSION);
+    h = ac_fnv1a_u32(h, (uint32_t)GTCRN_PROCESS_CARVE_VERSION);
     return ac_memreq_abi_hash(h);
 }
 

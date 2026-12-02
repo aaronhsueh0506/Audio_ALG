@@ -12,3 +12,9 @@ int stream_run_probe(StreamWork *w, const float *in, float *out, int status)
     if (status == STREAM_RUN_OK) return 0;
     return status == STREAM_RUN_NOT_STARTED ? 1 : status == STREAM_RUN_FAILED ? 2 : 3;
 }
+
+unsigned long long stream_run_probe_graph(const StreamWiring *g, const StreamMemReq *req)
+{
+    return (unsigned long long)g->inputs[STREAM_MAX_IN_PORTS - 1].elements + (unsigned long long)g->outputs[0].peer +
+           req->bytes + req->alignment;
+}

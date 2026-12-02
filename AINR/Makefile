@@ -69,8 +69,7 @@ SOURCES := tests/test_c_prepost.c \
 # The test headers hold the grids the test programs run (the libraries hold none),
 # the hop framing and the page-guarded allocator; the wildcard keeps a header added
 # there in the prerequisites of every test binary. The model cores and their headers
-# live under lib/ainr/<model>/ (single-model-release restructuring); AINR/ keeps the
-# Python training/export side and this Makefile, which builds them from their new path.
+# live under lib/ainr/<model>/; AINR/ keeps the Python training/export side and this Makefile.
 HEADERS := \
 	$(wildcard tests/*.h) \
 	../lib/ainr/dfn2/dfn2_grid.h \

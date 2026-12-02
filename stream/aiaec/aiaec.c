@@ -1,7 +1,7 @@
 /* aiaec.h implementation: a block-level (hop_in samples per call) wrapper over deepvqe_stream's and
- * ulcnet_stream's packet APIs (N model hops per call). The catalog below is the only
- * place that knows which (model, sample_rate, n_fft) grids exist. The graph file and its port wiring are the
- * sample's (graph_io_*.h); this file keeps only the per-hop signal and head views StreamWork carries.
+ * ulcnet_stream's packet APIs (N model hops per call). The catalog below is the only place that knows which
+ * (model, sample_rate, n_fft) grids exist; graph_io_<model>.h holds which (grid, N) has a graph and its ports, which
+ * aiaec_get_graph_info() reports. Opening the file and moving tensors are the sample's.
  *
  * The product binds one model (aiaec_product.h). AIAEC_ENABLE_DEEPVQE_S / AIAEC_ENABLE_ALIGN_ULCNET
  * (the Makefile's AIAEC_MODEL knob) let a product link only the model it ships, so its .o never
@@ -25,9 +25,11 @@
 #if AIAEC_ENABLE_DEEPVQE_S
 #include "deepvqe_stream.h"
 #include "deepvqe_prepost.h"
+#include "graph_io_deepvqes.h"
 #endif
 #if AIAEC_ENABLE_ALIGN_ULCNET
 #include "ulcnet_stream.h"
+#include "graph_io_alignulcnet.h"
 #endif
 
 /* The one model this product ships (aiaec_product.h). Never a caller input. */
@@ -43,6 +45,12 @@ static int aiaec_bound_model_in_build(void)
         || AIAEC_BOUND_MODEL_ID == AIAEC_MODEL_ID_ALIGN_ULCNET
 #endif
         ;
+}
+
+/* The input kind of a model. */
+static AiaecInputKind aiaec_input_kind(int model_id)
+{
+    return model_id == AIAEC_MODEL_ID_DEEPVQE_S ? AIAEC_INPUT_MIC_FAR : AIAEC_INPUT_RESIDUAL_FAR;
 }
 
 typedef struct AiaecModelEntry {
@@ -73,6 +81,19 @@ static int aiaec_max_frames_per_call(void)
     if (AIAEC_BOUND_MODEL_ID == AIAEC_MODEL_ID_ALIGN_ULCNET) return ULCNET_MODEL_IO_MAX_FRAMES_PER_CALL;
 #endif
     return 0;
+}
+
+/* The bound model's graph row at (sr, fft, n); GRAPH_IO_ERR_NO_ROW when it has none. */
+static int aiaec_graph_find(int sr, int fft, int n, GraphIoConfig *g)
+{
+#if AIAEC_ENABLE_DEEPVQE_S
+    if (AIAEC_BOUND_MODEL_ID == AIAEC_MODEL_ID_DEEPVQE_S) return graph_io_deepvqes_find(sr, fft, n, g);
+#endif
+#if AIAEC_ENABLE_ALIGN_ULCNET
+    if (AIAEC_BOUND_MODEL_ID == AIAEC_MODEL_ID_ALIGN_ULCNET) return graph_io_alignulcnet_find(sr, fft, n, g);
+#endif
+    (void)sr; (void)fft; (void)n; (void)g;
+    return GRAPH_IO_ERR_NO_ROW;
 }
 
 /* Resolves cfg to a catalog entry, N and the derived delay depth. Order: the bound model is in this build;
@@ -488,6 +509,27 @@ int aiaec_get_mem_size_freq(const AiaecConfig *cfg, StreamMemReq *req)
     return aiaec_core_mem_size(cfg, AIAEC_FAMILY_FREQ, req);
 }
 
+int aiaec_get_graph_info(const AiaecConfig *cfg, AiaecGraphInfo *info)
+{
+    const AiaecModelEntry *entry;
+    GraphIoConfig g;
+    StreamMemReq req;
+    int n, rc;
+
+    if (!info) return AIAEC_ERR_NULL;
+    memset(info, 0, sizeof *info);
+    rc = aiaec_core_mem_size(cfg, AIAEC_FAMILY_PCM, &req);   /* the sizing call's refusals, in its order */
+    if (rc != AIAEC_OK) return rc;
+    if (aiaec_resolve(cfg, &entry, &n, (int *)0) != AIAEC_OK) return AIAEC_ERR_NULL;
+    if (aiaec_graph_find(cfg->sr, cfg->fft, n, &g) != GRAPH_IO_OK) return AIAEC_ERR_NO_GRAPH;
+    info->file = g.file;
+    info->model_id = entry->model_id;
+    info->frames = n;
+    info->input_kind = aiaec_input_kind(entry->model_id);
+    info->ports = g.wiring;
+    return AIAEC_OK;
+}
+
 void aiaec_reset(AiaecCtx *ctx) { if (ctx) aiaec_core_reset(&ctx->core); }
 void aiaec_reset_freq(AiaecFreqCtx *ctx) { if (ctx) aiaec_core_reset(&ctx->core); }
 
@@ -514,20 +556,20 @@ static int aiaec_core_preprocess(AiaecCore *c, const AiaecInput *pin, const Aiae
         DeepVqeHopIO hio;
         int rc;
 
-        if (kind != AIAEC_INPUT_DEEPVQE_S) return AIAEC_ERR_INPUT_KIND;
+        if (kind != AIAEC_INPUT_MIC_FAR) return AIAEC_ERR_INPUT_KIND;
         if (count != want) return AIAEC_ERR_INPUT_SIZE;
-        if (pin ? (!pin->u.deepvqe_s.mic_in || !pin->u.deepvqe_s.far_in)
-                : (!fin->u.deepvqe_s.mic_re || !fin->u.deepvqe_s.mic_im ||
-                   !fin->u.deepvqe_s.far_re || !fin->u.deepvqe_s.far_im))
+        if (pin ? (!pin->u.mic_far.mic_in || !pin->u.mic_far.far_in)
+                : (!fin->u.mic_far.mic_re || !fin->u.mic_far.mic_im ||
+                   !fin->u.mic_far.far_re || !fin->u.mic_far.far_im))
             return AIAEC_ERR_NULL;
 
         if (pin)
-            rc = deepvqe_stream_pre_process_packet(c->u.deepvqe.inner, pin->u.deepvqe_s.mic_in,
-                                                   pin->u.deepvqe_s.far_in, &hio);
+            rc = deepvqe_stream_pre_process_packet(c->u.deepvqe.inner, pin->u.mic_far.mic_in,
+                                                   pin->u.mic_far.far_in, &hio);
         else
-            rc = deepvqe_stream_pre_process_packet_freq(c->u.deepvqe.inner, fin->u.deepvqe_s.mic_re,
-                                                        fin->u.deepvqe_s.mic_im, fin->u.deepvqe_s.far_re,
-                                                        fin->u.deepvqe_s.far_im, &hio);
+            rc = deepvqe_stream_pre_process_packet_freq(c->u.deepvqe.inner, fin->u.mic_far.mic_re,
+                                                        fin->u.mic_far.mic_im, fin->u.mic_far.far_re,
+                                                        fin->u.mic_far.far_im, &hio);
         if (rc == DEEPVQE_STREAM_ERR_RANGE) return AIAEC_ERR_NONFINITE_INPUT;
         if (rc != 1) return AIAEC_ERR_SEQUENCE;
 
@@ -543,17 +585,17 @@ static int aiaec_core_preprocess(AiaecCore *c, const AiaecInput *pin, const Aiae
     {
         UlcnetStreamDelay delay;
         UlcnetHopIO hio;
-        const AiaecAlignEvent *events = pin ? pin->u.align_ulcnet.events : fin->u.align_ulcnet.events;
-        const int event_count = pin ? pin->u.align_ulcnet.event_count : fin->u.align_ulcnet.event_count;
+        const AiaecAlignEvent *events = pin ? pin->u.residual_far.events : fin->u.residual_far.events;
+        const int event_count = pin ? pin->u.residual_far.event_count : fin->u.residual_far.event_count;
         int rc;
 
-        if (kind != AIAEC_INPUT_ALIGN_ULCNET) return AIAEC_ERR_INPUT_KIND;
+        if (kind != AIAEC_INPUT_RESIDUAL_FAR) return AIAEC_ERR_INPUT_KIND;
         if (count != want) return AIAEC_ERR_INPUT_SIZE;
         if (event_count != c->frames_per_call) return AIAEC_ERR_INPUT_SIZE;
         if (!events) return AIAEC_ERR_NULL;
-        if (pin ? (!pin->u.align_ulcnet.residual_in || !pin->u.align_ulcnet.far_in)
-                : (!fin->u.align_ulcnet.err_re || !fin->u.align_ulcnet.err_im ||
-                   !fin->u.align_ulcnet.far_re || !fin->u.align_ulcnet.far_im))
+        if (pin ? (!pin->u.residual_far.residual_in || !pin->u.residual_far.far_in)
+                : (!fin->u.residual_far.err_re || !fin->u.residual_far.err_im ||
+                   !fin->u.residual_far.far_re || !fin->u.residual_far.far_im))
             return AIAEC_ERR_NULL;
         if (c->frames_per_call > 1) {
             /* A packet: one event per model hop, one job for all of them. The graph resets and bypasses an
@@ -566,12 +608,12 @@ static int aiaec_core_preprocess(AiaecCore *c, const AiaecInput *pin, const Aiae
                 delays[k].solid = events[k].solid;
             }
             if (pin)
-                rc = ulcnet_stream_pre_process_packet_f32(c->u.align.inner, pin->u.align_ulcnet.residual_in,
-                                                          pin->u.align_ulcnet.far_in, delays, &hio);
+                rc = ulcnet_stream_pre_process_packet_f32(c->u.align.inner, pin->u.residual_far.residual_in,
+                                                          pin->u.residual_far.far_in, delays, &hio);
             else
-                rc = ulcnet_stream_pre_process_packet_freq(c->u.align.inner, fin->u.align_ulcnet.err_re,
-                                                           fin->u.align_ulcnet.err_im, fin->u.align_ulcnet.far_re,
-                                                           fin->u.align_ulcnet.far_im, delays, &hio);
+                rc = ulcnet_stream_pre_process_packet_freq(c->u.align.inner, fin->u.residual_far.err_re,
+                                                           fin->u.residual_far.err_im, fin->u.residual_far.far_re,
+                                                           fin->u.residual_far.far_im, delays, &hio);
             if (rc == ULCNET_STREAM_ERR_RANGE) return AIAEC_ERR_NONFINITE_INPUT;
             if (rc != 1) return AIAEC_ERR_SEQUENCE;
             aiaec_block_fill_align(&c->u.align.grid, c->frames_per_call, &hio.inputs, &hio.outputs,
@@ -585,12 +627,12 @@ static int aiaec_core_preprocess(AiaecCore *c, const AiaecInput *pin, const Aiae
         delay.solid   = events[0].solid;
 
         if (pin)
-            rc = ulcnet_stream_pre_process_f32(c->u.align.inner, pin->u.align_ulcnet.residual_in,
-                                               pin->u.align_ulcnet.far_in, delay, &hio);
+            rc = ulcnet_stream_pre_process_f32(c->u.align.inner, pin->u.residual_far.residual_in,
+                                               pin->u.residual_far.far_in, delay, &hio);
         else
-            rc = ulcnet_stream_pre_process_freq(c->u.align.inner, fin->u.align_ulcnet.err_re,
-                                                fin->u.align_ulcnet.err_im, fin->u.align_ulcnet.far_re,
-                                                fin->u.align_ulcnet.far_im, delay, &hio);
+            rc = ulcnet_stream_pre_process_freq(c->u.align.inner, fin->u.residual_far.err_re,
+                                                fin->u.residual_far.err_im, fin->u.residual_far.far_re,
+                                                fin->u.residual_far.far_im, delay, &hio);
         if (rc == ULCNET_STREAM_ERR_RANGE) return AIAEC_ERR_NONFINITE_INPUT;
         if (rc < 0) return AIAEC_ERR_SEQUENCE;
 
@@ -616,11 +658,9 @@ int aiaec_precheck(const AiaecCtx *ctx, AiaecInputKind kind, int samples, int ev
     if (!ctx) return AIAEC_ERR_NULL;
     c = &ctx->core;
     if (c->block_open) return AIAEC_ERR_SEQUENCE;
-    if (kind != (c->model_id == AIAEC_MODEL_ID_DEEPVQE_S ? AIAEC_INPUT_DEEPVQE_S
-                                                          : AIAEC_INPUT_ALIGN_ULCNET))
-        return AIAEC_ERR_INPUT_KIND;
+    if (kind != aiaec_input_kind(c->model_id)) return AIAEC_ERR_INPUT_KIND;
     if (samples != c->cfg.hop_in) return AIAEC_ERR_INPUT_SIZE;
-    if (kind == AIAEC_INPUT_ALIGN_ULCNET && event_count != c->frames_per_call) return AIAEC_ERR_INPUT_SIZE;
+    if (kind == AIAEC_INPUT_RESIDUAL_FAR && event_count != c->frames_per_call) return AIAEC_ERR_INPUT_SIZE;
     return AIAEC_OK;
 }
 
@@ -687,12 +727,13 @@ const char *aiaec_status_text(int code)
     case AIAEC_ERR_MODEL_ID: return "the product's bound model is unknown or not in this build";
     case AIAEC_ERR_GRID: return "no catalog entry for (sr, fft)";
     case AIAEC_ERR_IN_HOP: return "hop_in is not a positive multiple of model_hop";
-    case AIAEC_ERR_FRAMES_PER_CALL: return "no shipped graph for the resolved frames_per_call";
+    case AIAEC_ERR_FRAMES_PER_CALL: return "frames per call (hop_in / model_hop) outside the model stream's range";
     case AIAEC_ERR_POOL: return "pool too small or misaligned";
     case AIAEC_ERR_SEQUENCE: return "preprocess/postprocess called out of sequence";
     case AIAEC_ERR_INPUT_KIND: return "block input kind does not match the product's model";
     case AIAEC_ERR_INPUT_SIZE: return "block input sample/event count does not match this ctx";
     case AIAEC_ERR_NONFINITE_INPUT: return "non-finite input (NaN/Inf spectrum bin, or a residual or far sample that is NaN/Inf or beyond AIAEC_PCM_LIMIT_BITS); refused, state untouched";
+    case AIAEC_ERR_NO_GRAPH: return "no graph registered for this configuration";
     default: return "unknown aiaec status";
     }
 }

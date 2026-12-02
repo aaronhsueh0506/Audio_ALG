@@ -18,38 +18,16 @@ struct UlcnetPrepost {
     void *heap_base;
 };
 
-/* Pool arithmetic uses audiolib's saturating helpers: overflow pins the cursor to SIZE_MAX (MEM_SIZE_INVALID). */
-
-/* Reserve count * elem bytes at *cursor, aligned; base == NULL sizes only. */
-static int pp_carve(unsigned char *base, size_t *cursor, size_t count, size_t elem,
-                    void **out) {
-    size_t aligned = ck_align16_size(*cursor);
-    size_t next = ck_add_size(aligned, ck_mul_size(count, elem));
-    if (MEM_SIZE_INVALID(next)) return -1;
-    if (base && out) *out = base + aligned;
-    *cursor = next;
-    return 0;
-}
-
-static uint32_t pp_fnv1a(uint32_t h, uint32_t v) {
-    int i;
-    for (i = 0; i < 4; ++i) {
-        h ^= (v >> (i * 8)) & 0xffu;
-        h *= 16777619u;
-    }
-    return h;
-}
-
 /* Build identity a pool is valid for: grid, layout and carve versions, delay depth (a pool handed across a grid or D
  * change is refused). The state registration is not in it: the buffers are borrowed and change no pool byte. */
 static uint32_t pp_build_hash(const UlcnetGrid *grid, uint32_t layout, int frames) {
-    uint32_t h = 2166136261u;
-    h = pp_fnv1a(h, (uint32_t)grid->sample_rate);
-    h = pp_fnv1a(h, (uint32_t)grid->n_fft);
-    h = pp_fnv1a(h, layout);
-    h = pp_fnv1a(h, (uint32_t)ULCNET_PREPOST_CARVE_VERSION);
-    h = pp_fnv1a(h, (uint32_t)grid->delay_depth);
-    if (frames > 1) h = pp_fnv1a(h, (uint32_t)frames);
+    uint32_t h = AC_FNV1A_SEED;
+    h = ac_fnv1a_u32(h, (uint32_t)grid->sample_rate);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->n_fft);
+    h = ac_fnv1a_u32(h, layout);
+    h = ac_fnv1a_u32(h, (uint32_t)ULCNET_PREPOST_CARVE_VERSION);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->delay_depth);
+    if (frames > 1) h = ac_fnv1a_u32(h, (uint32_t)frames);
     return ac_memreq_abi_hash(h);
 }
 
@@ -64,9 +42,9 @@ static int pp_layout(UlcnetPrepost *p, unsigned char *base,
     size_t cursor = 0;
     void *ptr = NULL;
 
-    if (pp_carve(base, &cursor, 1u, sizeof(UlcnetPrepost), &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, 1u, sizeof(UlcnetPrepost), &ptr) != 0) return -1;
 
-    if (pp_carve(base, &cursor, io_req->bytes, 1u, &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, io_req->bytes, 1u, &ptr) != 0) return -1;
     if (base && p) {
         p->io = ulcnet_model_io_init(ptr, io_req->bytes, descriptor, buffers);
         if (!p->io) return -1;

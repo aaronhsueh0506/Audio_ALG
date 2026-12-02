@@ -1,4 +1,4 @@
-/* DeepVQE-S graph rows for the board samples, one per registered (grid, N), from AIAEC/_streaming_export.py (delay
+/* DeepVQE-S graph rows for aiaec_get_graph_info(), one per registered (grid, N), from AIAEC/_streaming_export.py (delay
  * depth D = ceil(0.5 s / hop)). Inputs: mic, far, then the 16 states; outputs: output [1, N, bins, 18], then the
  * states as <name>_out. */
 
@@ -7,14 +7,10 @@
 
 #include "graph_io.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 /* Layout version: DEEPVQE_PREPOST_LAYOUT_VERSION of deepvqe_prepost.h. */
 #define GRAPH_IO_DEEPVQES_LAYOUT 4
 
-/* One graph file for every row; the sample's port check after opening refuses a graph of another grid or N. */
+/* One graph file for every row; a graph of another grid or N fails stream_check_ports() after opening. */
 #define GRAPH_IO_DEEPVQES_FILE "deepvqes/nvt_model.bin"
 
 /* State order (named state_<name> except h_gru): align_key_ring, align_value_ring, align_score_history, ccm_up_history,
@@ -82,9 +78,5 @@ static inline int graph_io_deepvqes_row(int i, GraphIoConfig *cfg)
     }
     return graph_io_expand(&GRAPH_IO_DEEPVQES_ROWS[i], cfg);
 }
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* GRAPH_IO_DEEPVQES_H */

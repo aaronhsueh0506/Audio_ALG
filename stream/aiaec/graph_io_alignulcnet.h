@@ -1,4 +1,4 @@
-/* Align-ULCNet graph rows for the board samples, from AIAEC/Align_ULCNet/export_onnx.py: one generator per grid for
+/* Align-ULCNet graph rows for aiaec_get_graph_info(), from AIAEC/Align_ULCNet/export_onnx.py: one generator per grid for
  * the one-frame graph (layout 18, N = 1) and the packet graph (layout 19, N > 1). bins = fft / 2 + 1, the K/V width
  * ta_bins = (bins + 9) / 10 and the delay depth D = ceil(0.5 s / hop) = ceil(sample_rate / fft), as exported. */
 
@@ -6,10 +6,6 @@
 #define GRAPH_IO_ALIGNULCNET_H
 
 #include "graph_io.h"
-
-#ifdef __cplusplus
-extern "C" {
-#endif
 
 /* Layout versions: ULCNET_MODEL_IO_LAYOUT_VERSION (N = 1) and ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION (N > 1). */
 #define GRAPH_IO_ALIGNULCNET_LAYOUT_ONE_FRAME 18
@@ -19,7 +15,7 @@ extern "C" {
 #define GRAPH_IO_ALIGNULCNET_GRU_ROWS      4
 #define GRAPH_IO_ALIGNULCNET_GRU_HIDDEN    128
 
-/* One graph file for every row; the sample's port check after opening refuses a graph of another grid or N. */
+/* One graph file for every row; a graph of another grid or N fails stream_check_ports() after opening. */
 #define GRAPH_IO_ALIGNULCNET_FILE "alignulcnet/nvt_model.bin"
 
 /* One registered graph; score_window is the logit window W (SCORE_WINDOW_BY_GRID in export_onnx.py). */
@@ -105,9 +101,5 @@ static inline int graph_io_alignulcnet_row(int i, GraphIoConfig *cfg)
     graph_io_alignulcnet_describe(&GRAPH_IO_ALIGNULCNET_GRIDS[i], &row);
     return graph_io_expand(&row, cfg);
 }
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* GRAPH_IO_ALIGNULCNET_H */

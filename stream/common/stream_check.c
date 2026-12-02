@@ -1,4 +1,4 @@
-#include "stream_bind.h"
+#include "stream_check.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -147,15 +147,56 @@ static int wiring_valid(const StreamWiring *w, StreamMsg *m)
         msg_s(m, "wiring has an invalid port count");
         return STREAM_PORT_ERR_NULL;
     }
+    for (k = 0; k < w->signal_in_count; ++k)
+        if (w->inputs[k].peer != -1) {
+            msg_s(m, "wiring signal "); msg_u(m, (unsigned long long)k); msg_s(m, " has a peer");
+            return STREAM_PORT_ERR_NULL;
+        }
+    for (k = 0; k < w->head_out_count; ++k)
+        if (w->outputs[k].peer != -1) {
+            msg_s(m, "wiring head "); msg_u(m, (unsigned long long)k); msg_s(m, " has a peer");
+            return STREAM_PORT_ERR_NULL;
+        }
     n_state = w->input_count - w->signal_in_count;
     for (k = 0; k < n_state; ++k) {
         const StreamPortShape *a = &w->inputs[w->signal_in_count + k];
         const StreamPortShape *b = &w->outputs[w->head_out_count + k];
+        if (a->peer != w->head_out_count + k || b->peer != w->signal_in_count + k) {
+            msg_s(m, "wiring state "); msg_u(m, (unsigned long long)k);
+            msg_s(m, " has a peer other than its other end");
+            return STREAM_PORT_ERR_NULL;
+        }
         if (a->b != b->b || a->c != b->c || a->h != b->h || a->w != b->w) {
             msg_s(m, "wiring state "); msg_u(m, (unsigned long long)k);
             msg_s(m, " has different input and output shapes");
             return STREAM_PORT_ERR_NULL;
         }
+    }
+    return STREAM_PORT_OK;
+}
+
+static int tensor_matches(const StreamPortShape *p, const void *data, size_t elements,
+                          unsigned int b, unsigned int c, unsigned int h, unsigned int w)
+{
+    return data && elements == p->elements && b == p->b && c == p->c && h == p->h && w == p->w;
+}
+
+int stream_check_work(const StreamWiring *w, const StreamWork *work)
+{
+    int i;
+
+    if (!w || !work || w->signal_in_count < 0 || w->signal_in_count > STREAM_WORK_MAX_INPUTS ||
+        w->head_out_count < 0 || w->head_out_count > STREAM_WORK_MAX_OUTPUTS)
+        return STREAM_PORT_ERR_NULL;
+    if (work->input_count != w->signal_in_count || work->output_count != w->head_out_count)
+        return STREAM_PORT_ERR_WORK;
+    for (i = 0; i < work->input_count; ++i) {
+        const StreamTensorIn *t = &work->inputs[i];
+        if (!tensor_matches(&w->inputs[i], t->data, t->elements, t->b, t->c, t->h, t->w)) return STREAM_PORT_ERR_WORK;
+    }
+    for (i = 0; i < work->output_count; ++i) {
+        const StreamTensorOut *t = &work->outputs[i];
+        if (!tensor_matches(&w->outputs[i], t->data, t->elements, t->b, t->c, t->h, t->w)) return STREAM_PORT_ERR_WORK;
     }
     return STREAM_PORT_OK;
 }

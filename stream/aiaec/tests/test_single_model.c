@@ -65,15 +65,15 @@ static int run_roundtrip(void) {
     memset(&input, 0, sizeof(input));
     input.samples = 128;
     if (deepvqe) {
-        input.kind = AIAEC_INPUT_DEEPVQE_S;
-        input.u.deepvqe_s.mic_in = mic;
-        input.u.deepvqe_s.far_in = far16;
+        input.kind = AIAEC_INPUT_MIC_FAR;
+        input.u.mic_far.mic_in = mic;
+        input.u.mic_far.far_in = far16;
     } else {
-        input.kind = AIAEC_INPUT_ALIGN_ULCNET;
-        input.u.align_ulcnet.residual_in = resid;
-        input.u.align_ulcnet.far_in = farf;
-        input.u.align_ulcnet.events = &ev;
-        input.u.align_ulcnet.event_count = 1;
+        input.kind = AIAEC_INPUT_RESIDUAL_FAR;
+        input.u.residual_far.residual_in = resid;
+        input.u.residual_far.far_in = farf;
+        input.u.residual_far.events = &ev;
+        input.u.residual_far.event_count = 1;
     }
 
     rc = aiaec_preprocess(ctx, &input, &work);
@@ -114,14 +114,14 @@ static int run_roundtrip(void) {
         memset(&fin, 0, sizeof(fin));
         fin.frames = 1;
         if (deepvqe) {
-            fin.kind = AIAEC_INPUT_DEEPVQE_S;
-            fin.u.deepvqe_s.mic_re = zeros; fin.u.deepvqe_s.mic_im = zeros;
-            fin.u.deepvqe_s.far_re = zeros; fin.u.deepvqe_s.far_im = zeros;
+            fin.kind = AIAEC_INPUT_MIC_FAR;
+            fin.u.mic_far.mic_re = zeros; fin.u.mic_far.mic_im = zeros;
+            fin.u.mic_far.far_re = zeros; fin.u.mic_far.far_im = zeros;
         } else {
-            fin.kind = AIAEC_INPUT_ALIGN_ULCNET;
-            fin.u.align_ulcnet.err_re = zeros; fin.u.align_ulcnet.err_im = zeros;
-            fin.u.align_ulcnet.far_re = zeros; fin.u.align_ulcnet.far_im = zeros;
-            fin.u.align_ulcnet.events = &ev; fin.u.align_ulcnet.event_count = 1;
+            fin.kind = AIAEC_INPUT_RESIDUAL_FAR;
+            fin.u.residual_far.err_re = zeros; fin.u.residual_far.err_im = zeros;
+            fin.u.residual_far.far_re = zeros; fin.u.residual_far.far_im = zeros;
+            fin.u.residual_far.events = &ev; fin.u.residual_far.event_count = 1;
         }
         rc = aiaec_preprocess_freq(cf, &fin, &work);
         CHECK(rc == AIAEC_OK, "freq preprocess rc=%d", rc);

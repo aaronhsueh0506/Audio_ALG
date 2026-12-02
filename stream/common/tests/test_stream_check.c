@@ -7,11 +7,129 @@
  * naming the port by position. */
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-#include "stream_bind.h"
-#include "stream_test_wirings.h"
+#include "stream_check.h"
+#include "stream_test_work.h"
+
+/* ---- synthetic wirings and the valid device-descriptor sets derived from them ---- */
+
+typedef struct Set {
+    StreamDeviceDesc in[STREAM_MAX_IN_PORTS + 1];
+    StreamDeviceDesc out[STREAM_MAX_OUT_PORTS + 1];
+    int n_in, n_out;
+} Set;
+
+static inline StreamPortShape port(unsigned b, unsigned c, unsigned h, unsigned ww) {
+    StreamPortShape p;
+    p.b = b; p.c = c; p.h = h; p.w = ww;
+    p.elements = (size_t)b * c * h * ww;
+    p.peer = -1;
+    return p;
+}
+
+static inline void add_in(StreamWiring *w, unsigned b, unsigned c, unsigned h, unsigned ww) {
+    w->inputs[w->input_count++] = port(b, c, h, ww);
+}
+
+static inline void add_out(StreamWiring *w, unsigned b, unsigned c, unsigned h, unsigned ww) {
+    w->outputs[w->output_count++] = port(b, c, h, ww);
+}
+
+static inline void end_signals(StreamWiring *w) {
+    w->signal_in_count = w->input_count;
+    w->head_out_count = w->output_count;
+}
+
+/* After end_signals(): one state, each end naming the other. */
+static inline void add_state(StreamWiring *w, unsigned b, unsigned c, unsigned h, unsigned ww) {
+    const int in = w->input_count, out = w->output_count;
+    add_in(w, b, c, h, ww);
+    add_out(w, b, c, h, ww);
+    w->inputs[in].peer = out;
+    w->outputs[out].peer = in;
+}
+
+/* DFN2: erb window, spec window; erb_mask (+ df_coefs, df_alpha); h_gru (+ df_convp_history full only). */
+static inline void build_dfn2(StreamWiring *w, int full, unsigned n, unsigned df_bins) {
+    memset(w, 0, sizeof(*w));
+    add_in(w, 1, 1, n + 2u, 32);
+    add_in(w, 1, 2, n + 2u, df_bins);
+    add_out(w, 1, 1, n, 32);
+    if (full) {
+        add_out(w, 1, n, df_bins, 10);
+        add_out(w, 1, 1, n, 1);
+    }
+    end_signals(w);
+    add_state(w, 1, full ? 5u : 3u, 1, 256);
+    if (full) add_state(w, 1, 64, 5, df_bins);
+}
+
+/* DeepVQE-S: mic, far; output; 16 states. */
+static inline void build_deepvqe(StreamWiring *w, unsigned n, unsigned bins) {
+    unsigned f1 = (bins + 1) / 2, f2 = (f1 + 1) / 2, d = bins > 129 ? 32u : 63u;
+    int i;
+    memset(w, 0, sizeof(*w));
+    add_in(w, 1, 2, n, bins);
+    add_in(w, 1, 2, n, bins);
+    add_out(w, 1, n, bins, 18);
+    end_signals(w);
+    for (i = 0; i < 16; ++i) {
+        unsigned c = 1u + (unsigned)(i % 4) * 8u, h = 4u + (unsigned)(i % 3), ww = (i % 2) ? f2 : d;
+        if (i == 8) { c = 1u; h = 1u; ww = 192u; }
+        add_state(w, 1, c, h, ww);
+    }
+}
+
+/* Align-ULCNet: 4 feature tensors (+ frame_reset last at N > 1); output; 4 states. */
+static inline void build_align(StreamWiring *w, unsigned n, unsigned bins) {
+    unsigned d = bins > 129 ? 32u : 63u, ta = (bins + 9) / 10;
+    memset(w, 0, sizeof(*w));
+    add_in(w, 1, 1, n, bins);
+    add_in(w, 1, 1, n, bins);
+    add_in(w, 1, 1, n, bins);
+    add_in(w, 1, 1, n, bins);
+    if (n > 1) add_in(w, 1, 1, 1, n);
+    add_out(w, 1, 2, n, bins);
+    end_signals(w);
+    add_state(w, 1, 32, d, ta);
+    add_state(w, 1, 32, d, ta);
+    add_state(w, 1, 32, 5, d);
+    add_state(w, 1, 4, 1, 128);
+}
+
+static inline void restride(StreamDeviceDesc *d) {
+    d->line_ofs = (uint64_t)d->w * (d->elem_bits / 8u);
+    d->channel_ofs = d->line_ofs * d->h;
+    d->batch_ofs = d->channel_ofs * d->c;
+    d->capacity_bytes = d->batch_ofs * d->b;
+}
+
+/* Recurrent-state ports carry zero_point 0; the other ports of mode 2 carry a zero point. */
+static inline StreamDeviceDesc contiguous(const StreamPortShape *p, int mode, int is_state) {
+    StreamDeviceDesc d;
+    memset(&d, 0, sizeof(d));
+    d.w = p->w; d.h = p->h; d.c = p->c; d.b = p->b;
+    d.is_float = (mode == 0);
+    d.elem_bits = mode == 0 ? 32u : mode == 1 ? 16u : 8u;
+    d.scale_ratio = 0.5f;
+    d.zero_point = (mode == 2 && !is_state) ? 3 : 0;
+    restride(&d);
+    return d;
+}
+
+/* mode 0: float32 everywhere; 1: int16 fixed point; 2: int8 fixed point with a zero point on non-state ports. */
+static inline Set valid_set(const StreamWiring *w, int mode) {
+    Set s;
+    int i;
+    memset(&s, 0, sizeof(s));
+    s.n_in = w->input_count; s.n_out = w->output_count;
+    for (i = 0; i < s.n_in; ++i) s.in[i] = contiguous(&w->inputs[i], mode, i >= w->signal_in_count);
+    for (i = 0; i < s.n_out; ++i) s.out[i] = contiguous(&w->outputs[i], mode, i >= w->head_out_count);
+    return s;
+}
 
 static int g_fail, g_checks;
 #define CHECK(c, ...) do { ++g_checks; if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); ++g_fail; } } while (0)
@@ -245,6 +363,7 @@ static void run_profile(const StreamWiring *w, const char *name) {
     /* the signal / state split is read from the wiring: moving the first state into the signals and
      * the heads (counts stay equal) makes its zero_point a non-rule */
     bad = *w; bad.signal_in_count += 1; bad.head_out_count += 1;
+    bad.inputs[sig].peer = -1; bad.outputs[head].peer = -1;
     s = valid_set(w, 1); s.in[sig].zero_point = 5; s.out[head].zero_point = 5;
     expect(w, &s, STREAM_PORT_ERR_STATE_ZERO_POINT, "zero_point on a state under the real split", "zero_point");
     expect(&bad, &s, STREAM_PORT_OK, "zero_point on a state moved into the signals", NULL);
@@ -289,8 +408,8 @@ static void run_profile(const StreamWiring *w, const char *name) {
     expect(&bad, &s, STREAM_PORT_ERR_NULL, "state counts differ (one more head)", "invalid port count");
     bad = *w; bad.signal_in_count = 0; bad.head_out_count = 0; bad.input_count = w->input_count;
     bad.output_count = w->output_count;
-    expect(&bad, &s, w->input_count == w->output_count ? STREAM_PORT_OK : STREAM_PORT_ERR_NULL,
-           "all ports states: only equal lists are consistent", NULL);
+    expect(&bad, &s, STREAM_PORT_ERR_NULL, "all ports states: the signals and heads name no peer",
+           w->input_count == w->output_count ? "peer" : "invalid port count");
     /* each bound alone: the state counts stay equal, only one limit is broken */
     bad = *w; bad.input_count = STREAM_MAX_IN_PORTS + 1; bad.signal_in_count = bad.input_count - n_state;
     expect(&bad, &s, STREAM_PORT_ERR_NULL, "input_count above the maximum, states equal", "invalid port count");
@@ -316,6 +435,22 @@ static void run_profile(const StreamWiring *w, const char *name) {
         bad.outputs[head + k].b = w->outputs[head + k].c; bad.outputs[head + k].c = w->outputs[head + k].b;
         if (bad.outputs[head + k].b != w->outputs[head + k].b)
             expect(&bad, &s, STREAM_PORT_ERR_NULL, "wiring state with the b and c axes exchanged", needle);
+    }
+    /* peers: a signal or a head names none, each state end names its other end */
+    for (i = 0; i < sig; ++i) {
+        bad = *w; bad.inputs[i].peer = head;
+        expect(&bad, &s, STREAM_PORT_ERR_NULL, "a signal with a peer", "wiring signal");
+    }
+    for (i = 0; i < head; ++i) {
+        bad = *w; bad.outputs[i].peer = sig;
+        expect(&bad, &s, STREAM_PORT_ERR_NULL, "a head with a peer", "wiring head");
+    }
+    for (k = 0; k < n_state; ++k) {
+        snprintf(needle, sizeof(needle), "wiring state %d has a peer", k);
+        bad = *w; bad.inputs[sig + k].peer += 1;
+        expect(&bad, &s, STREAM_PORT_ERR_NULL, "a state input naming the next output", needle);
+        bad = *w; bad.outputs[head + k].peer = -1;
+        expect(&bad, &s, STREAM_PORT_ERR_NULL, "a state output naming no input", needle);
     }
     CHECK(stream_check_ports(NULL, s.in, s.n_in, s.out, s.n_out, msg, sizeof(msg)) == STREAM_PORT_ERR_NULL && strstr(msg, "null wiring"),
           "NULL wiring");
@@ -344,6 +479,7 @@ static void run_overflow(void) {
     w.inputs[0].b = 1u << 22; w.inputs[0].c = 1u << 22; w.inputs[0].h = 1u << 22; w.inputs[0].w = 1u;
     w.input_count = 1; w.signal_in_count = 1;
     memset(&s, 0, sizeof(s));
+    w.inputs[0].peer = -1;
     s.n_in = 1; s.in[0] = contiguous(&w.inputs[0], 0, 0);
     s.in[0].line_ofs = 4u; s.in[0].channel_ofs = 0u; s.in[0].batch_ofs = 0u; s.in[0].capacity_bytes = 0u;
     expect(&w, &s, STREAM_PORT_ERR_CAPACITY, "tensor size wraps 64 bits", "overflow");
@@ -361,6 +497,64 @@ static void run_negative_signal_count(void) {
     CHECK(stream_check_ports(&w, s.in, s.n_in, s.out, s.n_out, msg, sizeof(msg)) == STREAM_PORT_ERR_NULL, "negative signal_in_count, states equal");
 }
 
+/* stream_check_work(): a block's signals and heads against the wiring. */
+static void run_work(const StreamWiring *w, const char *name) {
+    static float buf[1];
+    StreamWork work;
+    StreamWiring bad;
+    int i;
+
+    stream_test_fill_work(w, buf, buf, &work);
+    CHECK(stream_check_work(w, &work) == STREAM_PORT_OK, "%s: matching work", name);
+    {
+        StreamWork t = work;
+        t.action = STREAM_WORK_BYPASS; t.state_generation = 77u;
+        CHECK(stream_check_work(w, &t) == STREAM_PORT_OK, "%s: action and generation are not part of the check", name);
+    }
+    for (i = 0; i < w->signal_in_count; ++i) {
+        StreamWork t = work;
+        t.inputs[i].w += 1u;
+        CHECK(stream_check_work(w, &t) == STREAM_PORT_ERR_WORK, "%s: signal %d wider", name, i);
+        t = work; t.inputs[i].w = work.inputs[i].h; t.inputs[i].h = work.inputs[i].w;   /* element count kept */
+        if (work.inputs[i].w != work.inputs[i].h)
+            CHECK(stream_check_work(w, &t) == STREAM_PORT_ERR_WORK, "%s: signal %d w and h swapped", name, i);
+        t = work; t.inputs[i].elements += 1u;
+        CHECK(stream_check_work(w, &t) == STREAM_PORT_ERR_WORK, "%s: signal %d element count", name, i);
+        t = work; t.inputs[i].data = NULL;
+        CHECK(stream_check_work(w, &t) == STREAM_PORT_ERR_WORK, "%s: signal %d without data", name, i);
+    }
+    for (i = 0; i < w->head_out_count; ++i) {
+        StreamWork t = work;
+        t.outputs[i].c += 1u;
+        CHECK(stream_check_work(w, &t) == STREAM_PORT_ERR_WORK, "%s: head %d channels", name, i);
+        t = work; t.outputs[i].c = work.outputs[i].w; t.outputs[i].w = work.outputs[i].c;   /* element count kept */
+        if (work.outputs[i].w != work.outputs[i].c)
+            CHECK(stream_check_work(w, &t) == STREAM_PORT_ERR_WORK, "%s: head %d w and c swapped", name, i);
+        t = work; t.outputs[i].data = NULL;
+        CHECK(stream_check_work(w, &t) == STREAM_PORT_ERR_WORK, "%s: head %d without data", name, i);
+    }
+    {
+        StreamWork t = work;
+        t.input_count -= 1;
+        CHECK(stream_check_work(w, &t) == STREAM_PORT_ERR_WORK, "%s: one signal short", name);
+        t = work; t.input_count += 1;
+        CHECK(stream_check_work(w, &t) == STREAM_PORT_ERR_WORK, "%s: one signal too many", name);
+        t = work; t.output_count += 1;
+        CHECK(stream_check_work(w, &t) == STREAM_PORT_ERR_WORK, "%s: one head too many", name);
+        t = work; t.output_count -= 1;
+        CHECK(stream_check_work(w, &t) == STREAM_PORT_ERR_WORK, "%s: one head short", name);
+        t = work; t.input_count = 0; t.output_count = 0;
+        if (w->signal_in_count + w->head_out_count > 0)
+            CHECK(stream_check_work(w, &t) == STREAM_PORT_ERR_WORK, "%s: an empty work does not match", name);
+    }
+    CHECK(stream_check_work(w, NULL) == STREAM_PORT_ERR_NULL, "%s: NULL work", name);
+    CHECK(stream_check_work(NULL, &work) == STREAM_PORT_ERR_NULL, "%s: NULL wiring", name);
+    bad = *w; bad.signal_in_count = STREAM_WORK_MAX_INPUTS + 1;
+    CHECK(stream_check_work(&bad, &work) == STREAM_PORT_ERR_NULL, "%s: signal count past the work", name);
+    bad = *w; bad.head_out_count = -1;
+    CHECK(stream_check_work(&bad, &work) == STREAM_PORT_ERR_NULL, "%s: negative head count", name);
+}
+
 /* A wiring with no ports at all is a valid, empty graph. */
 static void run_empty(void) {
     StreamWiring w;
@@ -374,20 +568,20 @@ int main(void) {
     static StreamWiring w;
     const int codes[] = { STREAM_PORT_ERR_NULL, STREAM_PORT_ERR_IN_COUNT, STREAM_PORT_ERR_OUT_COUNT, STREAM_PORT_ERR_AXES,
                           STREAM_PORT_ERR_FORMAT, STREAM_PORT_ERR_SCALE, STREAM_PORT_ERR_STRIDE, STREAM_PORT_ERR_CAPACITY,
-                          STREAM_PORT_ERR_STATE_PAIR, STREAM_PORT_ERR_STATE_ZERO_POINT };
+                          STREAM_PORT_ERR_STATE_PAIR, STREAM_PORT_ERR_STATE_ZERO_POINT, STREAM_PORT_ERR_WORK };
     int a, b;
 
-    build_dfn2(&w, 1, 1, 96);  run_profile(&w, "dfn2 full N=1 16k/256");
-    build_dfn2(&w, 1, 8, 96);  run_profile(&w, "dfn2 full N=8 16k/256");
-    build_dfn2(&w, 1, 1, 128); run_profile(&w, "dfn2 full N=1 df_bins 128");
-    build_dfn2(&w, 0, 1, 96);  run_profile(&w, "dfn2 lite N=1");
-    build_dfn2(&w, 0, 8, 96);  run_profile(&w, "dfn2 lite N=8");
-    build_deepvqe(&w, 1, 129); run_profile(&w, "deepvqe_s N=1 16k/256");
-    build_deepvqe(&w, 1, 257); run_profile(&w, "deepvqe_s N=1 16k/512");
-    build_deepvqe(&w, 4, 257); run_profile(&w, "deepvqe_s N=4 16k/512");
-    build_align(&w, 1, 129);   run_profile(&w, "align_ulcnet N=1 16k/256");
-    build_align(&w, 1, 257);   run_profile(&w, "align_ulcnet N=1 16k/512");
-    build_align(&w, 4, 257);   run_profile(&w, "align_ulcnet N=4 16k/512");
+    build_dfn2(&w, 1, 1, 96);  run_profile(&w, "dfn2 full N=1 16k/256"); run_work(&w, "dfn2 full N=1 16k/256");
+    build_dfn2(&w, 1, 8, 96);  run_profile(&w, "dfn2 full N=8 16k/256"); run_work(&w, "dfn2 full N=8 16k/256");
+    build_dfn2(&w, 1, 1, 128); run_profile(&w, "dfn2 full N=1 df_bins 128"); run_work(&w, "dfn2 full N=1 df_bins 128");
+    build_dfn2(&w, 0, 1, 96);  run_profile(&w, "dfn2 lite N=1"); run_work(&w, "dfn2 lite N=1");
+    build_dfn2(&w, 0, 8, 96);  run_profile(&w, "dfn2 lite N=8"); run_work(&w, "dfn2 lite N=8");
+    build_deepvqe(&w, 1, 129); run_profile(&w, "deepvqe_s N=1 16k/256"); run_work(&w, "deepvqe_s N=1 16k/256");
+    build_deepvqe(&w, 1, 257); run_profile(&w, "deepvqe_s N=1 16k/512"); run_work(&w, "deepvqe_s N=1 16k/512");
+    build_deepvqe(&w, 4, 257); run_profile(&w, "deepvqe_s N=4 16k/512"); run_work(&w, "deepvqe_s N=4 16k/512");
+    build_align(&w, 1, 129);   run_profile(&w, "align_ulcnet N=1 16k/256"); run_work(&w, "align_ulcnet N=1 16k/256");
+    build_align(&w, 1, 257);   run_profile(&w, "align_ulcnet N=1 16k/512"); run_work(&w, "align_ulcnet N=1 16k/512");
+    build_align(&w, 4, 257);   run_profile(&w, "align_ulcnet N=4 16k/512"); run_work(&w, "align_ulcnet N=4 16k/512");
     run_overflow();
     run_negative_signal_count();
     run_empty();
@@ -410,14 +604,10 @@ int main(void) {
         for (b = a + 1; b < (int)(sizeof(codes) / sizeof(codes[0])); ++b)
             CHECK(codes[a] != codes[b], "duplicate port-check code %d", codes[a]);
     }
-    CHECK(STREAM_PORT_ERR_NULL == -101 && STREAM_PORT_ERR_STATE_PAIR == -109 && STREAM_PORT_ERR_STATE_ZERO_POINT == -110, "code values");
+    CHECK(STREAM_PORT_ERR_NULL == -101 && STREAM_PORT_ERR_STATE_PAIR == -109 && STREAM_PORT_ERR_STATE_ZERO_POINT == -110 &&
+          STREAM_PORT_ERR_WORK == -111, "code values");
 
-    {   /* stream_port_shape fills elements */
-        StreamPortShape p = stream_port_shape(1u, 2u, 3u, 4u);
-        CHECK(p.b == 1u && p.c == 2u && p.h == 3u && p.w == 4u && p.elements == 24u, "stream_port_shape");
-    }
-
-    if (g_fail) { printf("test_stream_bind: %d of %d check(s) FAILED\n", g_fail, g_checks); return 1; }
-    printf("test_stream_bind: PASS (%d checks)\n", g_checks);
+    if (g_fail) { printf("test_stream_check: %d of %d check(s) FAILED\n", g_fail, g_checks); return 1; }
+    printf("test_stream_check: PASS (%d checks)\n", g_checks);
     return 0;
 }

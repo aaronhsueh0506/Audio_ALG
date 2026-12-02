@@ -58,7 +58,7 @@ static int check_pulse(const float *out, size_t n, size_t idx, const char *label
 static int run_case(int sr, int fft, int n_erb, int n, int want_queue, int want_latency, const char *label) {
     AinrConfig cfg = {0};
     StreamMemReq req;
-    AinrInfo bi_pcm, bi_freq;
+    AinrGraphInfo gi;
     int hop = fft / 2, n_bins = fft / 2 + 1, hop_in = n * hop;
     int b, f, k, bad = 0;
     size_t total = (size_t)BLOCKS * (size_t)hop_in, idx = (size_t)(PULSE_AT + want_latency);
@@ -73,32 +73,15 @@ static int run_case(int sr, int fft, int n_erb, int n, int want_queue, int want_
     cfg.sr = sr; cfg.fft = fft; cfg.hop_in = hop_in;
     ErbTables erb = erb_tables_identity(n_bins, n_erb);
 
-    /* PCM family: init reports the queue; the internal ISTFT synthesises. */
+    /* The graph info reports the queue (one for both families); the PCM family's internal ISTFT synthesises. */
+    if (ainr_get_graph_info(&cfg, &gi) != AINR_OK || gi.queue_frames != want_queue) {
+        fprintf(stderr, "%s: graph info queue %d, want %d\n", label, gi.queue_frames, want_queue);
+        return 1;
+    }
     if (ainr_get_mem_size(&cfg, &req) != AINR_OK) { fprintf(stderr, "%s: get_mem_size fail\n", label); return 1; }
     pool = alloc_aligned((size_t)req.bytes, req.alignment);
-    if (ainr_init_t(&cfg, &erb, pool, (size_t)req.bytes, &cp, &bi_pcm) != AINR_OK || !cp) {
+    if (ainr_init_t(&cfg, &erb, pool, (size_t)req.bytes, &cp) != AINR_OK || !cp) {
         fprintf(stderr, "%s: init fail\n", label); return 1;
-    }
-    {   /* the _freq family reports the same queue */
-        StreamMemReq rf;
-        void *pool_f;
-        const AinrInfo *all[2];
-        int fi;
-        if (ainr_get_mem_size_freq(&cfg, &rf) != AINR_OK) {
-            fprintf(stderr, "%s: freq size fail\n", label); return 1;
-        }
-        pool_f = alloc_aligned((size_t)rf.bytes, rf.alignment);
-        if (ainr_init_freq_t(&cfg, &erb, pool_f, (size_t)rf.bytes, &cf, &bi_freq) != AINR_OK) {
-            fprintf(stderr, "%s: freq init fail\n", label); return 1;
-        }
-        free(pool_f);
-        all[0] = &bi_pcm; all[1] = &bi_freq;
-        for (fi = 0; fi < 2; ++fi) {
-            if (all[fi]->queue_frames != want_queue) {
-                fprintf(stderr, "%s: family %d info queue %d, want %d\n", label, fi, all[fi]->queue_frames, want_queue);
-                return 1;
-            }
-        }
     }
     if (idx >= total) { fprintf(stderr, "%s: pulse index %zu beyond the %zu produced samples\n", label, idx, total); return 1; }
 
@@ -135,7 +118,7 @@ static int run_case(int sr, int fft, int n_erb, int n, int want_queue, int want_
         st = ac_stft_init(stm, ac_stft_get_mem_size(&sc), &sc);
         if (!st || ainr_get_mem_size_freq(&cfg, &rf) != AINR_OK) { fprintf(stderr, "%s: freq setup fail\n", label); return 1; }
         pool = alloc_aligned((size_t)rf.bytes, rf.alignment);
-        if (ainr_init_freq_t(&cfg, &erb, pool, (size_t)rf.bytes, &cf, &bi_freq) != AINR_OK || !cf) {
+        if (ainr_init_freq_t(&cfg, &erb, pool, (size_t)rf.bytes, &cf) != AINR_OK || !cf) {
             fprintf(stderr, "%s: freq init fail\n", label); return 1;
         }
         ola = ola_make(fft);

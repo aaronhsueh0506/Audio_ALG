@@ -187,10 +187,6 @@ int ulcnet_model_io_descriptor_frames(const UlcnetModelIoDescriptor *descriptor)
 int ulcnet_model_io_descriptor_validate(
     const UlcnetGrid *grid, const UlcnetModelIoDescriptor *descriptor);
 
-/* Derive the grid from a descriptor: 0 and *grid written if it validates against that grid, else -1 (untouched). */
-int ulcnet_model_io_descriptor_grid(const UlcnetModelIoDescriptor *descriptor,
-                                    UlcnetGrid *grid);
-
 /* 0 for a valid registration (NULL counts as nothing registered), -1 otherwise. */
 int ulcnet_model_io_state_buffers_validate(
     const UlcnetModelIoStateBuffers *buffers);

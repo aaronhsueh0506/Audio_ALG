@@ -1,7 +1,6 @@
-/* Shared graph I/O wiring of the board samples: row expansion, state pairing, buffer sizing, the pre -> graph
- * boundary check and the opened-graph port check. SDK-free, header-only; the per-graph rows are in
- * graph_io_<model>.h. Inputs = signals, then states; outputs = heads, then states; state k pairs input
- * signal_in_count + k with output head_out_count + k. Link stream_bind.c for the port check. */
+/* Graph table machinery of the AI products: one GraphIoRow per exported graph (the per-model tables are
+ * graph_io_<model>.h), its expansion to the StreamWiring a product reports and the row lookup. Header-only,
+ * SDK-free; included by ainr.c / aiaec.c and their tests, not a customer header. */
 
 #ifndef GRAPH_IO_H
 #define GRAPH_IO_H
@@ -9,11 +8,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#include "stream_bind.h"
-
-#ifdef __cplusplus
-extern "C" {
-#endif
+#include "stream_run.h"
 
 #define GRAPH_IO_MAX_SIGNALS 5
 #define GRAPH_IO_MAX_HEADS   3
@@ -30,12 +25,10 @@ enum {
 /* Distinct from the STREAM_PORT_ERR_* codes and from each library's own codes. */
 enum {
     GRAPH_IO_OK = 0,
-    GRAPH_IO_ERR_NULL = -301,      /* NULL argument or work tensor without data */
+    GRAPH_IO_ERR_NULL = -301,      /* NULL argument */
     GRAPH_IO_ERR_NO_ROW = -302,    /* no row for the configuration: the graph is not registered */
-    GRAPH_IO_ERR_ROW = -303,       /* row malformed, or too large for the caller's tables */
-    GRAPH_IO_ERR_COUNT = -304,     /* the work's signal or head count differs from the graph's */
-    GRAPH_IO_ERR_SHAPE = -305,     /* a work tensor's shape or element count differs from the graph's */
-    GRAPH_IO_ERR_INDEX = -306      /* port or state index out of range */
+    GRAPH_IO_ERR_ROW = -303,       /* row malformed */
+    GRAPH_IO_ERR_INDEX = -306      /* row index out of range */
 };
 
 /* One graph as exported: shapes are [b, c, h, w] (lower rank: leading axes 1); a state has the same shape at its
@@ -50,7 +43,7 @@ typedef struct GraphIoRow {
     const char  *file;   /* graph file path relative to the sample's model directory */
 } GraphIoRow;
 
-/* A row expanded to the port lists stream_check_ports() takes. */
+/* A row expanded to its port lists. */
 typedef struct GraphIoConfig {
     int          model, sample_rate, fft, n;
     int          layout_version;
@@ -58,22 +51,24 @@ typedef struct GraphIoConfig {
     const char  *file;   /* the row's graph file name; the sample adds its model directory */
 } GraphIoConfig;
 
-/* N = hop_in / (fft / 2); 0 when fft or hop_in is not positive or hop_in is not a multiple of fft / 2. */
-static inline int graph_io_frames(int fft, int hop_in)
-{
-    int model_hop = fft / 2;
-    if (fft <= 0 || model_hop <= 0 || hop_in <= 0 || hop_in % model_hop != 0) return 0;
-    return hop_in / model_hop;
-}
-
 /* 1 when all four axes of a shape are nonzero. */
 static inline int graph_io_shape_ok(const unsigned int s[4])
 {
     return s[0] && s[1] && s[2] && s[3];
 }
 
-/* Expands a row: signals then states as inputs, heads then states as outputs. OK, or ERR_NULL / ERR_ROW
- * (no file name, counts outside the tables, a zero axis); cfg is zeroed on failure. */
+/* Port of shape s ([b, c, h, w]) with the given peer (-1 for a signal or a head). */
+static inline StreamPortShape graph_io_port(const unsigned int s[4], int peer)
+{
+    StreamPortShape p;
+    p.b = s[0]; p.c = s[1]; p.h = s[2]; p.w = s[3];
+    p.elements = (size_t)s[0] * s[1] * s[2] * s[3];
+    p.peer = peer;
+    return p;
+}
+
+/* Expands a row: signals then states as inputs, heads then states as outputs, each state port naming its other
+ * end. OK, or ERR_NULL / ERR_ROW (no file name, counts outside the tables, a zero axis); cfg is zeroed on failure. */
 static inline int graph_io_expand(const GraphIoRow *row, GraphIoConfig *cfg)
 {
     int i, k;
@@ -101,156 +96,14 @@ static inline int graph_io_expand(const GraphIoRow *row, GraphIoConfig *cfg)
     cfg->wiring.head_out_count = row->head_count;
     cfg->wiring.input_count = row->signal_count + row->state_count;
     cfg->wiring.output_count = row->head_count + row->state_count;
-    for (i = 0; i < row->signal_count; ++i)
-        cfg->wiring.inputs[i] = stream_port_shape(row->signal[i][0], row->signal[i][1], row->signal[i][2],
-                                                  row->signal[i][3]);
-    for (i = 0; i < row->head_count; ++i)
-        cfg->wiring.outputs[i] = stream_port_shape(row->head[i][0], row->head[i][1], row->head[i][2],
-                                                   row->head[i][3]);
+    for (i = 0; i < row->signal_count; ++i) cfg->wiring.inputs[i] = graph_io_port(row->signal[i], -1);
+    for (i = 0; i < row->head_count; ++i) cfg->wiring.outputs[i] = graph_io_port(row->head[i], -1);
     for (k = 0; k < row->state_count; ++k) {
-        StreamPortShape s = stream_port_shape(row->state[k][0], row->state[k][1], row->state[k][2],
-                                              row->state[k][3]);
-        cfg->wiring.inputs[row->signal_count + k] = s;
-        cfg->wiring.outputs[row->head_count + k] = s;
+        cfg->wiring.inputs[row->signal_count + k] = graph_io_port(row->state[k], row->head_count + k);
+        cfg->wiring.outputs[row->head_count + k] = graph_io_port(row->state[k], row->signal_count + k);
     }
     return GRAPH_IO_OK;
 }
-
-/* OK when the graph's signal and head counts fit the caller's tables (the pre/post work's capacities). */
-static inline int graph_io_fits(const GraphIoConfig *cfg, int max_signals, int max_heads)
-{
-    const StreamWiring *w;
-
-    if (!cfg) return GRAPH_IO_ERR_NULL;
-    w = &cfg->wiring;
-    if (w->signal_in_count < 1 || w->signal_in_count > max_signals ||
-        w->head_out_count < 1 || w->head_out_count > max_heads ||
-        w->input_count < w->signal_in_count || w->input_count > STREAM_MAX_IN_PORTS ||
-        w->output_count - w->head_out_count != w->input_count - w->signal_in_count ||
-        w->output_count > STREAM_MAX_OUT_PORTS)
-        return GRAPH_IO_ERR_ROW;
-    return GRAPH_IO_OK;
-}
-
-/* State pairs of the graph: signal-first inputs, head-first outputs; 0 for a NULL cfg. */
-static inline int graph_io_state_count(const GraphIoConfig *cfg)
-{
-    return cfg ? cfg->wiring.input_count - cfg->wiring.signal_in_count : 0;
-}
-
-/* Input port index of state k, or -1 when k is outside [0, state_count). */
-static inline int graph_io_state_in(const GraphIoConfig *cfg, int k)
-{
-    return (cfg && k >= 0 && k < graph_io_state_count(cfg)) ? cfg->wiring.signal_in_count + k : -1;
-}
-
-/* Output port index of state k, or -1 when k is outside [0, state_count). */
-static inline int graph_io_state_out(const GraphIoConfig *cfg, int k)
-{
-    return (cfg && k >= 0 && k < graph_io_state_count(cfg)) ? cfg->wiring.head_out_count + k : -1;
-}
-
-/* State pair of output port i, or -1 for a head or an index past the outputs. */
-static inline int graph_io_out_state(const GraphIoConfig *cfg, int i)
-{
-    if (!cfg || i < cfg->wiring.head_out_count || i >= cfg->wiring.output_count) return -1;
-    return i - cfg->wiring.head_out_count;
-}
-
-/* State pair of input port i, or -1 for a signal or an index past the inputs. */
-static inline int graph_io_in_state(const GraphIoConfig *cfg, int i)
-{
-    if (!cfg || i < cfg->wiring.signal_in_count || i >= cfg->wiring.input_count) return -1;
-    return i - cfg->wiring.signal_in_count;
-}
-
-/* Host buffer bytes of input / output port i at elem_bytes per element; 0 for a bad index or on overflow. */
-static inline size_t graph_io_input_bytes(const GraphIoConfig *cfg, int i, size_t elem_bytes)
-{
-    size_t e;
-    if (!cfg || i < 0 || i >= cfg->wiring.input_count || !elem_bytes) return 0;
-    e = cfg->wiring.inputs[i].elements;
-    return e > (size_t)-1 / elem_bytes ? 0 : e * elem_bytes;
-}
-
-/* As input_bytes, for output port i. */
-static inline size_t graph_io_output_bytes(const GraphIoConfig *cfg, int i, size_t elem_bytes)
-{
-    size_t e;
-    if (!cfg || i < 0 || i >= cfg->wiring.output_count || !elem_bytes) return 0;
-    e = cfg->wiring.outputs[i].elements;
-    return e > (size_t)-1 / elem_bytes ? 0 : e * elem_bytes;
-}
-
-/* stream_check_ports() of the opened graph against the config: STREAM_PORT_OK or a STREAM_PORT_ERR_*, counts
- * first; msg (may be NULL) gets a one-line reason. Run once after the graph is opened, before the first run. */
-static inline int graph_io_check_ports(const GraphIoConfig *cfg,
-                                       const StreamDeviceDesc in[], int n_in,
-                                       const StreamDeviceDesc out[], int n_out,
-                                       char *msg, size_t msg_len)
-{
-    if (!cfg) return STREAM_PORT_ERR_NULL;
-    return stream_check_ports(&cfg->wiring, in, n_in, out, n_out, msg, msg_len);
-}
-
-/* Counts of one pre-processed block's signal and head tensors against the graph. */
-static inline int graph_io_check_counts(const GraphIoConfig *cfg, int input_count, int output_count)
-{
-    if (!cfg) return GRAPH_IO_ERR_NULL;
-    if (input_count != cfg->wiring.signal_in_count || output_count != cfg->wiring.head_out_count)
-        return GRAPH_IO_ERR_COUNT;
-    return GRAPH_IO_OK;
-}
-
-/* One work tensor against a port shape: data present, then element count and [b, c, h, w] equal. */
-static inline int graph_io_check_tensor(const StreamPortShape *want, const void *data, size_t elements,
-                                        unsigned int b, unsigned int c, unsigned int h, unsigned int w)
-{
-    if (!data) return GRAPH_IO_ERR_NULL;
-    if (elements != want->elements || b != want->b || c != want->c || h != want->h || w != want->w)
-        return GRAPH_IO_ERR_SHAPE;
-    return GRAPH_IO_OK;
-}
-
-/* Signal i of the work against the graph's input i: data present, element count and [b, c, h, w] equal;
- * ERR_INDEX outside the signals (a state port is never a work tensor). */
-static inline int graph_io_check_input(const GraphIoConfig *cfg, int i, const void *data, size_t elements,
-                                       unsigned int b, unsigned int c, unsigned int h, unsigned int w)
-{
-    if (!cfg) return GRAPH_IO_ERR_NULL;
-    if (i < 0 || i >= cfg->wiring.signal_in_count) return GRAPH_IO_ERR_INDEX;
-    return graph_io_check_tensor(&cfg->wiring.inputs[i], data, elements, b, c, h, w);
-}
-
-/* As check_input, for head j against output j. */
-static inline int graph_io_check_output(const GraphIoConfig *cfg, int j, const void *data, size_t elements,
-                                        unsigned int b, unsigned int c, unsigned int h, unsigned int w)
-{
-    if (!cfg) return GRAPH_IO_ERR_NULL;
-    if (j < 0 || j >= cfg->wiring.head_out_count) return GRAPH_IO_ERR_INDEX;
-    return graph_io_check_tensor(&cfg->wiring.outputs[j], data, elements, b, c, h, w);
-}
-
-/* rc = GRAPH_IO_OK or the first mismatch of a pointer to a work with input_count / inputs[] / output_count /
- * outputs[] (the stream libraries' work types). Run on every block the stream asks to submit, before any SDK
- * call; a mismatch means no accelerator run and a failed block for the post-processing. */
-#define GRAPH_IO_CHECK_WORK(rc, cfg, work)                                                                      \
-    do {                                                                                                        \
-        int graph_io_i_;                                                                                        \
-        (rc) = graph_io_check_counts((cfg), (work)->input_count, (work)->output_count);                         \
-        for (graph_io_i_ = 0; (rc) == GRAPH_IO_OK && graph_io_i_ < (work)->input_count;                         \
-             ++graph_io_i_)                                                                                     \
-            (rc) = graph_io_check_input((cfg), graph_io_i_, (work)->inputs[graph_io_i_].data,                   \
-                                        (work)->inputs[graph_io_i_].elements, (work)->inputs[graph_io_i_].b,    \
-                                        (work)->inputs[graph_io_i_].c, (work)->inputs[graph_io_i_].h,           \
-                                        (work)->inputs[graph_io_i_].w);                                         \
-        for (graph_io_i_ = 0; (rc) == GRAPH_IO_OK && graph_io_i_ < (work)->output_count;                        \
-             ++graph_io_i_)                                                                                     \
-            (rc) = graph_io_check_output((cfg), graph_io_i_, (work)->outputs[graph_io_i_].data,                 \
-                                         (work)->outputs[graph_io_i_].elements, (work)->outputs[graph_io_i_].b, \
-                                         (work)->outputs[graph_io_i_].c, (work)->outputs[graph_io_i_].h,        \
-                                         (work)->outputs[graph_io_i_].w);                                       \
-    } while (0)
 
 /* Row lookup shared by the model headers: the row of (model, sample_rate, fft, n) in rows[row_count], expanded
  * into cfg. OK, or ERR_NO_ROW (a configuration without a row is refused, never derived) / ERR_NULL / ERR_ROW;
@@ -267,9 +120,5 @@ static inline int graph_io_find_row(const GraphIoRow *rows, int row_count, int m
             return graph_io_expand(&rows[i], cfg);
     return GRAPH_IO_ERR_NO_ROW;
 }
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* GRAPH_IO_H */

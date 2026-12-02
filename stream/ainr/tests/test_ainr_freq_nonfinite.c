@@ -87,7 +87,6 @@ static const char *inj_name(Injection j) {
 static int run_stream(const AinrConfig *cfg, const ErbTables *erb, int n, int n_bins, Mode mode,
                       Injection inj, Trace *t, const char *label) {
     StreamMemReq req;
-    AinrInfo info;
     void *pool;
     AinrFreqCtx *ctx;
     size_t blk_n = (size_t)n * (size_t)n_bins;
@@ -104,7 +103,7 @@ static int run_stream(const AinrConfig *cfg, const ErbTables *erb, int n, int n_
     if (ainr_get_mem_size_freq(cfg, &req) != AINR_OK) { fprintf(stderr, "%s: mem size fail\n", label); return 1; }
     pool = alloc_aligned((size_t)req.bytes, req.alignment);
     ctx = NULL;
-    if (ainr_init_freq_t(cfg, erb, pool, (size_t)req.bytes, &ctx, &info) != AINR_OK || !ctx) { fprintf(stderr, "%s: init fail\n", label); return 1; }
+    if (ainr_init_freq_t(cfg, erb, pool, (size_t)req.bytes, &ctx) != AINR_OK || !ctx) { fprintf(stderr, "%s: init fail\n", label); return 1; }
     t->len = 0;
     t->blocks = 0;
 
@@ -235,7 +234,6 @@ static int run_case(int sr, int fft, int n_erb, int n, const char *label) {
 static int run_boundary(int sr, int fft, int n_erb, const char *label) {
     AinrConfig cfg = {0};
     StreamMemReq req;
-    AinrInfo info;
     AinrFreqCtx *ctx = NULL;
     StreamWork io;
     int n_bins = fft / 2 + 1, bad = 0, a, o;
@@ -251,7 +249,7 @@ static int run_boundary(int sr, int fft, int n_erb, const char *label) {
     ErbTables erb = erb_tables_synthetic(n_bins, n_erb);
     if (ainr_get_mem_size_freq(&cfg, &req) != AINR_OK) { fprintf(stderr, "%s: mem size fail\n", label); return 1; }
     pool = alloc_aligned((size_t)req.bytes, req.alignment);
-    if (ainr_init_freq_t(&cfg, &erb, pool, (size_t)req.bytes, &ctx, &info) != AINR_OK || !ctx) {
+    if (ainr_init_freq_t(&cfg, &erb, pool, (size_t)req.bytes, &ctx) != AINR_OK || !ctx) {
         fprintf(stderr, "%s: init fail\n", label); return 1;
     }
     for (a = 0; a < 4; ++a) { x[a] = (float *)malloc((size_t)n_bins * sizeof(float)); gen_block(x[a], (size_t)n_bins, 0, a); }

@@ -14,7 +14,7 @@ int aiaec_front_preprocess(AiaecFront *f, AiaecCtx *ctx, const int16_t *mic, con
 
     if (work) memset(work, 0, sizeof(*work));
     if (!f || !ctx || !mic || !far || !work) return AIAEC_ERR_NULL;
-    rc = aiaec_precheck(ctx, AIAEC_INPUT_ALIGN_ULCNET, f->hop_in, f->frames);
+    rc = aiaec_precheck(ctx, AIAEC_INPUT_RESIDUAL_FAR, f->hop_in, f->frames);
     if (rc != AIAEC_OK) return rc;
     rc = aiaec_front_process_i16(f, mic, far, f->hop_in, &out);
     if (rc != AIAEC_OK) return rc;

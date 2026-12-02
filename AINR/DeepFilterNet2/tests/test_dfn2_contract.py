@@ -61,7 +61,6 @@ from train import (  # noqa: E402
 from export_onnx import (  # noqa: E402
     INPUT_FRAMES,
     GRU_STATE_NAME,
-    GRU_STATE_NAMES,
     INPUT_NAMES,
     OUTPUT_NAMES,
     PATHWAY_STATE_NAME,
@@ -666,37 +665,6 @@ int main(void) {
 }
 """
 
-# argv: sample_rate n_fft n_erb df_bins. One line per (mask, df) probed: the
-# pair and the status dfn2_grid_make returns for it; the first line names the
-# OK status the tests compare against. The order and normalisers are the
-# shipped model's, the test table of tests/dfn2_test_grid.h.
-_PAIR_PROBE = r"""
-#include <stdio.h>
-#include <stdlib.h>
-
-#include "dfn2_test_grid.h"
-
-int main(int argc, char **argv) {
-    DFN2GridSpec spec = dfn2_test_grid_spec();
-    DFN2Grid g;
-    int mask, df;
-    if (argc != 5) return 2;
-    spec.sample_rate = atoi(argv[1]);
-    spec.n_fft = atoi(argv[2]);
-    spec.n_erb = atoi(argv[3]);
-    spec.df_bins = atoi(argv[4]);
-    printf("OK=%d\n", DFN2_GRID_OK);
-    for (mask = -1; mask <= 3; ++mask)
-        for (df = -1; df <= 5; ++df) {
-            spec.mask_lookahead = mask;
-            spec.df_lookahead = df;
-            printf("%d %d %d\n", mask, df, dfn2_grid_make(&g, &spec));
-        }
-    return 0;
-}
-"""
-
-
 @pytest.fixture(scope='module')
 def c_probe(tmp_path_factory):
     """``run(name, source, flags, args)`` -> stdout of the program built from
@@ -792,32 +760,6 @@ def test_the_default_test_grid_follows_its_overrides(c_probe):
     preset = _report(c_probe, '-DDFN2_GRID_KHZ=16')
     assert (preset['sr'], preset['n_fft']) == (16000, 256)
     assert preset['sr'] != shipped['sr']
-
-
-def _accepted_pairs(c_probe, flags=()):
-    cfg, sr, hop = _config_grid()
-    model_cfg = read_model_config(cfg)
-    lines = c_probe(
-        'pairs', _PAIR_PROBE, flags,
-        (sr, cfg.getint('signal', 'n_fft'), model_cfg['n_erb'],
-         model_cfg['df_bins'])).splitlines()
-    names = dict(item.split('=') for item in lines[0].split())
-    ok = int(names['OK'])
-    accepted, refused = [], []
-    for line in lines[1:]:
-        mask, df, status = map(int, line.split())
-        (accepted if status == ok else refused).append((mask, df))
-    return accepted, refused
-
-
-def test_the_grid_constructor_accepts_exactly_the_models_legal_pairs(c_probe):
-    """``dfn2_grid_make`` and ``DeepFilterNet2.__init__`` state the same rule
-    (mask in [0, 2], df in [0, df_order - 1], independent): the library accepts all
-    15 pairs and nothing else, with no bound on the ring."""
-    accepted, refused = _accepted_pairs(c_probe)
-    assert sorted(accepted) == sorted(LOOKAHEAD_PAIRS)
-    assert len(LOOKAHEAD_PAIRS) == 15
-    assert len(refused) == 7 * 5 - 15
 
 
 def test_changing_the_lookahead_pair_of_a_checkpoint_asks_for_retraining():
@@ -1246,7 +1188,7 @@ def _export_erb_matrix_bin(tmp_path, monkeypatch):
 def test_erb_matrix_bin_matches_the_model(tmp_path, monkeypatch):
     """The exported .bin tables equal DFN2's frozen buffers.
 
-    The board loader (dfn2_erb_file_load) reads this file into the caller's tables, so both must
+    The board loader (ainr_erb_file_load) reads this file into the caller's tables, so both must
     reproduce the model's own filterbank bit for bit.
     """
     n_bins, n_erb, fwd, inv = _export_erb_matrix_bin(tmp_path, monkeypatch)

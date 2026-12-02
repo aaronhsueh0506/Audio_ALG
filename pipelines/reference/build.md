@@ -107,7 +107,7 @@ reached a test build is red. The other pairs are not exercised by it. `make test
 test grids (with the test header's pair 1/1, not the 0/0 of those rows in the example table: it runs the same code at another
 grid, it does not test a table row).
 
-`make` builds the mono executables and the DFN2 archive (`libaudio_pipeline_dfn.a`: `dfn2_stream.o`, `ainr_bridge.o`, the DFN2 pre/post objects). A unit that includes `dfn/dfn_hop.h` or `dfn/dfn_hop_pool.h` compiles with `-I ../stream/ainr/dfn2 -I ../stream/ainr/bridge -I ../stream/common -I ../stream/ainr` (`DFN_HOP_INC`; `-I ../stream/ainr` is for `dfn2_grids.h`, `ainr_product.h`, `dfn2_erb_file.h`). There is no mono
+`make` builds the mono executables and the DFN2 archive (`libaudio_pipeline_dfn.a`: `dfn2_stream.o`, `ainr_bridge.o`, the DFN2 pre/post objects). A unit that includes `dfn/dfn_hop.h` or `dfn/dfn_hop_pool.h` compiles with `-I ../stream/ainr/dfn2 -I ../stream/ainr/bridge -I ../stream/common -I ../stream/ainr` (`DFN_HOP_INC`; `-I ../stream/ainr` is for `dfn2_grids.h`, `ainr_product.h`, `ainr_erb_file.h`). There is no mono
 library archive: the mono examples link the producer libraries (`libaec.a`, `libanr.a`,
 `libaudio_common.a`) directly and carry their grid derivation and per-hop chain in their own
 sources. The 4-channel array is not a pipeline archive: it is an instance of the AEC library (`libaec.a`,

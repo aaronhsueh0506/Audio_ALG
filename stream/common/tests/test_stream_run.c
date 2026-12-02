@@ -1,6 +1,5 @@
-/* stream_run.h alone: constants, struct layout and constness of the run contract, and the work type driven through
- * GRAPH_IO_CHECK_WORK over a synthetic row (no sample tables, no SDK). Each CHECK counts one assertion; the exit
- * status is non-zero on any failure. */
+/* stream_run.h: constants, struct layout and constness of the run contract (no model tables, no SDK). Each CHECK
+ * counts one assertion; the exit status is non-zero on any failure. */
 
 #include <stddef.h>
 #include <stdio.h>
@@ -84,133 +83,10 @@ static void test_layout(void)
     }
 }
 
-/* Row with distinct axes (a swapped w/h/c/b is visible): 2 signals, 3 heads, 1 state. */
-static GraphIoRow row_two_three(void)
-{
-    GraphIoRow r;
-    memset(&r, 0, sizeof r);
-    r.file = "dfn2_48k_fft1024_n1.bin"; r.model = GRAPH_IO_DFN2_FULL; r.sample_rate = 48000; r.fft = 1024; r.n = 1; r.layout_version = 1;
-    r.signal_count = 2; r.head_count = 3; r.state_count = 1;
-    r.signal[0][0] = 1; r.signal[0][1] = 1; r.signal[0][2] = 2; r.signal[0][3] = 5;
-    r.signal[1][0] = 1; r.signal[1][1] = 3; r.signal[1][2] = 4; r.signal[1][3] = 7;
-    r.head[0][0] = 1; r.head[0][1] = 1; r.head[0][2] = 2; r.head[0][3] = 6;
-    r.head[1][0] = 1; r.head[1][1] = 2; r.head[1][2] = 3; r.head[1][3] = 4;
-    r.head[2][0] = 1; r.head[2][1] = 1; r.head[2][2] = 1; r.head[2][3] = 9;
-    r.state[0][0] = 1; r.state[0][1] = 1; r.state[0][2] = 2; r.state[0][3] = 2;
-    return r;
-}
-
-/* The table limits: STREAM_WORK_MAX_INPUTS signals, STREAM_WORK_MAX_OUTPUTS heads. */
-static GraphIoRow row_widest(void)
-{
-    GraphIoRow r;
-    int i;
-    memset(&r, 0, sizeof r);
-    r.file = "alignulcnet_16k_fft256_n8.bin"; r.model = GRAPH_IO_ALIGNULCNET; r.sample_rate = 16000; r.fft = 256; r.n = 8; r.layout_version = 1;
-    r.signal_count = STREAM_WORK_MAX_INPUTS; r.head_count = STREAM_WORK_MAX_OUTPUTS; r.state_count = 2;
-    for (i = 0; i < r.signal_count; ++i) { r.signal[i][0] = 1; r.signal[i][1] = 1; r.signal[i][2] = (unsigned)i + 1; r.signal[i][3] = 3; }
-    for (i = 0; i < r.head_count; ++i) { r.head[i][0] = 1; r.head[i][1] = 1; r.head[i][2] = (unsigned)i + 2; r.head[i][3] = 4; }
-    for (i = 0; i < r.state_count; ++i) { r.state[i][0] = 1; r.state[i][1] = 1; r.state[i][2] = 1; r.state[i][3] = 8; }
-    return r;
-}
-
-static float g_in[64], g_out[64];
-
-/* A SUBMIT block shaped like cfg's signals and heads. */
-static void fill_work(const GraphIoConfig *cfg, StreamWork *w)
-{
-    const StreamWiring *wi = &cfg->wiring;
-    int i;
-    memset(w, 0, sizeof *w);
-    w->action = STREAM_WORK_SUBMIT;
-    w->input_count = wi->signal_in_count;
-    for (i = 0; i < w->input_count; ++i) {
-        w->inputs[i].data = g_in; w->inputs[i].elements = wi->inputs[i].elements;
-        w->inputs[i].b = wi->inputs[i].b; w->inputs[i].c = wi->inputs[i].c;
-        w->inputs[i].h = wi->inputs[i].h; w->inputs[i].w = wi->inputs[i].w;
-    }
-    w->output_count = wi->head_out_count;
-    for (i = 0; i < w->output_count; ++i) {
-        w->outputs[i].data = g_out; w->outputs[i].elements = wi->outputs[i].elements;
-        w->outputs[i].b = wi->outputs[i].b; w->outputs[i].c = wi->outputs[i].c;
-        w->outputs[i].h = wi->outputs[i].h; w->outputs[i].w = wi->outputs[i].w;
-    }
-}
-
-static int check_work(const GraphIoConfig *cfg, const StreamWork *w)
-{
-    int rc;
-    GRAPH_IO_CHECK_WORK(rc, cfg, w);
-    return rc;
-}
-
-static void test_graph_io_check_work(void)
-{
-    GraphIoRow r = row_two_three(), rw = row_widest();
-    GraphIoConfig c, cw;
-    StreamWork w, v;
-    int i;
-
-    CHECK(graph_io_expand(&r, &c) == GRAPH_IO_OK && graph_io_expand(&rw, &cw) == GRAPH_IO_OK, "rows expand");
-    CHECK(graph_io_fits(&c, STREAM_WORK_MAX_INPUTS, STREAM_WORK_MAX_OUTPUTS) == GRAPH_IO_OK &&
-          graph_io_fits(&cw, STREAM_WORK_MAX_INPUTS, STREAM_WORK_MAX_OUTPUTS) == GRAPH_IO_OK, "rows fit the work arrays");
-
-    fill_work(&c, &w);
-    CHECK(check_work(&c, &w) == GRAPH_IO_OK, "a matching work passes");
-    w.action = STREAM_WORK_BYPASS; w.state_generation = 77u;
-    CHECK(check_work(&c, &w) == GRAPH_IO_OK, "action and generation are not part of the shape check");
-
-    fill_work(&c, &w); w.input_count = 3;
-    CHECK(check_work(&c, &w) == GRAPH_IO_ERR_COUNT, "one input too many");
-    fill_work(&c, &w); w.input_count = 1;
-    CHECK(check_work(&c, &w) == GRAPH_IO_ERR_COUNT, "one input short");
-    fill_work(&c, &w); w.output_count = 4;
-    CHECK(check_work(&c, &w) == GRAPH_IO_ERR_COUNT, "one output too many");
-    fill_work(&c, &w); w.output_count = 2;
-    CHECK(check_work(&c, &w) == GRAPH_IO_ERR_COUNT, "one output short");
-    fill_work(&c, &w); w.input_count = 0; w.output_count = 0;
-    CHECK(check_work(&c, &w) == GRAPH_IO_ERR_COUNT, "an empty (BYPASS-shaped) work does not match a graph");
-
-    fill_work(&c, &w); w.inputs[1].data = NULL;
-    CHECK(check_work(&c, &w) == GRAPH_IO_ERR_NULL, "input without data");
-    fill_work(&c, &w); w.outputs[2].data = NULL;
-    CHECK(check_work(&c, &w) == GRAPH_IO_ERR_NULL, "output without data");
-
-    /* each axis of each tensor wrong alone, element count kept: the axes are compared, not only the product */
-    for (i = 0; i < 2; ++i) {
-        fill_work(&c, &w); v = w; v.inputs[i].w = w.inputs[i].h; v.inputs[i].h = w.inputs[i].w;
-        if (w.inputs[i].w != w.inputs[i].h) CHECK(check_work(&c, &v) == GRAPH_IO_ERR_SHAPE, "input %d: w and h swapped", i);
-        v = w; v.inputs[i].c = w.inputs[i].w; v.inputs[i].w = w.inputs[i].c;
-        if (w.inputs[i].w != w.inputs[i].c) CHECK(check_work(&c, &v) == GRAPH_IO_ERR_SHAPE, "input %d: w and c swapped", i);
-        v = w; v.inputs[i].b = w.inputs[i].w; v.inputs[i].w = w.inputs[i].b;
-        if (w.inputs[i].w != w.inputs[i].b) CHECK(check_work(&c, &v) == GRAPH_IO_ERR_SHAPE, "input %d: w and b swapped", i);
-        v = w; v.inputs[i].elements += 1;
-        CHECK(check_work(&c, &v) == GRAPH_IO_ERR_SHAPE, "input %d: one element more", i);
-    }
-    for (i = 0; i < 3; ++i) {
-        fill_work(&c, &w); v = w; v.outputs[i].elements -= 1;
-        CHECK(check_work(&c, &v) == GRAPH_IO_ERR_SHAPE, "output %d: one element fewer", i);
-        v = w; v.outputs[i].w = w.outputs[i].h; v.outputs[i].h = w.outputs[i].w;
-        if (w.outputs[i].w != w.outputs[i].h) CHECK(check_work(&c, &v) == GRAPH_IO_ERR_SHAPE, "output %d: w and h swapped", i);
-        v = w; v.outputs[i].c = w.outputs[i].w; v.outputs[i].w = w.outputs[i].c;
-        if (w.outputs[i].w != w.outputs[i].c) CHECK(check_work(&c, &v) == GRAPH_IO_ERR_SHAPE, "output %d: w and c swapped", i);
-    }
-
-    /* the widest graph fills every slot of both arrays */
-    fill_work(&cw, &w);
-    CHECK(w.input_count == STREAM_WORK_MAX_INPUTS && w.output_count == STREAM_WORK_MAX_OUTPUTS, "widest work counts");
-    CHECK(check_work(&cw, &w) == GRAPH_IO_OK, "a work with every slot used passes");
-    v = w; v.inputs[STREAM_WORK_MAX_INPUTS - 1].h += 1;
-    CHECK(check_work(&cw, &v) == GRAPH_IO_ERR_SHAPE, "the last input slot is checked");
-    v = w; v.outputs[STREAM_WORK_MAX_OUTPUTS - 1].c += 1;
-    CHECK(check_work(&cw, &v) == GRAPH_IO_ERR_SHAPE, "the last output slot is checked");
-}
-
 int main(void)
 {
     test_constants();
     test_layout();
-    test_graph_io_check_work();
     if (g_fail) { printf("test_stream_run: %d of %d checks FAILED\n", g_fail, g_checks); return 1; }
     printf("test_stream_run: PASS (%d checks)\n", g_checks);
     return 0;

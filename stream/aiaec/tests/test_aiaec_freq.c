@@ -194,9 +194,9 @@ static int section_equivalence(int fft, int n, const Ev *sched, int blocks) {
         fin.frames = n;
 #if PRODUCT_AL
         ev[0].changed = e->changed; ev[0].solid = e->solid;
-        in.kind = AIAEC_INPUT_ALIGN_ULCNET;
-        in.u.align_ulcnet.residual_in = resid; in.u.align_ulcnet.far_in = farf;
-        in.u.align_ulcnet.events = ev; in.u.align_ulcnet.event_count = 1;
+        in.kind = AIAEC_INPUT_RESIDUAL_FAR;
+        in.u.residual_far.residual_in = resid; in.u.residual_far.far_in = farf;
+        in.u.residual_far.events = ev; in.u.residual_far.event_count = 1;
         /* no analyser or synthesis is restarted at an event: the model alone is (aiaec.h) */
         edge = e->changed || (had_hop && !prev_solid && e->solid);
         had_hop = 1; prev_solid = e->solid;
@@ -204,13 +204,13 @@ static int section_equivalence(int fft, int n, const Ev *sched, int blocks) {
             ac_stft_push_planar(an_a.stft, resid + (size_t)k * hop, a_re + (size_t)k * nb, a_im + (size_t)k * nb);
             ac_stft_push_planar(an_b.stft, farf + (size_t)k * hop, b_re + (size_t)k * nb, b_im + (size_t)k * nb);
         }
-        fin.kind = AIAEC_INPUT_ALIGN_ULCNET;
-        fin.u.align_ulcnet.err_re = a_re; fin.u.align_ulcnet.err_im = a_im;
-        fin.u.align_ulcnet.far_re = b_re; fin.u.align_ulcnet.far_im = b_im;
-        fin.u.align_ulcnet.events = ev; fin.u.align_ulcnet.event_count = 1;
+        fin.kind = AIAEC_INPUT_RESIDUAL_FAR;
+        fin.u.residual_far.err_re = a_re; fin.u.residual_far.err_im = a_im;
+        fin.u.residual_far.far_re = b_re; fin.u.residual_far.far_im = b_im;
+        fin.u.residual_far.events = ev; fin.u.residual_far.event_count = 1;
 #else
-        in.kind = AIAEC_INPUT_DEEPVQE_S;
-        in.u.deepvqe_s.mic_in = mic; in.u.deepvqe_s.far_in = far16;
+        in.kind = AIAEC_INPUT_MIC_FAR;
+        in.u.mic_far.mic_in = mic; in.u.mic_far.far_in = far16;
         for (k = 0; k < n; ++k) {
             int i;
             for (i = 0; i < hop; ++i) {
@@ -220,9 +220,9 @@ static int section_equivalence(int fft, int n, const Ev *sched, int blocks) {
             ac_stft_push_planar(an_a.stft, hopf, a_re + (size_t)k * nb, a_im + (size_t)k * nb);
             ac_stft_push_planar(an_b.stft, hopg, b_re + (size_t)k * nb, b_im + (size_t)k * nb);
         }
-        fin.kind = AIAEC_INPUT_DEEPVQE_S;
-        fin.u.deepvqe_s.mic_re = a_re; fin.u.deepvqe_s.mic_im = a_im;
-        fin.u.deepvqe_s.far_re = b_re; fin.u.deepvqe_s.far_im = b_im;
+        fin.kind = AIAEC_INPUT_MIC_FAR;
+        fin.u.mic_far.mic_re = a_re; fin.u.mic_far.mic_im = a_im;
+        fin.u.mic_far.far_re = b_re; fin.u.mic_far.far_im = b_im;
 #endif
         CHECK(aiaec_preprocess(t.blk, &in, &wb) == AIAEC_OK, "fft=%d N=%d block %d: block preprocess", fft, n, b);
         CHECK(aiaec_preprocess_freq(t.freq, &fin, &wf) == AIAEC_OK, "fft=%d N=%d block %d: freq preprocess", fft, n, b);
@@ -293,16 +293,16 @@ static int section_events(void) {
         for (k = 0; k < 128; ++k) { resid[k] = 0.002f * (float)((k * 5 + i * 3) % 97 - 48); farf[k] = 0.002f * (float)((k * 11 + i) % 89 - 44); }
         ev.changed = h[i].changed; ev.solid = h[i].solid;
         memset(&in, 0, sizeof(in));
-        in.kind = AIAEC_INPUT_ALIGN_ULCNET; in.samples = 128;
-        in.u.align_ulcnet.residual_in = resid; in.u.align_ulcnet.far_in = farf;
-        in.u.align_ulcnet.events = &ev; in.u.align_ulcnet.event_count = 1;
+        in.kind = AIAEC_INPUT_RESIDUAL_FAR; in.samples = 128;
+        in.u.residual_far.residual_in = resid; in.u.residual_far.far_in = farf;
+        in.u.residual_far.events = &ev; in.u.residual_far.event_count = 1;
         ac_stft_push_planar(an_a.stft, resid, a_re, a_im);
         ac_stft_push_planar(an_b.stft, farf, b_re, b_im);
         memset(&fin, 0, sizeof(fin));
-        fin.kind = AIAEC_INPUT_ALIGN_ULCNET; fin.frames = 1;
-        fin.u.align_ulcnet.err_re = a_re; fin.u.align_ulcnet.err_im = a_im;
-        fin.u.align_ulcnet.far_re = b_re; fin.u.align_ulcnet.far_im = b_im;
-        fin.u.align_ulcnet.events = &ev; fin.u.align_ulcnet.event_count = 1;
+        fin.kind = AIAEC_INPUT_RESIDUAL_FAR; fin.frames = 1;
+        fin.u.residual_far.err_re = a_re; fin.u.residual_far.err_im = a_im;
+        fin.u.residual_far.far_re = b_re; fin.u.residual_far.far_im = b_im;
+        fin.u.residual_far.events = &ev; fin.u.residual_far.event_count = 1;
         CHECK(aiaec_preprocess(t.blk, &in, &wb) == AIAEC_OK && aiaec_preprocess_freq(t.freq, &fin, &wf) == AIAEC_OK,
               "events hop %d: preprocess", i);
         sub_blk += wb.action == STREAM_WORK_SUBMIT; sub_freq += wf.action == STREAM_WORK_SUBMIT;
@@ -353,10 +353,10 @@ static int section_freq_continuity(int fft) {
         ac_stft_push_planar(an_a.stft, resid + (size_t)b * hop, a_re, a_im);
         ac_stft_push_planar(an_b.stft, farf, b_re, b_im);
         memset(&fin, 0, sizeof(fin));
-        fin.kind = AIAEC_INPUT_ALIGN_ULCNET; fin.frames = 1;
-        fin.u.align_ulcnet.err_re = a_re; fin.u.align_ulcnet.err_im = a_im;
-        fin.u.align_ulcnet.far_re = b_re; fin.u.align_ulcnet.far_im = b_im;
-        fin.u.align_ulcnet.events = &ev; fin.u.align_ulcnet.event_count = 1;
+        fin.kind = AIAEC_INPUT_RESIDUAL_FAR; fin.frames = 1;
+        fin.u.residual_far.err_re = a_re; fin.u.residual_far.err_im = a_im;
+        fin.u.residual_far.far_re = b_re; fin.u.residual_far.far_im = b_im;
+        fin.u.residual_far.events = &ev; fin.u.residual_far.event_count = 1;
         CHECK(aiaec_preprocess_freq(t.freq, &fin, &w) == AIAEC_OK, "continuity block %d: preprocess", b);
         CHECK(aiaec_postprocess_freq(t.freq, w.action == STREAM_WORK_SUBMIT ? 1 : 0, o_re, o_im) == AIAEC_OK, "continuity block %d: postprocess", b);
         ac_istft_push_planar(ist.istft, o_re, o_im, out);
@@ -400,14 +400,14 @@ static int section_scale(void) {
         fin.frames = 1;
         ev.changed = 0; ev.solid = 0;
 #if PRODUCT_DV
-        fin.kind = AIAEC_INPUT_DEEPVQE_S;
-        fin.u.deepvqe_s.mic_re = a_re; fin.u.deepvqe_s.mic_im = a_im;
-        fin.u.deepvqe_s.far_re = b_re; fin.u.deepvqe_s.far_im = b_im;
+        fin.kind = AIAEC_INPUT_MIC_FAR;
+        fin.u.mic_far.mic_re = a_re; fin.u.mic_far.mic_im = a_im;
+        fin.u.mic_far.far_re = b_re; fin.u.mic_far.far_im = b_im;
 #else
-        fin.kind = AIAEC_INPUT_ALIGN_ULCNET;
-        fin.u.align_ulcnet.err_re = a_re; fin.u.align_ulcnet.err_im = a_im;
-        fin.u.align_ulcnet.far_re = b_re; fin.u.align_ulcnet.far_im = b_im;
-        fin.u.align_ulcnet.events = &ev; fin.u.align_ulcnet.event_count = 1;
+        fin.kind = AIAEC_INPUT_RESIDUAL_FAR;
+        fin.u.residual_far.err_re = a_re; fin.u.residual_far.err_im = a_im;
+        fin.u.residual_far.far_re = b_re; fin.u.residual_far.far_im = b_im;
+        fin.u.residual_far.events = &ev; fin.u.residual_far.event_count = 1;
 #endif
         CHECK(aiaec_preprocess_freq(t.freq, &fin, &w) == AIAEC_OK && w.action == STREAM_WORK_SUBMIT, "scale block %d: preprocess", b);
 #if PRODUCT_DV
@@ -468,21 +468,21 @@ static void tail_input(AiaecInput *in, AiaecFreqInput *fin, const int16_t *pcm, 
     ev->changed = 0; ev->solid = 0;
 #if PRODUCT_DV
     (void)resid; (void)ev; (void)k;
-    in->kind = AIAEC_INPUT_DEEPVQE_S;
-    in->u.deepvqe_s.mic_in = pcm; in->u.deepvqe_s.far_in = pcm;   /* far == mic is fine: the identity head ignores it */
-    fin->kind = AIAEC_INPUT_DEEPVQE_S;
-    fin->u.deepvqe_s.mic_re = a_re; fin->u.deepvqe_s.mic_im = a_im;
-    fin->u.deepvqe_s.far_re = b_re; fin->u.deepvqe_s.far_im = b_im;
+    in->kind = AIAEC_INPUT_MIC_FAR;
+    in->u.mic_far.mic_in = pcm; in->u.mic_far.far_in = pcm;   /* far == mic is fine: the identity head ignores it */
+    fin->kind = AIAEC_INPUT_MIC_FAR;
+    fin->u.mic_far.mic_re = a_re; fin->u.mic_far.mic_im = a_im;
+    fin->u.mic_far.far_re = b_re; fin->u.mic_far.far_im = b_im;
 #else
     for (k = 0; k < hop_in; ++k) resid[k] = (float)pcm[k] / 32768.0f;
-    in->kind = AIAEC_INPUT_ALIGN_ULCNET;
-    in->u.align_ulcnet.residual_in = resid; in->u.align_ulcnet.far_in = resid;
+    in->kind = AIAEC_INPUT_RESIDUAL_FAR;
+    in->u.residual_far.residual_in = resid; in->u.residual_far.far_in = resid;
     for (k = 0; k < n && k < 8; ++k) ev[k] = ev[0];
-    in->u.align_ulcnet.events = ev; in->u.align_ulcnet.event_count = n;
-    fin->kind = AIAEC_INPUT_ALIGN_ULCNET;
-    fin->u.align_ulcnet.err_re = a_re; fin->u.align_ulcnet.err_im = a_im;
-    fin->u.align_ulcnet.far_re = b_re; fin->u.align_ulcnet.far_im = b_im;
-    fin->u.align_ulcnet.events = ev; fin->u.align_ulcnet.event_count = n;
+    in->u.residual_far.events = ev; in->u.residual_far.event_count = n;
+    fin->kind = AIAEC_INPUT_RESIDUAL_FAR;
+    fin->u.residual_far.err_re = a_re; fin->u.residual_far.err_im = a_im;
+    fin->u.residual_far.far_re = b_re; fin->u.residual_far.far_im = b_im;
+    fin->u.residual_far.events = ev; fin->u.residual_far.event_count = n;
 #endif
 }
 
@@ -650,30 +650,30 @@ static int section_gates(void) {
     memset(&fin, 0, sizeof(fin));
     fin.frames = 1;
 #if PRODUCT_DV
-    fin.kind = AIAEC_INPUT_DEEPVQE_S;
-    fin.u.deepvqe_s.mic_re = zeros; fin.u.deepvqe_s.mic_im = zeros; fin.u.deepvqe_s.far_re = zeros; fin.u.deepvqe_s.far_im = zeros;
+    fin.kind = AIAEC_INPUT_MIC_FAR;
+    fin.u.mic_far.mic_re = zeros; fin.u.mic_far.mic_im = zeros; fin.u.mic_far.far_re = zeros; fin.u.mic_far.far_im = zeros;
 #else
-    fin.kind = AIAEC_INPUT_ALIGN_ULCNET;
-    fin.u.align_ulcnet.err_re = zeros; fin.u.align_ulcnet.err_im = zeros; fin.u.align_ulcnet.far_re = zeros; fin.u.align_ulcnet.far_im = zeros;
-    fin.u.align_ulcnet.events = ev; fin.u.align_ulcnet.event_count = 1;
+    fin.kind = AIAEC_INPUT_RESIDUAL_FAR;
+    fin.u.residual_far.err_re = zeros; fin.u.residual_far.err_im = zeros; fin.u.residual_far.far_re = zeros; fin.u.residual_far.far_im = zeros;
+    fin.u.residual_far.events = ev; fin.u.residual_far.event_count = 1;
 #endif
     {
         AiaecFreqInput g = fin;
-        g.kind = PRODUCT_DV ? AIAEC_INPUT_ALIGN_ULCNET : AIAEC_INPUT_DEEPVQE_S;
+        g.kind = PRODUCT_DV ? AIAEC_INPUT_RESIDUAL_FAR : AIAEC_INPUT_MIC_FAR;
         CHECK(aiaec_preprocess_freq(t.freq, &g, &w) == AIAEC_ERR_INPUT_KIND, "gates: wrong kind");
         g = fin; g.frames = 2;
         CHECK(aiaec_preprocess_freq(t.freq, &g, &w) == AIAEC_ERR_INPUT_SIZE, "gates: frames != N");
         g = fin; g.frames = 0;
         CHECK(aiaec_preprocess_freq(t.freq, &g, &w) == AIAEC_ERR_INPUT_SIZE, "gates: frames 0");
 #if PRODUCT_AL
-        g = fin; g.u.align_ulcnet.event_count = 2;
+        g = fin; g.u.residual_far.event_count = 2;
         CHECK(aiaec_preprocess_freq(t.freq, &g, &w) == AIAEC_ERR_INPUT_SIZE, "gates: event_count != N");
-        g = fin; g.u.align_ulcnet.events = NULL;
+        g = fin; g.u.residual_far.events = NULL;
         CHECK(aiaec_preprocess_freq(t.freq, &g, &w) == AIAEC_ERR_NULL, "gates: NULL events");
-        g = fin; g.u.align_ulcnet.far_im = NULL;
+        g = fin; g.u.residual_far.far_im = NULL;
         CHECK(aiaec_preprocess_freq(t.freq, &g, &w) == AIAEC_ERR_NULL, "gates: NULL far_im");
 #else
-        g = fin; g.u.deepvqe_s.mic_im = NULL;
+        g = fin; g.u.mic_far.mic_im = NULL;
         CHECK(aiaec_preprocess_freq(t.freq, &g, &w) == AIAEC_ERR_NULL, "gates: NULL mic_im");
 #endif
     }
@@ -748,9 +748,9 @@ static int section_fail_closed_freq(int fft, int n, FailKind kind) {
         int rc;
 
         memset(&fin, 0, sizeof(fin));
-        fin.kind = AIAEC_INPUT_DEEPVQE_S; fin.frames = n;
-        fin.u.deepvqe_s.mic_re = e_re + (size_t)b * n * nb; fin.u.deepvqe_s.mic_im = e_im + (size_t)b * n * nb;
-        fin.u.deepvqe_s.far_re = z; fin.u.deepvqe_s.far_im = z;   /* n * nb floats are read: the far stays silent */
+        fin.kind = AIAEC_INPUT_MIC_FAR; fin.frames = n;
+        fin.u.mic_far.mic_re = e_re + (size_t)b * n * nb; fin.u.mic_far.mic_im = e_im + (size_t)b * n * nb;
+        fin.u.mic_far.far_re = z; fin.u.mic_far.far_im = z;   /* n * nb floats are read: the far stays silent */
         rc = aiaec_preprocess_freq(t.freq, &fin, &w);
         CHECK(rc == AIAEC_OK && w.action == STREAM_WORK_SUBMIT, "fail_closed block %d: preprocess rc=%d", b, rc);
         gen_seen[b] = w.state_generation;
@@ -789,8 +789,8 @@ static int section_fail_closed_freq(int fft, int n, FailKind kind) {
         int rc;
         aiaec_reset_freq(t.freq);
         memset(&fin, 0, sizeof(fin));
-        fin.kind = AIAEC_INPUT_DEEPVQE_S; fin.frames = n;
-        fin.u.deepvqe_s.mic_re = e_re; fin.u.deepvqe_s.mic_im = e_im; fin.u.deepvqe_s.far_re = z; fin.u.deepvqe_s.far_im = z;
+        fin.kind = AIAEC_INPUT_MIC_FAR; fin.frames = n;
+        fin.u.mic_far.mic_re = e_re; fin.u.mic_far.mic_im = e_im; fin.u.mic_far.far_re = z; fin.u.mic_far.far_im = z;
         rc = aiaec_preprocess_freq(t.freq, &fin, &w);
         live = aiaec_state_generation_freq(t.freq);
         CHECK(rc == AIAEC_OK && w.state_generation == live && w.state_generation != before && w.state_generation != 0u,

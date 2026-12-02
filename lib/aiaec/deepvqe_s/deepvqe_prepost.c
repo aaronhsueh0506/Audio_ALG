@@ -96,37 +96,16 @@ const char *deepvqe_prepost_state_name_out(int state_id) {
     return dv_state_names_out[state_id];
 }
 
-/* Reserve `bytes` at *cursor, aligned (base == NULL: size only). Saturating arithmetic: overflow
- * pins the cursor to SIZE_MAX, which MEM_SIZE_INVALID catches. */
-static int pp_carve(unsigned char *base, size_t *cursor, size_t bytes,
-                    void **out) {
-    size_t aligned = ck_align16_size(*cursor);
-    size_t next = ck_add_size(aligned, bytes);
-    if (MEM_SIZE_INVALID(next)) return -1;
-    if (base && out) *out = base + aligned;
-    *cursor = next;
-    return 0;
-}
-
-static uint32_t pp_fnv1a(uint32_t h, uint32_t v) {
-    int i;
-    for (i = 0; i < 4; ++i) {
-        h ^= (v >> (i * 8)) & 0xffu;
-        h *= 16777619u;
-    }
-    return h;
-}
-
 /* Identity a pool is valid for: grid, layout and carve versions, D, N. The state registration is
  * not in it: the buffers are borrowed and change no pool byte. */
 static uint32_t pp_build_hash(const DeepVqeGrid *grid) {
-    uint32_t h = 2166136261u;
-    h = pp_fnv1a(h, (uint32_t)grid->sample_rate);
-    h = pp_fnv1a(h, (uint32_t)grid->n_fft);
-    h = pp_fnv1a(h, (uint32_t)DEEPVQE_PREPOST_LAYOUT_VERSION);
-    h = pp_fnv1a(h, (uint32_t)DEEPVQE_PREPOST_CARVE_VERSION);
-    h = pp_fnv1a(h, (uint32_t)grid->delay_depth);
-    h = pp_fnv1a(h, (uint32_t)grid->frames_per_call);
+    uint32_t h = AC_FNV1A_SEED;
+    h = ac_fnv1a_u32(h, (uint32_t)grid->sample_rate);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->n_fft);
+    h = ac_fnv1a_u32(h, (uint32_t)DEEPVQE_PREPOST_LAYOUT_VERSION);
+    h = ac_fnv1a_u32(h, (uint32_t)DEEPVQE_PREPOST_CARVE_VERSION);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->delay_depth);
+    h = ac_fnv1a_u32(h, (uint32_t)grid->frames_per_call);
     return ac_memreq_abi_hash(h);
 }
 
@@ -138,19 +117,19 @@ static int pp_layout(DeepVqePrepost *p, unsigned char *base, const DeepVqeGrid *
     const size_t call_bytes = (size_t)grid->frames_per_call * frame_bytes;   /* N frames, oldest first */
     void *ptr;
 
-    if (pp_carve(base, &cursor, sizeof(DeepVqePrepost), &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, sizeof(DeepVqePrepost), 1u, &ptr) != 0) return -1;
 
-    if (pp_carve(base, &cursor, deepvqe_prepost_taps_elements(grid) * sizeof(float),
+    if (ck_carve(base, &cursor, deepvqe_prepost_taps_elements(grid) * sizeof(float), 1u,
                  &ptr) != 0) return -1;
     if (base && p) p->taps = (float *)ptr;
-    if (pp_carve(base, &cursor, 2u * call_bytes, &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, 2u * call_bytes, 1u, &ptr) != 0) return -1;
     if (base && p) p->mic_ri = (float *)ptr;
-    if (pp_carve(base, &cursor, 2u * call_bytes, &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, 2u * call_bytes, 1u, &ptr) != 0) return -1;
     if (base && p) p->far_ri = (float *)ptr;
 
-    if (pp_carve(base, &cursor, (size_t)DEEPVQE_TIME_ORDER * frame_bytes, &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, (size_t)DEEPVQE_TIME_ORDER * frame_bytes, 1u, &ptr) != 0) return -1;
     if (base && p) p->ccm.spectrum_re = (float *)ptr;
-    if (pp_carve(base, &cursor, (size_t)DEEPVQE_TIME_ORDER * frame_bytes, &ptr) != 0) return -1;
+    if (ck_carve(base, &cursor, (size_t)DEEPVQE_TIME_ORDER * frame_bytes, 1u, &ptr) != 0) return -1;
     if (base && p) p->ccm.spectrum_im = (float *)ptr;
 
     *total = ck_align16_size(cursor);
@@ -383,14 +362,6 @@ const DeepVqePrepostDescriptor *deepvqe_prepost_descriptor(
     return p ? &p->descriptor : NULL;
 }
 
-static void fill_nan(float *values, size_t elements) {
-    skn_fill_f32(values, elements, NAN);
-}
-
-static int all_finite(const float *values, size_t elements) {
-    return skn_all_finite_f32(values, elements);
-}
-
 /* x * |x|^(e-1), |x| = sqrt(re^2 + im^2 + 1e-12): vector sqrt, powf per element, vector scale;
  * out_im is scratch for |x| and then the scale, same as out_re == out, out_im == out + n_bins
  * would be for one frame -- the caller places each frame's real/imaginary destinations itself
@@ -432,7 +403,7 @@ int deepvqe_prepost_views(DeepVqePrepost *p, DeepVqePrepostInputs *inputs,
     if (!p || !inputs || !outputs) return -1;
 
     /* NaN-fill the head only: the state tensors are the accelerator's input too. */
-    fill_nan(p->taps, p->taps_elements);
+    skn_fill_f32(p->taps, p->taps_elements, NAN);
 
     memset(inputs, 0, sizeof(*inputs));
     memset(outputs, 0, sizeof(*outputs));
@@ -456,10 +427,10 @@ int deepvqe_prepost_validate_run(DeepVqePrepost *p) {
 
     /* Whole state buffers, older frames included: the accelerator overwrote them in place, so a
      * non-finite value anywhere would reach a later frame. Taps cover all N frames of the call. */
-    ok = all_finite(p->taps, p->taps_elements);
+    ok = skn_all_finite_f32(p->taps, p->taps_elements);
     for (id = 0; ok && id < DEEPVQE_STATE_COUNT; ++id)
         ok = p->state[id] == NULL ||
-             all_finite(p->state[id], p->state_elements[id]);
+             skn_all_finite_f32(p->state[id], p->state_elements[id]);
     if (ok) return 0;
     deepvqe_prepost_zero_state(p);
     return -1;
@@ -477,7 +448,7 @@ int deepvqe_prepost_post_frame(DeepVqePrepost *p, int slot,
     deepvqe_ccm_process(&p->ccm, mic_re, mic_im, p->taps + (size_t)slot * taps_per_frame,
                         out_re, out_im);
     /* Finite taps can still overflow the convolution, and a huge finite mic bin passes through it. */
-    if (!all_finite(out_re, (size_t)p->n_bins) || !all_finite(out_im, (size_t)p->n_bins))
+    if (!skn_all_finite_f32(out_re, (size_t)p->n_bins) || !skn_all_finite_f32(out_im, (size_t)p->n_bins))
         return DEEPVQE_PREPOST_ERR_NONFINITE;
     return DEEPVQE_PREPOST_OK;
 }

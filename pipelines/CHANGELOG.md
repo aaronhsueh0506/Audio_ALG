@@ -3,6 +3,29 @@
 `Audio_ALG/pipelines`（含它建置的 `AINR`、`AIAEC` C 程式）的重要改動記錄在此，格式依
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。README 只寫現況，改動經過寫在這裡。
 
+## [Unreleased] — 2026-12-02 — AINR / AIAEC: the product reports the graph it runs
+
+ABI change for `stream/ainr/ainr.h`, `stream/aiaec/aiaec.h` and `stream/common`; rebuild every sample.
+
+- **`ainr_get_graph_info(const AinrConfig *, AinrGraphInfo *)` and `aiaec_get_graph_info(const AiaecConfig *, AiaecGraphInfo *)`** report, before init and from the same configuration, the graph it runs: the file (relative to the sample's model directory), the numeric model ID, the frames per call N and the ports as a `StreamWiring` (each state port names its `peer`). AIAEC adds `input_kind`; AINR adds `erb_file`, `n_bins`, `n_erb` and `queue_frames`. The check order is that of `*_get_mem_size()`; a valid configuration without a graph returns `AINR_ERR_NO_GRAPH` / `AIAEC_ERR_NO_GRAPH` (-11), and the info is zeroed on any refusal. The graph tables (`graph_io*.h`) are library-internal; samples no longer include them.
+- **AINR: `AinrInfo` is gone.** `ainr_init(cfg, pool, bytes, &ctx)` and `ainr_init_freq(...)` take no info argument; `queue_frames` is `AinrGraphInfo.queue_frames`, and `mask_lookahead` is no longer reported (the bound model sets it).
+- **AIAEC input kinds are renamed, with no aliases:** `AIAEC_INPUT_MIC_FAR` (`u.mic_far`) and `AIAEC_INPUT_RESIDUAL_FAR` (`u.residual_far`) replace the model-named kinds and members; the enum values (1, 2) are unchanged.
+- **`stream/common`.** `StreamMemReq`, `StreamPortShape` (new `peer` field) and `StreamWiring` are in `stream_run.h`; `stream_mem.h` is library-internal. `stream_bind.{h,c}` is renamed `stream_check.{h,c}` and builds its own debug archive `libstream_check.a` (`make -C stream/common`, `print-lib-path`), which a sample links only with `SAMPLE_CHECK`: `stream_check_ports(&gi.ports, ...)` validates the wiring once after the graph opens and the new `stream_check_work(&gi.ports, &work)` (`STREAM_PORT_ERR_WORK`, -111) checks each block's work, replacing `GRAPH_IO_CHECK_WORK`. `stream_range.h` is folded into `stream_mem.h` (`stream_plane_within`); `test-stream-bind` is `test-stream-check`; the C++ probe of the now-internal `graph_io.h` is gone.
+- **The ERB loader is `stream/ainr/ainr_erb_file.h`, `ainr_erb_file_load()`** (was `dfn2_erb_file.h`, `dfn2_erb_file_load()`). A sample loads `gi.erb_file` with `gi.n_bins` / `gi.n_erb` before `ainr_init()`.
+- **Customer header set:** `stream/ainr/ainr.h`, `stream/ainr/ainr_erb_file.h`, `stream/ainr/bridge/ainr_bridge.h`, `stream/aiaec/aiaec.h`, `stream/aiaec/front/aiaec_front.h`, `stream/common/stream_run.h`, plus the optional `stream/common/stream_check.h`. Include roots are each header's directory and `stream/common`; audiolib roots only for `ainr_bridge.h` (`make -C stream/common check-public-headers`). `graph_io.h`, `graph_io_*.h` and `stream_mem.h` are not customer headers.
+- **Board samples** are model-neutral (no model name in code or output): the product build's model ID picks the model, and the `SAMPLE_PROFILE` and `SAMPLE_CHECK` compile switches (default 1) turn the timing output and the port and work checks off; the safety guards are always compiled.
+- **Board sample migration** (the sample file names are unchanged, except that `alg_ai3_dfn_lite.c` is gone: build `alg_ai3_dfn.c` against the lite archive, `make -C stream/ainr MASK_ONLY=1`, `AINR_PRODUCT_MODEL_ID` 2).
+
+  | | Old | New |
+  |---|---|---|
+  | `alg_ai3_aec_dfn.c` flag | `--dfn-atten-lim` | `--atten-lim` |
+  | ERB table directory | `SAMPLE_ERB_DIR`, `/mnt/sd/dfn2_blobs` | `SAMPLE_TABLE_DIR`, `/mnt/sd/audio_model/tables` |
+  | DeepVQE-S output | `/mnt/sd/audio/output/DeepVQE-S/` | `/mnt/sd/audio/output/ai3_aiaec/` |
+  | Align-ULCNet output | `/mnt/sd/audio/output/AlignULCNet/` | `/mnt/sd/audio/output/ai3_aiaec_front/` |
+  | DFN2 output (full, lite) | `/mnt/sd/audio/output/DFN2/`, `.../DFN2_LITE/` | `/mnt/sd/audio/output/ai3_ainr_m<model_id>/` (`gi.model_id`: 1 full, 2 lite, 3 full with `mask_lookahead` 0) |
+  | AEC + DFN2 output | `.../AEC_DFN/output_aecdfn_<level>.pcm` | `.../aec_ainr/output_aecainr_<level>.pcm` |
+  | DFN2 input | `/mnt/sd/audio/input/DFN2/` | `/mnt/sd/audio/input/ainr/` |
+
 ## [Unreleased] — 2026-12-01 — AIAEC: the capture can leave out each recording's ends
 
 - **`inference.py calib --skip-edges SEC`** (DeepVQE-S, Align-ULCNet; default 0) leaves out the frames within SEC seconds of each recording's start and end, for recordings whose first or last frames set ranges no steady frame reaches. The stream still runs through the first ones, so the state of the first frame kept is the one the board would have there; nothing after the last kept frame is run. At `--frames-per-call N` a packet holding such a frame is left out. Align-CRUSE, which needs one stream from a fresh state, refuses it, as do Align-ULCNet with `--events` at N = 1 (an event hop restarts the state inside a recording) and a negative or non-finite value.

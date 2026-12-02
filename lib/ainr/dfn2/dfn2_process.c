@@ -318,19 +318,6 @@ static int state_ready(const DFN2State* st)
     return st && st->grid.n_bins > 0;
 }
 
-/* Reserve `count` elements of `elem` bytes at *cursor, 16-byte aligned, saturating on overflow;
- * base==NULL sizes only. */
-static int state_carve(unsigned char* base, size_t* cursor, size_t count,
-                       size_t elem, void** out)
-{
-    size_t aligned = ck_align16_size(*cursor);
-    size_t next = ck_add_size(aligned, ck_mul_size(count, elem));
-    if (MEM_SIZE_INVALID(next)) return -1;
-    if (base && out) *out = base + aligned;
-    *cursor = next;
-    return 0;
-}
-
 /* The block's one walk: dfn2_state_mem_size() runs it with base==NULL, dfn2_state_init()
  * with the block and the header, so size and carve cannot disagree. */
 static int state_layout(DFN2State* st, unsigned char* base, const DFN2Grid* g,
@@ -343,7 +330,7 @@ static int state_layout(DFN2State* st, unsigned char* base, const DFN2Grid* g,
     void* ptr = NULL;
 #define STATE_CARVE(field, count, type)                                        \
     do {                                                                       \
-        if (state_carve(base, &cursor, (count), sizeof(type), &ptr) != 0)     \
+        if (ck_carve(base, &cursor, (count), sizeof(type), &ptr) != 0)     \
             return -1;                                                         \
         if (st) st->field = ptr;                                               \
     } while (0)

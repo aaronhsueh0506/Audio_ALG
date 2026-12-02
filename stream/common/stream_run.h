@@ -1,17 +1,47 @@
-/* Run contract of the AI model streams (DFN2, DeepVQE-S, Align-ULCNet): the work a preprocess hands to the
- * accelerator side and the status its postprocess takes back. Header-only, SDK-free. */
+/* Types the AI products (ainr.h, aiaec.h) share with their caller: the pool request, the graph a product reports
+ * (StreamWiring), the work a preprocess hands to the accelerator side and the status its postprocess takes back.
+ * Header-only, SDK-free. */
 
 #ifndef STREAM_COMMON_RUN_H
 #define STREAM_COMMON_RUN_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define STREAM_WORK_MAX_INPUTS  5   /* Align-ULCNet N > 1: four spectra and frame_reset */
-#define STREAM_WORK_MAX_OUTPUTS 3   /* DFN2 full: erb_mask, df_coefs, df_alpha */
+#define STREAM_WORK_MAX_INPUTS  5   /* largest signal count of a registered graph */
+#define STREAM_WORK_MAX_OUTPUTS 3   /* largest head count of a registered graph */
+#define STREAM_MAX_IN_PORTS     18  /* largest port lists of a graph, states included */
+#define STREAM_MAX_OUT_PORTS    17
+
+/* Pool size and alignment a library needs for one config. */
+typedef struct StreamMemReq {
+    uint64_t bytes;
+    uint32_t alignment;
+} StreamMemReq;
+
+/* ONNX logical shape of one graph port (lower rank: leading axes 1); elements = b * c * h * w. peer: for a state
+ * port, the index of the same state on the other side (an input's output index, an output's input index); -1 for a
+ * signal or a head. */
+typedef struct StreamPortShape {
+    unsigned int b, c, h, w;
+    size_t       elements;
+    int          peer;
+} StreamPortShape;
+
+/* A graph's ports in order: inputs are signal_in_count signals then the states, outputs head_out_count heads then
+ * the states; state k is input signal_in_count + k and output head_out_count + k, with one shape at both ends. */
+typedef struct StreamWiring {
+    int             signal_in_count;
+    int             head_out_count;
+    int             input_count;
+    int             output_count;
+    StreamPortShape inputs[STREAM_MAX_IN_PORTS];
+    StreamPortShape outputs[STREAM_MAX_OUT_PORTS];
+} StreamWiring;
 
 /* Row-major float32 view in the ONNX logical order [b][c][h][w], w innermost; elements == b * c * h * w. */
 typedef struct StreamTensorIn {

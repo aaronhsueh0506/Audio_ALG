@@ -10,8 +10,6 @@
  *      bypass hop (run_status != 0) mixed into the run.
  *   2. N > 1 packet ordering through the public _freq API on the catalog's 16 kHz/256 N=8 row: a committed block
  *      followed by a bypassed one, and the PCM family against _freq + AcIstft bit-exact over the same blocks.
- *   3. Queue labeling: AinrInfo.queue_frames of both families against the lookahead hops of the grid, spelled
- *      out per row (the output trails the input by queue_frames + 1 model hops).
  *
  * MASK_ONLY-only concepts (coefs/alpha outputs) are already guarded by ainr.h's
  * own StreamWork contract (output_count differs), so this file needs no #ifdef DFN2_MASK_ONLY of
@@ -29,13 +27,12 @@
 
 /* ---- synthetic ERB file, same convention as tests/test_ainr_dfn2.c ---- */
 
-static AinrInfo g_info;
 
 /* Deterministic, non-constant fake accelerator fill: varies with hop_idx and element index, so an
  * indexing bug (wrong frame, wrong bin, cross-family data confusion) shows up as a mismatch
  * instead of being hidden behind constant values. Operates on StreamWork directly -- the same
  * tensor binding regardless of family (ainr.h's own documented contract), so one function serves
- * the PCM, _spec and _freq paths alike. */
+ * the PCM and _freq paths alike. */
 static void fill_accel(StreamWork *io, int hop_idx) {
     size_t i;
     for (i = 0; i < io->outputs[0].elements; ++i)
@@ -119,9 +116,9 @@ static int run_family_consistency(int sr, int fft, int n_erb, int hops,
     ErbTables erb = erb_tables_synthetic(n_bins, n_erb);
 
     pool_pcm = alloc_aligned((size_t)req_pcm.bytes, req_pcm.alignment);
-    ainr_init_t(&cfg, &erb, pool_pcm, (size_t)req_pcm.bytes, &ctx_pcm, &g_info);
+    ainr_init_t(&cfg, &erb, pool_pcm, (size_t)req_pcm.bytes, &ctx_pcm);
     pool_freq = alloc_aligned((size_t)req_freq.bytes, req_freq.alignment);
-    ainr_init_freq_t(&cfg, &erb, pool_freq, (size_t)req_freq.bytes, &ctx_freq, &g_info);
+    ainr_init_freq_t(&cfg, &erb, pool_freq, (size_t)req_freq.bytes, &ctx_freq);
     if (!ctx_pcm || !ctx_freq) { fprintf(stderr, "%s: init fail\n", label); return 1; }
     if (audio_open(&audio, fft)) { fprintf(stderr, "%s: test stft/istft init fail\n", label); return 1; }
 
@@ -216,7 +213,7 @@ static int test_core_ordering_and_bypass(void) {
     ErbTables erb = erb_tables_synthetic(n_bins, T2_ERB);
     if (ainr_get_mem_size_freq(&cfg, &req) != AINR_OK) { fprintf(stderr, "test_core_ordering: get_mem_size fail\n"); return 1; }
     pool = alloc_aligned((size_t)req.bytes, req.alignment);
-    ainr_init_freq_t(&cfg, &erb, pool, (size_t)req.bytes, &ctx, &g_info);
+    ainr_init_freq_t(&cfg, &erb, pool, (size_t)req.bytes, &ctx);
     if (!ctx || audio_open(&audio, T2_FFT)) { fprintf(stderr, "test_core_ordering: init fail\n"); return 1; }
 
     /* Block 1: real job, committed. */
@@ -290,8 +287,8 @@ static int test_freq_core_matches_pcm_core(void) {
     }
     pool_p = alloc_aligned((size_t)req_p.bytes, req_p.alignment);
     pool_f = alloc_aligned((size_t)req_f.bytes, req_f.alignment);
-    ainr_init_t(&cfg, &erb, pool_p, (size_t)req_p.bytes, &ctx_p, &g_info);
-    ainr_init_freq_t(&cfg, &erb, pool_f, (size_t)req_f.bytes, &ctx_f, &g_info);
+    ainr_init_t(&cfg, &erb, pool_p, (size_t)req_p.bytes, &ctx_p);
+    ainr_init_freq_t(&cfg, &erb, pool_f, (size_t)req_f.bytes, &ctx_f);
     if (!ctx_p || !ctx_f || audio_open(&audio, T2_FFT)) { fprintf(stderr, "test_freq_core_matches_pcm_core: init fail\n"); return 1; }
 
     for (block = 0; block < 2; ++block) {
@@ -331,66 +328,6 @@ static int test_freq_core_matches_pcm_core(void) {
     return 0;
 }
 
-/* ---- Test 3: queue labeling. ---- */
-
-/* L / D are the mask / deep-filter lookahead hops of the catalog row. Expected values are spelled
- * out here (queue_frames = L + D, whatever N is), not read from the library, and must be identical for both
- * families' init info. */
-static int run_delay_labeling(int sr, int fft, int n_erb, int n, int L, int D, const char *label) {
-    AinrConfig cfg = {0};
-    StreamMemReq req_pcm, req_freq;
-    void *pool_pcm, *pool_freq;
-    AinrCtx *ctx_pcm;
-    AinrFreqCtx *ctx_freq;
-    AinrInfo bi[2];
-    int hop = fft / 2, n_bins = fft / 2 + 1, i;
-    int want_queue = L + D;
-
-    cfg.sr = sr;
-    cfg.fft = fft;
-    cfg.hop_in = n * hop;
-
-    ErbTables erb = erb_tables_synthetic(n_bins, n_erb);
-
-    if (ainr_get_mem_size(&cfg, &req_pcm) != AINR_OK) { fprintf(stderr, "%s: get_mem_size fail\n", label); return 1; }
-    pool_pcm = alloc_aligned((size_t)req_pcm.bytes, req_pcm.alignment);
-    ainr_init_t(&cfg, &erb, pool_pcm, (size_t)req_pcm.bytes, &ctx_pcm, &bi[0]);
-
-    if (ainr_get_mem_size_freq(&cfg, &req_freq) != AINR_OK) { fprintf(stderr, "%s: get_mem_size_freq fail\n", label); return 1; }
-    pool_freq = alloc_aligned((size_t)req_freq.bytes, req_freq.alignment);
-    ainr_init_freq_t(&cfg, &erb, pool_freq, (size_t)req_freq.bytes, &ctx_freq, &bi[1]);
-
-    if (!ctx_pcm || !ctx_freq) { fprintf(stderr, "%s: init fail\n", label); return 1; }
-
-    for (i = 0; i < 2; ++i) {
-        if (bi[i].mask_lookahead != bi[0].mask_lookahead || bi[i].mask_lookahead != L) {
-            fprintf(stderr, "%s: [%d] mask_lookahead %d (PCM family %d), want %d\n", label, i, bi[i].mask_lookahead,
-                    bi[0].mask_lookahead, L);
-            return 1;
-        }
-        if (bi[i].queue_frames != want_queue) {
-            fprintf(stderr, "%s: [%d] queue=%d, want %d\n", label, i, bi[i].queue_frames, want_queue);
-            return 1;
-        }
-    }
-
-    printf("%s: PASS (queue_frames=%d, hop=%d)\n", label, want_queue, hop);
-    free(pool_pcm); free(pool_freq);
-    erb_tables_free(&erb);
-    return 0;
-}
-
-static int test_delay_labeling(void) {
-    int rc = 0;
-    /* 16k/256: L = D = 0 -> queue 0, latency one hop (128): the PCM family's own framing hop only. */
-    rc |= run_delay_labeling(16000, 256, 24, 1, 0, 0, "test_delay_labeling[16k/256]");
-    /* 48k/1024: L = D = 1 -> queue 2, latency 1536 (three hops) -- both lookaheads nonzero. */
-    rc |= run_delay_labeling(48000, 1024, 32, 1, 1, 1, "test_delay_labeling[48k/1024]");
-    /* 16k/256 N=8: queue 0 as for N=1 (a packet adds no delay), the framing hop is the whole latency. */
-    rc |= run_delay_labeling(16000, 256, 24, 8, 0, 0, "test_delay_labeling[16k/256 N=8]");
-    return rc;
-}
-
 int main(void) {
     int rc = 0;
 
@@ -398,7 +335,6 @@ int main(void) {
     rc |= run_family_consistency(48000, 1024, 32, 20, 5, "48k/1024 N=1");
     rc |= test_core_ordering_and_bypass();
     rc |= test_freq_core_matches_pcm_core();
-    rc |= test_delay_labeling();
 
     if (rc) return 1;
     printf("test_ainr_freq: ALL PASS\n");

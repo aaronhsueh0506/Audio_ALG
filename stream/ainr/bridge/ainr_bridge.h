@@ -1,5 +1,5 @@
 /* Sample-rate bridge between a host whose own grid is 8 or 16 kHz and a model that runs on the
- * 48 kHz / 1024 / hop 512 grid (DFN2, DFN3). The bridge holds no model: the caller runs it between
+ * 48 kHz / 1024 / hop 512 grid (DFN2). The bridge holds no model: the caller runs it between
  * "take the model-rate spectra" and "put the enhanced spectrum back". AEC, RES, BF and comfort noise
  * stay on the host grid. Per host hop:
  *   E, P (host spectra) -> iFFT + sqrt-Hann WOLA -> e[n], p[n] (host)
@@ -19,7 +19,7 @@
  * of host samples only when L + 1 is a multiple of 3; every other term is whole, so the exact delay
  * is the floored one plus 0, 1/3 or 2/3 of a sample (ainr_bridge_added_delay_exact()). The resamplers
  * are not an identity (pass-band response applied twice).
- * Post-chain reset of the host (aec_post_reset_serial() moved): the two host-grid synthesis objects
+ * Post-chain reset of the host: the two host-grid synthesis objects
  * (estimate and apply lane) run at the top of ainr_bridge_begin() with no FIFO or lookahead between
  * the spectra and them, so ainr_bridge_reset_synthesis() on that hop, before its begin(), lands on
  * the hop the serial protocol demands. Everything downstream is a continuous time-domain stream and
@@ -36,7 +36,7 @@
  *     }
  *     ainr_bridge_finish(b, out_hop);                      // one host hop out
  * Layer: stream/ (it frames with audiolib's AcStft / AcIstft, which lib/ model cores never do). It
- * embeds no model, so the library DFN2 core, dfn2_stream_*_freq or a DFN3 stream plugs in alike.
+ * embeds no model, so the library DFN2 core or dfn2_stream_*_freq plugs in alike.
  * Memory: static pool with the 32-byte descriptor; no heap after init, no stdio. */
 
 #ifndef AINR_BRIDGE_H

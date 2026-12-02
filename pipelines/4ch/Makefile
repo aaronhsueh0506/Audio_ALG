@@ -77,7 +77,7 @@ ULCNET_STREAM_INC = -I$(STREAM_ULCNET_DIR) -I$(ULCNET_DIR) -I$(STREAM_COMMON_DIR
 # Include paths of every TU that includes ../dfn/dfn_hop.h or ../dfn/dfn_hop_pool.h.
 DFN_HOP_INC = -I$(STREAM_DFN2_DIR) -I$(BRIDGE_DIR) -I$(STREAM_COMMON_DIR) -I$(STREAM_AINR_DIR)
 # The headers ../dfn/dfn_example_args.h includes from stream/ainr.
-DFN_EXAMPLE_AINR_HDRS = $(STREAM_AINR_DIR)/dfn2_grids.h $(STREAM_AINR_DIR)/dfn2_erb_file.h $(STREAM_AINR_DIR)/ainr_product.h
+DFN_EXAMPLE_AINR_HDRS = $(STREAM_AINR_DIR)/dfn2_grids.h $(STREAM_AINR_DIR)/ainr_erb_file.h $(STREAM_AINR_DIR)/ainr_product.h
 
 # DeepFilterNet2 lookahead pair, same knobs and rules as pipelines/Makefile. The DFN2 hop glue, the
 # bridge and the example main take their grid and pair at run time (the config carries a DFN2Grid),
@@ -337,7 +337,7 @@ $(OBJ_DIR)/array_sample_beam.o: array_sample_beam.c array_sample_beam.h | _cfg_g
 $(OBJ_DIR)/ainr_bridge.o: $(BRIDGE_DIR)/ainr_bridge.c $(BRIDGE_DIR)/ainr_bridge.h $(STREAM_COMMON_DIR)/stream_mem.h | _cfg_guard
 	$(CC) $(LIB_CFLAGS) -I$(BRIDGE_DIR) -I$(STREAM_COMMON_DIR) -MD -MP -c -o $@ $<
 
-$(OBJ_DIR)/dfn2_stream.o: $(STREAM_DFN2_DIR)/dfn2_stream.c $(STREAM_DFN2_DIR)/dfn2_stream.h $(STREAM_COMMON_DIR)/stream_mem.h $(STREAM_COMMON_DIR)/stream_run.h $(STREAM_COMMON_DIR)/stream_range.h $(DFN2_DIR)/dfn2_prepost.h | _cfg_guard
+$(OBJ_DIR)/dfn2_stream.o: $(STREAM_DFN2_DIR)/dfn2_stream.c $(STREAM_DFN2_DIR)/dfn2_stream.h $(STREAM_COMMON_DIR)/stream_mem.h $(STREAM_COMMON_DIR)/stream_run.h $(DFN2_DIR)/dfn2_prepost.h | _cfg_guard
 	$(CC) $(LIB_CFLAGS) -I$(STREAM_DFN2_DIR) -I$(STREAM_COMMON_DIR) -MD -MP -c -o $@ $<
 
 $(OBJ_DIR)/dfn2_process.o: $(DFN2_DIR)/dfn2_process.c $(DFN2_DIR)/dfn2_process.h | _cfg_guard
@@ -359,7 +359,7 @@ $(OBJ_DIR)/4ch_aec_bf_dfn_res_main.o: aec_bf_dfn_res/main.c array_sample_driver.
 
 # alignulcnet/main.c and its tests/test_4ch_ulcnet.c compose the unit with the
 # Align-ULCNet model stream.
-$(OBJ_DIR)/ulcnet_stream.o: $(STREAM_ULCNET_DIR)/ulcnet_stream.c $(STREAM_ULCNET_DIR)/ulcnet_stream.h $(STREAM_COMMON_DIR)/stream_mem.h $(STREAM_COMMON_DIR)/stream_range.h $(STREAM_COMMON_DIR)/stream_run.h $(ULCNET_DIR)/ulcnet_prepost.h | _cfg_guard
+$(OBJ_DIR)/ulcnet_stream.o: $(STREAM_ULCNET_DIR)/ulcnet_stream.c $(STREAM_ULCNET_DIR)/ulcnet_stream.h $(STREAM_COMMON_DIR)/stream_mem.h $(STREAM_COMMON_DIR)/stream_run.h $(ULCNET_DIR)/ulcnet_prepost.h | _cfg_guard
 	$(CC) $(LIB_CFLAGS) $(ULCNET_STREAM_INC) -I$(STREAM_COMMON_DIR) -MD -MP -c -o $@ $<
 
 $(OBJ_DIR)/ulcnet_model_io.o: $(ULCNET_DIR)/ulcnet_model_io.c $(ULCNET_DIR)/ulcnet_model_io.h | _cfg_guard

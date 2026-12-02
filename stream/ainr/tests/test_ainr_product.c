@@ -1,6 +1,8 @@
 /* ainr.c bound with -DAINR_PRODUCT_MODEL_ID resolves {sr, fft, hop_in} against that model's grids (-DAINR_TEST_PRODUCT=1 own
  * variant: grids, N 1..64, N = 65 and foreign grids refused; 2 other variant's id: AINR_ERR_MODEL_ID; 3 mask_lookahead 0
- * model, full only). A library-accepted N without a graph_io row is not an error (the rows are the sample's). */
+ * model, full only). ainr_get_graph_info() gives the row of the grid's mask_lookahead at an N with a row (its file, the
+ * model ID, the queue) and AINR_ERR_NO_GRAPH at an N the library accepts without one; a refused config is refused there
+ * with the same code. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -12,13 +14,14 @@
 #include "ainr_test_fixture.h"
 #include "dfn2_grids.h"
 #include "graph_io_dfn2.h"
+#include "../../common/tests/stream_test_work.h"
 
 static int g_fail;
 #define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); ++g_fail; } } while (0)
 
 #if AINR_TEST_PRODUCT == 1 || AINR_TEST_PRODUCT == 3
-/* Init of cfg over tables of its grid with a fresh pool; the info is returned, the context and pool are released. */
-static int init_info(const AinrConfig *cfg, AinrInfo *info) {
+/* Init of cfg over tables of its grid with a fresh pool; the context and pool are released. */
+static int init_ok(const AinrConfig *cfg) {
     StreamMemReq req;
     void *pool = NULL;
     AinrCtx *ctx = NULL;
@@ -30,7 +33,7 @@ static int init_info(const AinrConfig *cfg, AinrInfo *info) {
     if (!grid) return AINR_ERR_GRID;
     erb = erb_tables_synthetic(cfg->fft / 2 + 1, grid->n_erb);
     if (posix_memalign(&pool, req.alignment, (size_t)req.bytes) != 0) exit(1);
-    rc = ainr_init_t(cfg, &erb, pool, (size_t)req.bytes, &ctx, info);
+    rc = ainr_init_t(cfg, &erb, pool, (size_t)req.bytes, &ctx);
     CHECK((rc == AINR_OK) == (ctx != NULL), "init rc=%d with ctx %p", rc, (void *)ctx);
     free(pool);
     erb_tables_free(&erb);
@@ -39,11 +42,12 @@ static int init_info(const AinrConfig *cfg, AinrInfo *info) {
 
 typedef struct GridWant { int sr, fft, mask_lookahead, queue_frames; } GridWant;
 
-/* Every N in 1..64 at the grid: sized and, at the N of the sample table's rows, initialised with the grid's info. */
+/* Every N in 1..64 at the grid: sized; at the N of the table's rows, initialised and given that row as its graph,
+ * elsewhere AINR_ERR_NO_GRAPH. */
 static void check_grid(const GridWant *g, int row_model) {
     AinrConfig cfg = {0};
     StreamMemReq req;
-    AinrInfo bi;
+    AinrGraphInfo gi;
     int n, rows = 0, rc;
     cfg.sr = g->sr;
     cfg.fft = g->fft;
@@ -51,13 +55,23 @@ static void check_grid(const GridWant *g, int row_model) {
         cfg.hop_in = n * (g->fft / 2);
         rc = ainr_get_mem_size(&cfg, &req);
         CHECK(rc == AINR_OK, "%d Hz N %d: get_mem_size rc=%d (%s)", g->sr, n, rc, ainr_status_text(rc));
-        if (graph_io_dfn2_lookup(row_model, g->sr, g->fft, n, g->mask_lookahead)) {
-            ++rows;
-            memset(&bi, 0x5a, sizeof(bi));
-            CHECK(init_info(&cfg, &bi) == AINR_OK, "%d Hz N %d init", g->sr, n);
-            CHECK(bi.mask_lookahead == g->mask_lookahead && bi.queue_frames == g->queue_frames,
-                  "%d Hz N %d: mask_lookahead %d queue_frames %d, want %d / %d", g->sr, n, bi.mask_lookahead,
-                  bi.queue_frames, g->mask_lookahead, g->queue_frames);
+        memset(&gi, 0x5a, sizeof(gi));
+        rc = ainr_get_graph_info(&cfg, &gi);
+        {
+            const GraphIoDfn2Row *row = graph_io_dfn2_lookup(row_model, g->sr, g->fft, n, g->mask_lookahead);
+            if (row) {
+                ++rows;
+                CHECK(init_ok(&cfg) == AINR_OK, "%d Hz N %d init", g->sr, n);
+                CHECK(rc == AINR_OK && stream_test_same_str(gi.file, row->row.file) &&
+                      stream_test_same_str(gi.erb_file, row->erb_file) && gi.frames == n &&
+                      gi.model_id == AINR_PRODUCT_MODEL_ID && gi.queue_frames == g->queue_frames &&
+                      gi.n_bins == g->fft / 2 + 1 && gi.n_erb == (int)row->row.signal[0][3],
+                      "%d Hz N %d: graph info rc %d queue_frames %d, want the mask_lookahead %d row and %d", g->sr, n, rc,
+                      gi.queue_frames, g->mask_lookahead, g->queue_frames);
+            } else {
+                CHECK(rc == AINR_ERR_NO_GRAPH && gi.file == NULL && gi.queue_frames == 0,
+                      "%d Hz N %d: graph info rc %d, want AINR_ERR_NO_GRAPH", g->sr, n, rc);
+            }
         }
     }
     CHECK(rows > 0, "%d Hz: the graph_io table has no row at mask_lookahead %d", g->sr, g->mask_lookahead);
@@ -67,18 +81,19 @@ static void check_grid(const GridWant *g, int row_model) {
 }
 #endif
 
-/* A refused init: the code, ctx NULL, info byte-for-byte as it was. */
+/* A refused config: the code from init (ctx NULL) and from ainr_get_graph_info (info zeroed). */
 static void expect_refused(const AinrConfig *cfg, int want, const char *what) {
     _Alignas(16) static unsigned char pool[64];
-    AinrInfo info, before;
     AinrCtx *ctx = (AinrCtx *)pool;   /* must be cleared */
+    AinrGraphInfo gi;
     int rc;
-    memset(&info, 0x5a, sizeof(info));
-    before = info;
-    rc = ainr_init(cfg, pool, sizeof(pool), &ctx, &info);
+    rc = ainr_init(cfg, pool, sizeof(pool), &ctx);
     CHECK(rc == want, "%s: init rc=%d (%s), want %d", what, rc, ainr_status_text(rc), want);
     CHECK(ctx == NULL, "%s: ctx not NULL after refusal", what);
-    CHECK(memcmp(&info, &before, sizeof(info)) == 0, "%s: info written on refusal", what);
+    memset(&gi, 0x5a, sizeof(gi));
+    rc = ainr_get_graph_info(cfg, &gi);
+    CHECK(rc == want && gi.file == NULL && gi.erb_file == NULL && gi.frames == 0, "%s: graph info rc=%d, want %d", what,
+          rc, want);
 }
 
 int main(void) {

@@ -9,9 +9,7 @@ The build is the model of ``export_onnx.py --mask-only``. Gates:
 * the output of the class is ``noisy * (mask @ erb_inv)`` of the head frame, the
   arithmetic of ``DeepFilterNet2.compose_mask_only`` (the Python reference), with
   and without an attenuation limit, one hop per frame and MASK_LOOKAHEAD hops of
-  latency;
-* a deep-filter lookahead other than 0 is refused by the grid constructor of the
-  mask-only build (``dfn2_grid_make``); a mask lookahead of 2 gives a ring of 3.
+  latency.
 
 The library holds no grid, so the host is run on several: the shipped one
 (config.ini, no override), the 16 kHz and 32 kHz grids of ``dfn2_test_grid.h``
@@ -20,8 +18,8 @@ deployment hands them over: two headerless little-endian float32 files, forward
 bin-major [n_bins][n_erb] and inverse band-major [n_erb][n_bins], written here
 from the model the config builds; the host reads each with an exact-size check
 against its grid. The comparison is against numpy on the same matrices; the
-check is shown to fail on a mask taken one frame off. The grid rules are probed from a program built both
-ways, so the refusal is shown to belong to the mask-only build.
+check is shown to fail on a mask taken one frame off. The grid rules of the mask-only build are
+test_dfn2_grid.py's.
 """
 
 import subprocess
@@ -313,124 +311,3 @@ def test_mask_only_output_is_the_masked_noisy_spectrum(
     # the check can fail: a mask taken one frame off is not within tolerance
     off = _expected(spec, mask, inverse, frames[:-1], atten_db, shift=1)
     assert not np.allclose(got[:-1], off, rtol=1e-5, atol=1e-7)
-
-
-# The grid constructor of the build, probed with its arguments on the command
-# line: prints the status of dfn2_grid_make for (sr, n_fft, n_erb, df_bins,
-# mask_lookahead, df_lookahead), the names of the statuses and the ring.
-_GRID_PROBE = r'''
-#include <stdio.h>
-#include <stdlib.h>
-
-#include "dfn2_grid.h"
-
-int main(int argc, char **argv) {
-    DFN2GridSpec spec = {
-        .df_order = @ORDER@, .frames_per_call = 1,
-    };
-    DFN2Grid g;
-    int status;
-    if (argc != 7) return 2;
-    spec.sample_rate = atoi(argv[1]);
-    spec.n_fft = atoi(argv[2]);
-    spec.n_erb = atoi(argv[3]);
-    spec.df_bins = atoi(argv[4]);
-    spec.mask_lookahead = atoi(argv[5]);
-    spec.df_lookahead = atoi(argv[6]);
-    status = dfn2_grid_make(&g, &spec);
-    printf("%d %d %d %d %s\n", status, DFN2_GRID_OK, DFN2_GRID_ERR_DF_LOOKAHEAD,
-           status == DFN2_GRID_OK ? g.ring : -1, dfn2_grid_status_text(status));
-    return 0;
-}
-'''
-
-
-def _grid_probe_source():
-    values = dfn_pairs.dfn2_spec_values()
-    return _GRID_PROBE.replace('@ORDER@', str(values['df_order']))
-
-
-@pytest.fixture(scope='module')
-def grid_probe(tmp_path_factory):
-    reason = dfn_pairs.require_toolchain()
-    if reason:
-        pytest.skip(reason)
-    lib = dfn_pairs.audio_common_lib()
-    work = tmp_path_factory.mktemp('dfn2_grid_probe')
-    source = work / 'probe.c'
-    source.write_text(_grid_probe_source(), encoding='utf-8')
-    built = {}
-
-    def get(*flags):
-        if flags not in built:
-            exe = work / ('probe%d' % len(built))
-            subprocess.run(
-                ['cc', *dfn_pairs.house_cflags(), *flags, str(source),
-                 str(dfn_pairs.source_path(FAMILY, 'process')), lib, '-lm',
-                 '-o', str(exe)], check=True, capture_output=True)
-
-            def ask(sr, n_fft, n_erb, df_bins, mask, df):
-                done = subprocess.run(
-                    [str(exe)] + [str(v) for v in (sr, n_fft, n_erb, df_bins,
-                                                   mask, df)],
-                    check=True, capture_output=True, text=True)
-                status, ok, df_la, ring = map(int, done.stdout.split()[:4])
-                return status, {'ok': ok, 'df_lookahead': df_la, 'ring': ring}
-            built[flags] = ask
-        return built[flags]
-    return get
-
-
-def test_a_deep_filter_lookahead_is_refused_by_the_mask_only_grid(grid_probe):
-    """In the mask-only build there is no deep filter to look ahead for: the
-    grid constructor refuses a nonzero df_lookahead and accepts 0. The same
-    arguments are accepted by the full build, so the refusal belongs to
-    -DDFN2_MASK_ONLY and the probe can fail."""
-    mask_only = grid_probe('-DDFN2_MASK_ONLY')
-    full = grid_probe()
-    status, names = mask_only(48000, 1024, 32, 96, 1, 0)
-    assert status == names['ok']
-    status, names = mask_only(48000, 1024, 32, 96, 1, 1)
-    assert status == names['df_lookahead'] != names['ok']
-    status, names = full(48000, 1024, 32, 96, 1, 1)
-    assert status == names['ok']
-
-
-def test_the_mask_only_ring_is_the_mask_lookahead_plus_one(grid_probe):
-    """The mask-only state keeps only the noisy ring, mask_lookahead + 1 frames; no size
-    bounds it, so a mask lookahead of 2 is accepted with a ring of 3."""
-    mask_only = grid_probe('-DDFN2_MASK_ONLY')
-    for mask in (0, 1, 2):
-        status, names = mask_only(48000, 1024, 32, 96, mask, 0)
-        assert status == names['ok'] and names['ring'] == mask + 1, (mask, status, names)
-
-
-@pytest.mark.parametrize('process_flags,model_io_flags', [
-    (['-DDFN2_MASK_ONLY'], []),
-    ([], ['-DDFN2_MASK_ONLY']),
-])
-def test_units_built_for_different_variants_do_not_link(
-        tmp_path, process_flags, model_io_flags):
-    """-DDFN2_MASK_ONLY changes the state and boundary structs; a unit built the
-    other way fails to link instead of running a different layout."""
-    reason = dfn_pairs.require_toolchain()
-    if reason:
-        pytest.skip(reason)
-    main = tmp_path / 'main.c'
-    main.write_text('#include "dfn2_model_io.h"\n'
-                    'int main(void) {\n'
-                    '    return dfn2_model_io_push_features(0, 0, 0);\n}\n')
-    objects = []
-    for name, flags in (('dfn2_process', process_flags),
-                        ('dfn2_model_io', model_io_flags)):
-        obj = tmp_path / (name + '.o')
-        subprocess.run(
-            ['cc', *dfn_pairs.house_cflags(), *flags, '-c',
-             str(dfn_pairs.source_path(FAMILY, name.split('_', 1)[1])),
-             '-o', str(obj)], check=True, capture_output=True)
-        objects.append(str(obj))
-    # DFN2_MULTI_FRAME_HOST is defined by dfn2_model_io.c itself only
-    flags = ['cc', *dfn_pairs.house_cflags(), str(main), *objects,
-             dfn_pairs.audio_common_lib(), '-lm', '-o', str(tmp_path / 'exe')]
-    bad = subprocess.run(flags, capture_output=True, text=True)
-    assert bad.returncode != 0 and 'dfn2_variant' in bad.stderr, bad.stderr

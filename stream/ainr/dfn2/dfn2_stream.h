@@ -5,7 +5,7 @@
  * STREAM_WORK_BYPASS). N > 1: one packet of N hops per call and one job at any L, every packet a SUBMIT
  * (dfn2_stream_{pre,post}_process_packet, below); the per-hop entries refuse it.
  *
- *     ctx = dfn2_stream_init(&cfg, pool, pool_bytes);   // cfg.erb_fwd / erb_inv: the grid's tables (dfn2_erb_file.h)
+ *     ctx = dfn2_stream_init(&cfg, pool, pool_bytes);   // cfg.erb_fwd / erb_inv: the grid's tables (ainr_erb_file.h)
  *     while (have a hop of int16 pcm_in) {
  *         DFN2HopIO io;
  *         if (dfn2_stream_pre_process(ctx, pcm_in, &io) != 1) break;   // -1 is a contract error
@@ -60,7 +60,7 @@ typedef struct DFN2StreamConfig {
      * FFT, STFT/ISTFT or PCM buffer; hpf_enable must be 0. 0: both entry families. */
     int      freq_only;
     /* Required by init, borrowed for the stream's life; get_mem_size does not read them. erb_fwd bin-major
-     * [n_bins][n_erb], erb_inv band-major [n_erb][n_bins], as dfn2_erb_file.h loads them. */
+     * [n_bins][n_erb], erb_inv band-major [n_erb][n_bins], as ainr_erb_file.h loads them. */
     const float *erb_fwd;
     const float *erb_inv;
 } DFN2StreamConfig;

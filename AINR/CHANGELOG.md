@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 2026-12-02: `ainr_get_graph_info()`, no `AinrInfo`
+
+- `ainr_get_graph_info(const AinrConfig *, AinrGraphInfo *)` reports, before init and from the same configuration, the graph the product runs: `file` (relative to the sample's model directory), `model_id`, `frames` (N), `ports` (`StreamWiring`, a `peer` per state port), `erb_file`, `n_bins`, `n_erb` and `queue_frames`. A valid configuration without a graph returns `AINR_ERR_NO_GRAPH` (-11); other refusals are those of `ainr_get_mem_size()`, in its order, and `info` is zeroed.
+- `AinrInfo` is removed: `ainr_init(cfg, pool, bytes, &ctx)` and `ainr_init_freq(...)` have no info argument, and the output delay (`queue_frames + 1` model hops) is `AinrGraphInfo.queue_frames`.
+- The ERB loader is `stream/ainr/ainr_erb_file.h` with `ainr_erb_file_load()` (was `dfn2_erb_file.h` / `dfn2_erb_file_load()`); load `gi.erb_file` with `gi.n_bins` / `gi.n_erb` before `ainr_init()`.
+- `StreamMemReq` and `StreamWiring` (with `peer` per port) are in `stream/common/stream_run.h`; `stream_check_ports()` and the new `stream_check_work()` (`STREAM_PORT_ERR_WORK`, -111) in the optional debug checker `stream/common/stream_check.h` (renamed from `stream_bind.h`; its own archive `libstream_check.a`) replace the sample-side graph tables and `GRAPH_IO_CHECK_WORK`, which are library-internal. Rebuild the samples.
+
 ### 2026-11-28: calibration outputs are checked before the run
 
 - A BIN `--output` written with a trailing separator (`calib/x/`) put the graph at `calib/x/.onnx`, which created the directory the final write then refused as existing, after the whole scan. Every calibration writer (`inference.py calib` of DeepVQE-S, Align-ULCNet, DeepFilterNet2/3 and GTCRN, `inference_batch.py calib`, RNNoise-ERB `--dump-calib`, `PTQ/calib_analyze.py analyze --output`) now drops trailing separators and, before any work, refuses a BIN output that exists (a dangling link included) and a file the run also writes (`--onnx`, `--report`; `analyze --out`, `--json`) at the output path or inside a BIN output (`calibration_io.calibration_output`). An NPZ output is still overwritten.

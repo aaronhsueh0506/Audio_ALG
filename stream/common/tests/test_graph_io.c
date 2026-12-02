@@ -1,13 +1,14 @@
-/* graph_io.h alone, over small synthetic rows spelled here (no sample tables, no SDK): row expansion,
- * row lookup, table fit, frame count, state pairing, buffer sizing, the pre -> graph boundary check on
- * two stand-in work structs (StreamWork's member order, and another), and the port check delegated to
- * stream_check_ports(). Each CHECK counts one assertion; the exit status is non-zero on any failure. */
+/* graph_io.h over small synthetic rows spelled here (no model tables, no SDK): row expansion with the state peers,
+ * row lookup, and an expanded row accepted by stream_check's checks (exact device descriptors, a matching work). Each
+ * CHECK counts one assertion; the exit status is non-zero on any failure. */
 
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "graph_io.h"
+#include "stream_check.h"
+#include "stream_test_work.h"
 
 static int g_fail, g_checks;
 #define CHECK(c, ...) do { ++g_checks; if (!(c)) { ++g_fail; printf("FAIL (line %d): ", __LINE__); \
@@ -87,28 +88,13 @@ static int is_zeroed(const GraphIoConfig *c)
     return memcmp(c, &z, sizeof z) == 0;
 }
 
-/* The codes are part of the board samples' log vocabulary: pinned, and clear of the -1xx port codes and the
- * -2xx AIAEC front codes. */
+/* Pinned, and clear of the -1xx port codes and the -2xx front codes. */
 static void test_error_codes(void)
 {
     CHECK(GRAPH_IO_ERR_NULL == -301 && GRAPH_IO_ERR_NO_ROW == -302 && GRAPH_IO_ERR_ROW == -303 &&
-          GRAPH_IO_ERR_COUNT == -304 && GRAPH_IO_ERR_SHAPE == -305 && GRAPH_IO_ERR_INDEX == -306,
-          "GRAPH_IO_ERR_* values");
+          GRAPH_IO_ERR_INDEX == -306, "GRAPH_IO_ERR_* values");
     CHECK(GRAPH_IO_OK == 0, "GRAPH_IO_OK is 0");
-    CHECK(GRAPH_IO_ERR_NULL < STREAM_PORT_ERR_STATE_ZERO_POINT && GRAPH_IO_ERR_INDEX < -299,
-          "below the -1xx and -2xx ranges");
-}
-
-static void test_frames(void)
-{
-    CHECK(graph_io_frames(256, 128) == 1, "N for hop_in 128");
-    CHECK(graph_io_frames(256, 1024) == 8, "N for hop_in 1024");
-    CHECK(graph_io_frames(1024, 512) == 1 && graph_io_frames(1024, 4096) == 8, "N at fft 1024");
-    CHECK(graph_io_frames(256, 129) == 0, "129 is not a multiple of 128");
-    CHECK(graph_io_frames(256, 127) == 0 && graph_io_frames(256, 192) == 0, "non-multiples refused");
-    CHECK(graph_io_frames(256, 0) == 0 && graph_io_frames(256, -128) == 0, "non-positive hop_in");
-    CHECK(graph_io_frames(0, 128) == 0 && graph_io_frames(1, 128) == 0 && graph_io_frames(-256, 128) == 0,
-          "no model hop");
+    CHECK(GRAPH_IO_ERR_NULL < STREAM_PORT_ERR_WORK && GRAPH_IO_ERR_INDEX < -299, "below the -1xx and -2xx ranges");
 }
 
 static void test_expand(void)
@@ -124,16 +110,18 @@ static void test_expand(void)
     CHECK(w->signal_in_count == 2 && w->head_out_count == 3 && w->input_count == 5 && w->output_count == 6,
           "row A counts %d/%d/%d/%d", w->signal_in_count, w->head_out_count, w->input_count, w->output_count);
     for (i = 0; i < ra.signal_count; ++i) {
-        StreamPortShape want = stream_port_shape(ra.signal[i][0], ra.signal[i][1], ra.signal[i][2], ra.signal[i][3]);
-        CHECK(same_shape(&w->inputs[i], &want), "signal %d is input %d", i, i);
+        StreamPortShape want = graph_io_port(ra.signal[i], -1);
+        CHECK(same_shape(&w->inputs[i], &want) && w->inputs[i].peer == -1, "signal %d is input %d, no peer", i, i);
     }
     for (i = 0; i < ra.head_count; ++i) {
-        StreamPortShape want = stream_port_shape(ra.head[i][0], ra.head[i][1], ra.head[i][2], ra.head[i][3]);
-        CHECK(same_shape(&w->outputs[i], &want), "head %d is output %d", i, i);
+        StreamPortShape want = graph_io_port(ra.head[i], -1);
+        CHECK(same_shape(&w->outputs[i], &want) && w->outputs[i].peer == -1, "head %d is output %d, no peer", i, i);
     }
     for (k = 0; k < ra.state_count; ++k) {
-        StreamPortShape want = stream_port_shape(ra.state[k][0], ra.state[k][1], ra.state[k][2], ra.state[k][3]);
+        StreamPortShape want = graph_io_port(ra.state[k], -1);
         CHECK(same_shape(&w->inputs[ra.signal_count + k], &want), "state %d input at signal_count + k", k);
+        CHECK(w->inputs[ra.signal_count + k].peer == ra.head_count + k &&
+              w->outputs[ra.head_count + k].peer == ra.signal_count + k, "state %d ends name each other", k);
         CHECK(same_shape(&w->outputs[ra.head_count + k], &want), "state %d output at head_count + k, same shape", k);
         CHECK(same_shape(&w->inputs[ra.signal_count + k], &w->outputs[ra.head_count + k]), "state %d mirrored", k);
     }
@@ -144,9 +132,10 @@ static void test_expand(void)
           w->input_count == 4 && w->output_count == 2 && same_shape(&w->inputs[3], &w->outputs[1]) &&
           w->inputs[3].h == 5 && w->inputs[3].w == 2, "row B");
     CHECK(graph_io_expand(&rc_, &c) == GRAPH_IO_OK && w->input_count == 1 && w->output_count == 1 &&
-          graph_io_state_count(&c) == 0, "row C without state");
+          w->inputs[0].peer == -1 && w->outputs[0].peer == -1, "row C without state");
     CHECK(graph_io_expand(&rd, &c) == GRAPH_IO_OK && w->input_count == 17 && w->output_count == 15 &&
-          same_shape(&w->inputs[5 + 11], &w->outputs[3 + 11]) && w->inputs[16].h == 12, "row D at the table limits");
+          same_shape(&w->inputs[5 + 11], &w->outputs[3 + 11]) && w->inputs[16].h == 12 &&
+          w->inputs[16].peer == 14 && w->outputs[14].peer == 16, "row D at the table limits");
 
     /* failure zeroes cfg, whatever it held */
     memset(&c, 0x5a, sizeof c);
@@ -253,296 +242,6 @@ static void test_find_row(void)
           "a matched but malformed row is ERR_ROW, cfg zeroed");
 }
 
-static void test_fits(void)
-{
-    GraphIoRow ra = row_a(), rb = row_b();
-    GraphIoConfig a, b, m;
-
-    graph_io_expand(&ra, &a);
-    graph_io_expand(&rb, &b);
-    CHECK(graph_io_fits(&a, 2, 3) == GRAPH_IO_OK, "A fits 2/3");
-    CHECK(graph_io_fits(&a, 5, 3) == GRAPH_IO_OK && graph_io_fits(&a, 2, 5) == GRAPH_IO_OK, "larger tables");
-    CHECK(graph_io_fits(&a, 1, 3) == GRAPH_IO_ERR_ROW, "one signal slot short");
-    CHECK(graph_io_fits(&a, 2, 2) == GRAPH_IO_ERR_ROW, "one head slot short");
-    CHECK(graph_io_fits(&a, 0, 3) == GRAPH_IO_ERR_ROW && graph_io_fits(&a, 2, 0) == GRAPH_IO_ERR_ROW,
-          "zero capacity");
-    CHECK(graph_io_fits(&b, 3, 1) == GRAPH_IO_OK && graph_io_fits(&b, 2, 1) == GRAPH_IO_ERR_ROW,
-          "B needs three signal slots");
-    CHECK(graph_io_fits(NULL, 5, 5) == GRAPH_IO_ERR_NULL, "fits NULL");
-
-    /* a hand-edited wiring that no row can produce */
-    m = a; m.wiring.signal_in_count = 0;
-    CHECK(graph_io_fits(&m, 5, 5) == GRAPH_IO_ERR_ROW, "no signals");
-    m = a; m.wiring.head_out_count = 0;
-    CHECK(graph_io_fits(&m, 5, 5) == GRAPH_IO_ERR_ROW, "no heads");
-    m = a; m.wiring.output_count += 1;
-    CHECK(graph_io_fits(&m, 5, 5) == GRAPH_IO_ERR_ROW, "state counts differ");
-    m = a; m.wiring.input_count = STREAM_MAX_IN_PORTS + 1; m.wiring.output_count = m.wiring.head_out_count + m.wiring.input_count - m.wiring.signal_in_count;
-    CHECK(graph_io_fits(&m, 5, 5) == GRAPH_IO_ERR_ROW, "inputs past the port limit");
-    m = a; m.wiring.input_count = m.wiring.signal_in_count - 1;
-    CHECK(graph_io_fits(&m, 5, 5) == GRAPH_IO_ERR_ROW, "fewer inputs than signals");
-    m = a; m.wiring.output_count = STREAM_MAX_OUT_PORTS + 1; m.wiring.input_count = m.wiring.signal_in_count + m.wiring.output_count - m.wiring.head_out_count;
-    CHECK(graph_io_fits(&m, 5, 5) == GRAPH_IO_ERR_ROW, "outputs past the port limit");
-}
-
-static void test_state_pairing(void)
-{
-    GraphIoRow ra = row_a(), rc_ = row_c(), rd = row_d();
-    GraphIoConfig a, c, d, none;
-    const StreamWiring *w;
-    int k, i;
-
-    graph_io_expand(&ra, &a);
-    graph_io_expand(&rc_, &c);
-    graph_io_expand(&rd, &d);
-    w = &a.wiring;
-
-    CHECK(graph_io_state_count(&a) == 3 && graph_io_state_count(&c) == 0 && graph_io_state_count(&d) == 12,
-          "state counts");
-    for (k = 0; k < 3; ++k) {
-        int in = graph_io_state_in(&a, k), out = graph_io_state_out(&a, k);
-        CHECK(in == 2 + k, "state %d input index %d (signals first)", k, in);
-        CHECK(out == 3 + k, "state %d output index %d (heads first)", k, out);
-        CHECK(graph_io_in_state(&a, in) == k && graph_io_out_state(&a, out) == k, "inverse of state %d", k);
-        CHECK(same_shape(&w->inputs[in], &w->outputs[out]), "state %d pair shapes", k);
-    }
-    CHECK(graph_io_state_in(&a, 3) == -1 && graph_io_state_in(&a, -1) == -1, "state_in range");
-    CHECK(graph_io_state_out(&a, 3) == -1 && graph_io_state_out(&a, -1) == -1, "state_out range");
-    for (i = 0; i < w->signal_in_count; ++i) CHECK(graph_io_in_state(&a, i) == -1, "signal %d is no state", i);
-    for (i = 0; i < w->head_out_count; ++i) CHECK(graph_io_out_state(&a, i) == -1, "head %d is no state", i);
-    CHECK(graph_io_in_state(&a, -1) == -1 && graph_io_in_state(&a, w->input_count) == -1, "in_state range");
-    CHECK(graph_io_out_state(&a, -1) == -1 && graph_io_out_state(&a, w->output_count) == -1, "out_state range");
-    CHECK(graph_io_state_in(&c, 0) == -1 && graph_io_state_out(&c, 0) == -1 && graph_io_in_state(&c, 0) == -1 &&
-          graph_io_out_state(&c, 0) == -1, "a graph without state pairs nothing");
-    CHECK(graph_io_state_in(&d, 11) == 16 && graph_io_state_out(&d, 11) == 14 && graph_io_state_in(&d, 12) == -1,
-          "last state of D");
-
-    CHECK(graph_io_state_count(NULL) == 0 && graph_io_state_in(NULL, 0) == -1 &&
-          graph_io_state_out(NULL, 0) == -1 && graph_io_in_state(NULL, 0) == -1 &&
-          graph_io_out_state(NULL, 0) == -1, "NULL cfg");
-    memset(&none, 0, sizeof none);
-    CHECK(graph_io_state_count(&none) == 0 && graph_io_state_in(&none, 0) == -1 &&
-          graph_io_state_out(&none, 0) == -1, "zeroed cfg");
-}
-
-static void test_bytes(void)
-{
-    GraphIoRow ra = row_a();
-    GraphIoConfig a;
-    size_t e;
-
-    graph_io_expand(&ra, &a);
-    CHECK(graph_io_input_bytes(&a, 0, 4) == 120u * 4u, "signal 0 float bytes");
-    CHECK(graph_io_input_bytes(&a, 0, 1) == 120u && graph_io_input_bytes(&a, 0, 2) == 240u, "int8 / int16 bytes");
-    CHECK(graph_io_input_bytes(&a, 1, 4) == 9u * 4u, "signal 1 bytes");
-    CHECK(graph_io_input_bytes(&a, 4, 4) == 6u * 4u, "last state input bytes");
-    CHECK(graph_io_output_bytes(&a, 0, 4) == 24u * 4u && graph_io_output_bytes(&a, 2, 4) == 14u * 4u, "head bytes");
-    CHECK(graph_io_output_bytes(&a, 5, 4) == 6u * 4u && graph_io_output_bytes(&a, 3, 4) == 30u * 4u, "state output bytes");
-
-    /* bad index, zero element size, NULL */
-    CHECK(graph_io_input_bytes(&a, 5, 4) == 0 && graph_io_input_bytes(&a, -1, 4) == 0 &&
-          graph_io_input_bytes(&a, 0, 0) == 0 && graph_io_input_bytes(NULL, 0, 4) == 0, "input_bytes refusals");
-    CHECK(graph_io_output_bytes(&a, 6, 4) == 0 && graph_io_output_bytes(&a, -1, 4) == 0 &&
-          graph_io_output_bytes(&a, 0, 0) == 0 && graph_io_output_bytes(NULL, 0, 4) == 0, "output_bytes refusals");
-    CHECK(graph_io_input_bytes(&a, 0, 4) != 0, "index 0 is valid, not a refusal");
-
-    /* overflow reports 0, never a wrapped size; the largest exact product is kept */
-    CHECK(graph_io_input_bytes(&a, 0, (size_t)-1) == 0 && graph_io_output_bytes(&a, 0, (size_t)-1) == 0,
-          "elements * SIZE_MAX overflows");
-    e = a.wiring.inputs[0].elements;                     /* 120 */
-    CHECK(graph_io_input_bytes(&a, 0, (size_t)-1 / e) == e * ((size_t)-1 / e), "largest exact product kept");
-    CHECK(graph_io_input_bytes(&a, 0, (size_t)-1 / e + 1) == 0, "one past the largest product");
-    e = a.wiring.outputs[0].elements;                    /* 24 */
-    CHECK(graph_io_output_bytes(&a, 0, (size_t)-1 / e) == e * ((size_t)-1 / e) &&
-          graph_io_output_bytes(&a, 0, (size_t)-1 / e + 1) == 0, "output bytes at the limit");
-    a.wiring.inputs[0].elements = 1;
-    CHECK(graph_io_input_bytes(&a, 0, (size_t)-1) == (size_t)-1, "1 * SIZE_MAX is exact");
-}
-
-typedef struct { const float *data; size_t elements; unsigned int w, h, c, b; } StandInIn;
-typedef struct { float *data; size_t elements; unsigned int w, h, c, b; } StandInOut;
-
-/* A work in StreamWork's member order (counts after the arrays). One spare input slot, so a count one above the
- * widest row still indexes inside the struct. */
-typedef struct { StandInIn inputs[GRAPH_IO_MAX_SIGNALS + 1]; int input_count;
-                 StandInOut outputs[GRAPH_IO_MAX_HEADS]; int output_count; } WorkX;
-
-/* A work in another member order, with extra members and larger arrays. */
-typedef struct { int input_count; int output_count; unsigned long long block_id;
-                 StandInIn inputs[8]; StandInOut outputs[8]; } WorkY;
-
-static float g_buf[4];
-
-static void fill_x(const GraphIoConfig *c, WorkX *wk)
-{
-    const StreamWiring *w = &c->wiring;
-    int i;
-    memset(wk, 0, sizeof *wk);
-    wk->input_count = w->signal_in_count;
-    for (i = 0; i < w->signal_in_count; ++i) {
-        wk->inputs[i].data = g_buf; wk->inputs[i].elements = w->inputs[i].elements;
-        wk->inputs[i].b = w->inputs[i].b; wk->inputs[i].c = w->inputs[i].c;
-        wk->inputs[i].h = w->inputs[i].h; wk->inputs[i].w = w->inputs[i].w;
-    }
-    wk->output_count = w->head_out_count;
-    for (i = 0; i < w->head_out_count; ++i) {
-        wk->outputs[i].data = g_buf; wk->outputs[i].elements = w->outputs[i].elements;
-        wk->outputs[i].b = w->outputs[i].b; wk->outputs[i].c = w->outputs[i].c;
-        wk->outputs[i].h = w->outputs[i].h; wk->outputs[i].w = w->outputs[i].w;
-    }
-}
-
-static void fill_y(const GraphIoConfig *c, WorkY *wk)
-{
-    WorkX x;
-    int i;
-    fill_x(c, &x);
-    memset(wk, 0, sizeof *wk);
-    wk->input_count = x.input_count; wk->output_count = x.output_count; wk->block_id = 7;
-    for (i = 0; i < x.input_count; ++i) wk->inputs[i] = x.inputs[i];
-    for (i = 0; i < x.output_count; ++i) wk->outputs[i] = x.outputs[i];
-}
-
-static void test_check_counts_and_tensors(void)
-{
-    GraphIoRow ra = row_a();
-    GraphIoConfig a;
-    graph_io_expand(&ra, &a);
-    CHECK(graph_io_check_counts(&a, 2, 3) == GRAPH_IO_OK, "counts match");
-    CHECK(graph_io_check_counts(&a, 3, 3) == GRAPH_IO_ERR_COUNT && graph_io_check_counts(&a, 1, 3) == GRAPH_IO_ERR_COUNT,
-          "signal count off by one either way");
-    CHECK(graph_io_check_counts(&a, 2, 4) == GRAPH_IO_ERR_COUNT && graph_io_check_counts(&a, 2, 2) == GRAPH_IO_ERR_COUNT,
-          "head count off by one either way");
-    CHECK(graph_io_check_counts(&a, 5, 6) == GRAPH_IO_ERR_COUNT, "state-inclusive counts are not the work's counts");
-    CHECK(graph_io_check_counts(&a, 3, 2) == GRAPH_IO_ERR_COUNT && graph_io_check_counts(&a, 0, 0) == GRAPH_IO_ERR_COUNT,
-          "swapped / empty counts");
-    CHECK(graph_io_check_counts(NULL, 2, 3) == GRAPH_IO_ERR_NULL, "check_counts NULL");
-
-    /* input 0 = [2,3,4,5], 120 elements */
-    CHECK(graph_io_check_input(&a, 0, g_buf, 120, 2, 3, 4, 5) == GRAPH_IO_OK, "input 0 exact");
-    CHECK(graph_io_check_input(&a, 1, g_buf, 9, 1, 1, 1, 9) == GRAPH_IO_OK, "input 1 exact");
-    CHECK(graph_io_check_input(&a, 0, g_buf, 121, 2, 3, 4, 5) == GRAPH_IO_ERR_SHAPE, "one element more");
-    CHECK(graph_io_check_input(&a, 0, g_buf, 119, 2, 3, 4, 5) == GRAPH_IO_ERR_SHAPE, "one element fewer");
-    /* each axis alone wrong, element count right: the axes are compared, not only the product */
-    CHECK(graph_io_check_input(&a, 0, g_buf, 120, 3, 3, 4, 5) == GRAPH_IO_ERR_SHAPE, "b alone");
-    CHECK(graph_io_check_input(&a, 0, g_buf, 120, 2, 4, 4, 5) == GRAPH_IO_ERR_SHAPE, "c alone");
-    CHECK(graph_io_check_input(&a, 0, g_buf, 120, 2, 3, 5, 5) == GRAPH_IO_ERR_SHAPE, "h alone");
-    CHECK(graph_io_check_input(&a, 0, g_buf, 120, 2, 3, 4, 6) == GRAPH_IO_ERR_SHAPE, "w alone");
-    CHECK(graph_io_check_input(&a, 0, g_buf, 120, 2, 3, 5, 4) == GRAPH_IO_ERR_SHAPE, "h <-> w, same element count");
-    CHECK(graph_io_check_input(&a, 0, g_buf, 120, 3, 2, 4, 5) == GRAPH_IO_ERR_SHAPE, "b <-> c, same element count");
-    CHECK(graph_io_check_input(&a, 0, g_buf, 9, 1, 1, 1, 9) == GRAPH_IO_ERR_SHAPE, "input 1's tensor in slot 0");
-    CHECK(graph_io_check_input(&a, 1, g_buf, 120, 2, 3, 4, 5) == GRAPH_IO_ERR_SHAPE, "input 0's tensor in slot 1");
-    CHECK(graph_io_check_input(&a, 0, NULL, 120, 2, 3, 4, 5) == GRAPH_IO_ERR_NULL, "no data");
-    CHECK(graph_io_check_input(&a, 0, NULL, 1, 1, 1, 1, 1) == GRAPH_IO_ERR_NULL, "no data, wrong shape: NULL");
-    CHECK(graph_io_check_input(&a, 2, g_buf, 30, 1, 2, 3, 5) == GRAPH_IO_ERR_INDEX, "state 0's input is not a signal");
-    CHECK(graph_io_check_input(&a, a.wiring.signal_in_count, g_buf, 30, 1, 2, 3, 5) == GRAPH_IO_ERR_INDEX,
-          "index == signal_in_count");
-    CHECK(graph_io_check_input(&a, -1, g_buf, 120, 2, 3, 4, 5) == GRAPH_IO_ERR_INDEX, "negative index");
-    CHECK(graph_io_check_input(NULL, 0, g_buf, 120, 2, 3, 4, 5) == GRAPH_IO_ERR_NULL, "check_input NULL cfg");
-
-    /* output 0 = [1,2,3,4], 24; output 2 = [1,1,2,7], 14 */
-    CHECK(graph_io_check_output(&a, 0, g_buf, 24, 1, 2, 3, 4) == GRAPH_IO_OK, "output 0 exact");
-    CHECK(graph_io_check_output(&a, 2, g_buf, 14, 1, 1, 2, 7) == GRAPH_IO_OK, "output 2 exact (last head)");
-    CHECK(graph_io_check_output(&a, 0, g_buf, 25, 1, 2, 3, 4) == GRAPH_IO_ERR_SHAPE &&
-          graph_io_check_output(&a, 0, g_buf, 23, 1, 2, 3, 4) == GRAPH_IO_ERR_SHAPE, "output element count");
-    CHECK(graph_io_check_output(&a, 0, g_buf, 24, 2, 2, 3, 4) == GRAPH_IO_ERR_SHAPE, "output b alone");
-    CHECK(graph_io_check_output(&a, 0, g_buf, 24, 1, 3, 3, 4) == GRAPH_IO_ERR_SHAPE, "output c alone");
-    CHECK(graph_io_check_output(&a, 0, g_buf, 24, 1, 2, 4, 4) == GRAPH_IO_ERR_SHAPE, "output h alone");
-    CHECK(graph_io_check_output(&a, 0, g_buf, 24, 1, 2, 3, 5) == GRAPH_IO_ERR_SHAPE, "output w alone");
-    CHECK(graph_io_check_output(&a, 0, g_buf, 24, 1, 2, 4, 3) == GRAPH_IO_ERR_SHAPE, "output h <-> w");
-    CHECK(graph_io_check_output(&a, 0, g_buf, 24, 1, 3, 2, 4) == GRAPH_IO_ERR_SHAPE, "output c <-> h");
-    CHECK(graph_io_check_output(&a, 0, NULL, 24, 1, 2, 3, 4) == GRAPH_IO_ERR_NULL, "output without data");
-    CHECK(graph_io_check_output(&a, 3, g_buf, 30, 1, 2, 3, 5) == GRAPH_IO_ERR_INDEX, "state 0's output is not a head");
-    CHECK(graph_io_check_output(&a, a.wiring.head_out_count, g_buf, 14, 1, 1, 2, 7) == GRAPH_IO_ERR_INDEX,
-          "index == head_out_count");
-    CHECK(graph_io_check_output(&a, -1, g_buf, 24, 1, 2, 3, 4) == GRAPH_IO_ERR_INDEX, "negative head index");
-    CHECK(graph_io_check_output(NULL, 0, g_buf, 24, 1, 2, 3, 4) == GRAPH_IO_ERR_NULL, "check_output NULL cfg");
-}
-
-/* The macro over both stand-in work types. */
-#define WORK_CASES(WORK, FILL) do {                                                                          \
-    GraphIoConfig cs[4]; GraphIoRow rows[4]; int r, i, rc, ax;                                         \
-    WORK wk;                                                                                                 \
-    rows[0] = row_a(); rows[1] = row_b(); rows[2] = row_c(); rows[3] = row_d();                              \
-    for (r = 0; r < 4; ++r) graph_io_expand(&rows[r], &cs[r]);                                           \
-    for (r = 0; r < 4; ++r) {                                                                                \
-        const GraphIoConfig *c = &cs[r];                                                                  \
-        FILL(c, &wk); GRAPH_IO_CHECK_WORK(rc, c, &wk);                                                   \
-        CHECK(rc == GRAPH_IO_OK, #WORK " row %d matching work rc %d", r, rc);                            \
-        FILL(c, &wk); wk.input_count += 1; GRAPH_IO_CHECK_WORK(rc, c, &wk);                              \
-        CHECK(rc == GRAPH_IO_ERR_COUNT, #WORK " row %d one signal too many rc %d", r, rc);               \
-        FILL(c, &wk); wk.input_count -= 1; GRAPH_IO_CHECK_WORK(rc, c, &wk);                              \
-        CHECK(rc == GRAPH_IO_ERR_COUNT, #WORK " row %d one signal short rc %d", r, rc);                  \
-        FILL(c, &wk); wk.output_count += 1; GRAPH_IO_CHECK_WORK(rc, c, &wk);                             \
-        CHECK(rc == GRAPH_IO_ERR_COUNT, #WORK " row %d one head too many rc %d", r, rc);                 \
-        FILL(c, &wk); wk.output_count -= 1; GRAPH_IO_CHECK_WORK(rc, c, &wk);                             \
-        CHECK(rc == GRAPH_IO_ERR_COUNT, #WORK " row %d one head short rc %d", r, rc);                    \
-        FILL(c, &wk); wk.input_count = 0; wk.output_count = 0; GRAPH_IO_CHECK_WORK(rc, c, &wk);          \
-        CHECK(rc == GRAPH_IO_ERR_COUNT, #WORK " row %d empty work rc %d", r, rc);                        \
-        FILL(c, &wk); wk.input_count += 1; wk.inputs[wk.input_count - 1].data = NULL;                        \
-        GRAPH_IO_CHECK_WORK(rc, c, &wk);                                                                 \
-        CHECK(rc == GRAPH_IO_ERR_COUNT, #WORK " row %d counts are checked before tensors rc %d", r, rc);\
-        for (i = 0; i < c->wiring.signal_in_count; ++i) {                                                    \
-            unsigned int *axes[4];                                                                           \
-            FILL(c, &wk); wk.inputs[i].elements += 1; GRAPH_IO_CHECK_WORK(rc, c, &wk);                   \
-            CHECK(rc == GRAPH_IO_ERR_SHAPE, #WORK " row %d signal %d one element more rc %d", r, i, rc);\
-            FILL(c, &wk); wk.inputs[i].elements -= 1; GRAPH_IO_CHECK_WORK(rc, c, &wk);                   \
-            CHECK(rc == GRAPH_IO_ERR_SHAPE, #WORK " row %d signal %d one element fewer rc %d", r, i, rc);\
-            FILL(c, &wk); wk.inputs[i].data = NULL; GRAPH_IO_CHECK_WORK(rc, c, &wk);                     \
-            CHECK(rc == GRAPH_IO_ERR_NULL, #WORK " row %d signal %d no data rc %d", r, i, rc);           \
-            for (ax = 0; ax < 4; ++ax) {                                                                     \
-                FILL(c, &wk);                                                                                \
-                axes[0] = &wk.inputs[i].b; axes[1] = &wk.inputs[i].c;                                        \
-                axes[2] = &wk.inputs[i].h; axes[3] = &wk.inputs[i].w;                                        \
-                *axes[ax] += 1;   /* element count unchanged */                                              \
-                GRAPH_IO_CHECK_WORK(rc, c, &wk);                                                         \
-                CHECK(rc == GRAPH_IO_ERR_SHAPE, #WORK " row %d signal %d axis %d alone rc %d", r, i, ax, rc);\
-            }                                                                                                \
-        }                                                                                                    \
-        for (i = 0; i < c->wiring.head_out_count; ++i) {                                                     \
-            unsigned int *axes[4];                                                                           \
-            FILL(c, &wk); wk.outputs[i].elements += 1; GRAPH_IO_CHECK_WORK(rc, c, &wk);                  \
-            CHECK(rc == GRAPH_IO_ERR_SHAPE, #WORK " row %d head %d one element more rc %d", r, i, rc);  \
-            FILL(c, &wk); wk.outputs[i].elements -= 1; GRAPH_IO_CHECK_WORK(rc, c, &wk);                  \
-            CHECK(rc == GRAPH_IO_ERR_SHAPE, #WORK " row %d head %d one element fewer rc %d", r, i, rc); \
-            FILL(c, &wk); wk.outputs[i].data = NULL; GRAPH_IO_CHECK_WORK(rc, c, &wk);                    \
-            CHECK(rc == GRAPH_IO_ERR_NULL, #WORK " row %d head %d no data rc %d", r, i, rc);             \
-            for (ax = 0; ax < 4; ++ax) {                                                                     \
-                FILL(c, &wk);                                                                                \
-                axes[0] = &wk.outputs[i].b; axes[1] = &wk.outputs[i].c;                                      \
-                axes[2] = &wk.outputs[i].h; axes[3] = &wk.outputs[i].w;                                      \
-                *axes[ax] += 1;                                                                              \
-                GRAPH_IO_CHECK_WORK(rc, c, &wk);                                                         \
-                CHECK(rc == GRAPH_IO_ERR_SHAPE, #WORK " row %d head %d axis %d alone rc %d", r, i, ax, rc);\
-            }                                                                                                \
-        }                                                                                                    \
-    }                                                                                                        \
-    /* A: tensors in each other's slots, and the first mismatch wins (inputs before outputs) */              \
-    FILL(&cs[0], &wk); { StandInIn t = wk.inputs[0]; wk.inputs[0] = wk.inputs[1]; wk.inputs[1] = t; }         \
-    GRAPH_IO_CHECK_WORK(rc, &cs[0], &wk);                                                                \
-    CHECK(rc == GRAPH_IO_ERR_SHAPE, #WORK " swapped signal slots rc %d", rc);                            \
-    FILL(&cs[0], &wk); { StandInOut t = wk.outputs[0]; wk.outputs[0] = wk.outputs[2]; wk.outputs[2] = t; }   \
-    GRAPH_IO_CHECK_WORK(rc, &cs[0], &wk);                                                                \
-    CHECK(rc == GRAPH_IO_ERR_SHAPE, #WORK " swapped head slots rc %d", rc);                              \
-    FILL(&cs[0], &wk); wk.inputs[1].elements += 1; wk.outputs[0].data = NULL;                                \
-    GRAPH_IO_CHECK_WORK(rc, &cs[0], &wk);                                                                \
-    CHECK(rc == GRAPH_IO_ERR_SHAPE, #WORK " input mismatch reported before the head's rc %d", rc);       \
-    FILL(&cs[0], &wk); wk.inputs[0].data = NULL; wk.inputs[1].elements += 1;                                 \
-    GRAPH_IO_CHECK_WORK(rc, &cs[0], &wk);                                                                \
-    CHECK(rc == GRAPH_IO_ERR_NULL, #WORK " first mismatch wins rc %d", rc);                              \
-    /* the work's state slots are not part of the work: a cfg with states accepts exactly the signals */    \
-    FILL(&cs[0], &wk); wk.input_count = cs[0].wiring.input_count;                                            \
-    GRAPH_IO_CHECK_WORK(rc, &cs[0], &wk);                                                                \
-    CHECK(rc == GRAPH_IO_ERR_COUNT, #WORK " state-inclusive input count refused rc %d", rc);             \
-    CHECK(graph_io_check_counts(NULL, 1, 1) == GRAPH_IO_ERR_NULL, "NULL cfg");                       \
-} while (0)
-
-static void test_check_work(void)
-{
-    WORK_CASES(WorkX, fill_x);
-    WORK_CASES(WorkY, fill_y);
-}
-
 /* Device descriptors that describe a shape list exactly: float32, contiguous, capacity = tensor. */
 static void descs_of(const StreamPortShape *p, int n, StreamDeviceDesc *d)
 {
@@ -558,90 +257,38 @@ static void descs_of(const StreamPortShape *p, int n, StreamDeviceDesc *d)
     }
 }
 
-static void test_check_ports(void)
+/* Every synthetic row, expanded, is a wiring stream_check accepts: its exact ports pass stream_check_ports() and a work
+ * of its signals and heads passes stream_check_work(). */
+static void test_checker_accepts(void)
 {
-    GraphIoRow ra = row_a(), rc_ = row_c();
-    GraphIoConfig a, c;
-    const StreamWiring *w;
-    StreamDeviceDesc din[STREAM_MAX_IN_PORTS], dout[STREAM_MAX_OUT_PORTS], keep;
+    static float buf[1];
+    GraphIoRow rows[4];
+    StreamDeviceDesc din[STREAM_MAX_IN_PORTS], dout[STREAM_MAX_OUT_PORTS];
     char msg[160];
-    int i;
+    int r;
 
-    graph_io_expand(&ra, &a);
-    graph_io_expand(&rc_, &c);
-    w = &a.wiring;
-    descs_of(w->inputs, w->input_count, din);
-    descs_of(w->outputs, w->output_count, dout);
-
-    msg[0] = 'x';
-    CHECK(graph_io_check_ports(&a, din, w->input_count, dout, w->output_count, msg, sizeof msg) == STREAM_PORT_OK,
-          "exact ports: %s", msg);
-    CHECK(graph_io_check_ports(&a, din, w->input_count, dout, w->output_count, NULL, 0) == STREAM_PORT_OK,
-          "msg may be NULL");
-    msg[0] = '\0';
-    CHECK(graph_io_check_ports(&a, din, w->input_count - 1, dout, w->output_count, msg, sizeof msg) ==
-          STREAM_PORT_ERR_IN_COUNT && msg[0] != '\0', "one input short, with a reason");
-    CHECK(graph_io_check_ports(&a, din, w->input_count, dout, w->output_count + 1, msg, sizeof msg) ==
-          STREAM_PORT_ERR_OUT_COUNT, "one output too many");
-
-    /* counts are the wiring's, the work's signal counts are not: a graph with only signals fails here */
-    CHECK(graph_io_check_ports(&a, din, w->signal_in_count, dout, w->head_out_count, msg, sizeof msg) ==
-          STREAM_PORT_ERR_IN_COUNT, "signals-only port lists refused");
-
-    /* the first signal has two non-unit, distinct axes: swap them with the same element count */
-    keep = din[0];
-    din[0].h = keep.w; din[0].w = keep.h;
-    din[0].line_ofs = (uint64_t)din[0].w * 4u; din[0].channel_ofs = din[0].line_ofs * din[0].h;
-    din[0].batch_ofs = din[0].channel_ofs * din[0].c;
-    CHECK(graph_io_check_ports(&a, din, w->input_count, dout, w->output_count, msg, sizeof msg) ==
-          STREAM_PORT_ERR_AXES, "axes swapped on signal 0");
-    din[0] = keep;
-
-    i = graph_io_state_in(&a, 0);
-    din[i].capacity_bytes -= 4u;
-    CHECK(graph_io_check_ports(&a, din, w->input_count, dout, w->output_count, msg, sizeof msg) ==
-          STREAM_PORT_ERR_CAPACITY, "state buffer one element short");
-    din[i].capacity_bytes += 4u;
-
-    i = graph_io_state_out(&a, 2);
-    keep = dout[i];
-    dout[i].w += 1u; dout[i].line_ofs += 4u; dout[i].capacity_bytes += 4096u * 4096u;
-    CHECK(graph_io_check_ports(&a, din, w->input_count, dout, w->output_count, msg, sizeof msg) != STREAM_PORT_OK,
-          "state output differs from its input");
-    dout[i] = keep;
-
-    keep = dout[0];
-    dout[0].elem_bits = 12;
-    CHECK(graph_io_check_ports(&a, din, w->input_count, dout, w->output_count, msg, sizeof msg) ==
-          STREAM_PORT_ERR_FORMAT, "unsupported element format on a head");
-    dout[0] = keep;
-
-    CHECK(graph_io_check_ports(&a, din, w->input_count, dout, w->output_count, msg, sizeof msg) == STREAM_PORT_OK,
-          "restored");
-    CHECK(graph_io_check_ports(NULL, din, w->input_count, dout, w->output_count, msg, sizeof msg) == STREAM_PORT_ERR_NULL,
-          "NULL cfg");
-    CHECK(graph_io_check_ports(&a, NULL, w->input_count, dout, w->output_count, msg, sizeof msg) == STREAM_PORT_ERR_NULL,
-          "NULL descriptor array");
-
-    descs_of(c.wiring.inputs, c.wiring.input_count, din);
-    descs_of(c.wiring.outputs, c.wiring.output_count, dout);
-    CHECK(graph_io_check_ports(&c, din, 1, dout, 1, msg, sizeof msg) == STREAM_PORT_OK, "graph without state");
-    CHECK(graph_io_check_ports(&c, din, 2, dout, 1, msg, sizeof msg) == STREAM_PORT_ERR_IN_COUNT, "extra input");
+    rows[0] = row_a(); rows[1] = row_b(); rows[2] = row_c(); rows[3] = row_d();
+    for (r = 0; r < 4; ++r) {
+        GraphIoConfig c;
+        StreamWork work;
+        const StreamWiring *w = &c.wiring;
+        CHECK(graph_io_expand(&rows[r], &c) == GRAPH_IO_OK, "row %d expands", r);
+        descs_of(w->inputs, w->input_count, din);
+        descs_of(w->outputs, w->output_count, dout);
+        CHECK(stream_check_ports(w, din, w->input_count, dout, w->output_count, msg, sizeof msg) == STREAM_PORT_OK,
+              "row %d: exact ports: %s", r, msg);
+        stream_test_fill_work(w, buf, buf, &work);
+        CHECK(stream_check_work(w, &work) == STREAM_PORT_OK, "row %d: matching work", r);
+    }
 }
 
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_error_codes();
-    test_frames();
     test_expand();
     test_find_row();
-    test_fits();
-    test_state_pairing();
-    test_bytes();
-    test_check_counts_and_tensors();
-    test_check_work();
-    test_check_ports();
+    test_checker_accepts();
     printf("test_graph_io: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

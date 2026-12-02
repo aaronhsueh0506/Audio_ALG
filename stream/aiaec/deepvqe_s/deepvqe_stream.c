@@ -10,7 +10,6 @@
 #include "audio_stft.h"
 #include "utility/mem_align.h"
 #include "stream_mem.h"
-#include "stream_range.h"
 #include "stream_run.h"
 
 struct DeepVqeStream {

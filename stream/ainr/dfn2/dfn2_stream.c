@@ -9,7 +9,6 @@
 #include "audio_stft.h"
 #include "utility/mem_align.h"
 #include "stream_mem.h"
-#include "stream_range.h"
 #include "stream_run.h"
 
 #define DFN2_STREAM_ALIGN DFN2_STREAM_ALIGNMENT

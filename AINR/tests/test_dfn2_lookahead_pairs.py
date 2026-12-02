@@ -521,24 +521,3 @@ def test_the_grid_flag_reaches_the_suite(suite_runs, pair, suite):
     assert len(set(digests.values())) == len(digests), digests
 
 
-@pytest.mark.parametrize('std', ['c11', 'gnu99'])
-@pytest.mark.parametrize('pair', [(3, 0), (3, 3), (-1, 0), (0, -1), (1, 5),
-                                  (2, 5)])
-def test_dfn2_grid_refuses_pairs_the_trainer_would_not_accept(
-        tmp_path, audio_common_lib, pair, std):
-    """The library carries no pair, so the range check is
-    ``dfn2_grid_make``'s, at run time, and it holds in every language mode (the
-    integration build is gnu99): a mask lookahead outside 0..2 is
-    ERR_MASK_LOOKAHEAD, a deep-filter lookahead outside 0..4 is
-    ERR_DF_LOOKAHEAD, and the grid is left untouched. The shipped pair builds
-    and validates."""
-    codes = dfn_pairs.dfn2_status_codes()
-    exe = dfn_pairs.build_dfn2_grid_probe(tmp_path, std)
-    result = dfn_pairs.run_dfn2_grid_probe(exe)
-    status, _, _, untouched, text = result[pair]
-    expected = ('ERR_MASK_LOOKAHEAD' if not 0 <= pair[0] <= 2
-                else 'ERR_DF_LOOKAHEAD')
-    assert status == codes[expected], (pair, status, text)
-    assert untouched
-    assert result[SHIPPED_PAIR][0] == codes['OK']
-    assert result[SHIPPED_PAIR][2] == codes['OK']   # dfn2_grid_validate
