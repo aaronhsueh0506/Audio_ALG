@@ -1,7 +1,7 @@
 /* stream_check_ports(): the opened-graph check shared by ainr and aiaec, with synthetic device
  * descriptors (no SDK, no accelerator) over synthetic wirings shaped like the graphs it serves:
  * DFN2 full (2 signals + 2 states / 3 heads + 2 states), DFN2 lite (2 + 1 / 1 + 1), DeepVQE-S
- * (2 + 15 / 1 + 15), Align-ULCNet (4 or 5 + 4 / 1 + 4; frame_reset is the last signal at N > 1).
+ * (2 + 16 / 1 + 16), Align-ULCNet (4 or 5 + 4 / 1 + 4; frame_reset is the last signal at N > 1).
  * The valid set is derived from the wiring itself (ONNX [b,c,h,w] -> the SDK's w,h,c,b, contiguous)
  * and every defect is one edit of that set; each must be refused with its own code and a message
  * naming the port by position. */
@@ -398,7 +398,7 @@ int main(void) {
     build_dfn2(&w, 0, 1, 96);
     CHECK(w.signal_in_count == 2 && w.head_out_count == 1 && w.input_count == 3 && w.output_count == 2, "dfn2 lite counts");
     build_deepvqe(&w, 1, 129);
-    CHECK(w.signal_in_count == 2 && w.head_out_count == 1 && w.input_count == 17 && w.output_count == 16, "deepvqe_s counts");
+    CHECK(w.signal_in_count == 2 && w.head_out_count == 1 && w.input_count == 18 && w.output_count == 17, "deepvqe_s counts");
     build_align(&w, 1, 129);
     CHECK(w.signal_in_count == 4 && w.head_out_count == 1 && w.input_count == 8 && w.output_count == 5, "align N=1 counts");
     build_align(&w, 4, 257);

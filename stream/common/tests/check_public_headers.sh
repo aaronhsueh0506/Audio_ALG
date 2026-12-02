@@ -23,7 +23,6 @@ cat > "$HDR" <<'EOF'
 #include "dfn2_erb_file.h"
 #include "graph_io_deepvqes.h"
 #include "graph_io_alignulcnet.h"
-#include "deepvqe_ccm_up_file.h"
 EOF
 
 mangled() { # $1 = nm -u output: 0 when it holds a C++-mangled symbol

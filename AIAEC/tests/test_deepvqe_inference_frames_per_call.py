@@ -19,7 +19,7 @@ import torch
 from AIAEC.DeepVQE_S import DeepVQES
 from AIAEC.DeepVQE_S import inference as dv_inference
 from AIAEC.aiaec_common import SignalGrid
-from AIAEC._streaming_export import DeepVqeHostTail, _build, export_graph, host_signal_inputs
+from AIAEC._streaming_export import _build, export_graph, host_signal_inputs
 
 SR, N_FFT, HOP = 16000, 256, 128
 GRID = SignalGrid(SR, N_FFT, N_FFT, HOP)
@@ -106,10 +106,8 @@ def _frames():
 
 
 def _graph_packets(session, wrapper, model, names, state, mic, far, n):
-    """Taps of every real frame, one graph call per packet (zero-completed tail): the graph's head goes through the
-    host's ccm_up conv (DeepVqeHostTail), which sees the real frames only."""
+    """Taps of every real frame, one graph call per packet (zero-completed tail)."""
     frames = mic.shape[1]
-    tail = DeepVqeHostTail(wrapper.host_tail_weight, GRID.n_freqs)
     taps, calls = [], 0
     for start in range(0, frames, n):
         real = min(n, frames - start)
@@ -123,7 +121,7 @@ def _graph_packets(session, wrapper, model, names, state, mic, far, n):
         feed = {'mic': mic_in.numpy(), 'far': far_in.numpy()}
         feed.update({k: v.numpy() for k, v in zip(names, state)})
         outputs = session.run(None, feed)
-        taps.append(tail.step(torch.from_numpy(outputs[0][:, :, :real])).numpy())
+        taps.append(outputs[0][:, :real])
         state = tuple(torch.from_numpy(o) for o in outputs[1:])
         calls += 1
     return np.concatenate(taps, axis=1), calls

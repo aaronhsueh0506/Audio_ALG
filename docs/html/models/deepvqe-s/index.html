@@ -10,7 +10,7 @@
 <nav aria-label="導覽"><a href="../../index.html">Audio_ALG</a> / <a href="../index.html">模型開發與部署</a></nav>
 <main>
 <h1>DeepVQE-S</h1>
-<p>輸入是原始 mic 與 far 的 int16 PCM，兩路每次各 <code>hop_in</code> 個樣本。SDK 做雙路分析；加速器上的 graph 止於模型最後一個 conv（ccm_up）的輸入，函式庫在 CPU 跑這個 conv 得到複數濾波 taps，套在 mic 的頻譜歷史，再合成單路 int16 PCM。客戶只設三個值：<code>sr</code>、<code>fft</code>、<code>hop_in</code>。每包張數 N = <code>hop_in / (fft / 2)</code>，grid 與其餘參數由產品的 catalog 決定，graph 檔由 sample 的 <code>graph_io</code> 表決定；介面在 <a href="../../../../stream/aiaec/aiaec.h">aiaec.h</a>。</p>
+<p>輸入是原始 mic 與 far 的 int16 PCM，兩路每次各 <code>hop_in</code> 個樣本。SDK 做雙路分析，模型輸出複數濾波 taps，套在 mic 的頻譜歷史，再合成單路 int16 PCM。客戶只設三個值：<code>sr</code>、<code>fft</code>、<code>hop_in</code>。每包張數 N = <code>hop_in / (fft / 2)</code>，grid 與其餘參數由產品的 catalog 決定，graph 檔由 sample 的 <code>graph_io</code> 表決定；介面在 <a href="../../../../stream/aiaec/aiaec.h">aiaec.h</a>。</p>
 
 <h2>支援的組態</h2>
 <table>
@@ -26,7 +26,7 @@
 </tbody></table>
 
 <p>函式庫接受模型 stream 收的任何 N（1..64），N 超出範圍回 <code>AIAEC_ERR_FRAMES_PER_CALL</code>；哪個 N 有 graph 是 sample 的 <code>graph_io_deepvqes.h</code> 表：沒有列的組態（<code>GRAPH_IO_ERR_NO_ROW</code>）由 sample 在任何 SDK 呼叫之前拒絕。表外的 <code>(sr, fft)</code> 回 <code>AIAEC_ERR_GRID</code>；不是模型 hop 倍數的 <code>hop_in</code>（例如 16 kHz／256 的 129）回 <code>AIAEC_ERR_IN_HOP</code>。FFT 512、1024 與 256 使用同一個迴圈。48 kHz 的 AEC 前端格點是 48k／1024（AEC 產品格點）。</p>
-<p>板端 graph 檔：每個模型一個檔，所有列共用 <code>deepvqes/nvt_model.bin</code>，sample 開 <code>SAMPLE_MODEL_DIR "/" cfg.file</code>（預設 <code>/mnt/sd/audio_model/16x16</code>；量化資料夾是 sample 的選擇）。graph 旁另有 ccm_up conv 的權重檔 <code>deepvqes/ccm_up.bin</code>（同一個模型目錄，<code>GRAPH_IO_DEEPVQES_CCM_UP_FILE</code>），由 sample 載入後經 <code>AiaecConfig.ccm_up_weights</code> 交給函式庫，見<a href="#ccm-up">ccm_up 權重檔與 host 的 conv</a>。卡上的檔是哪個 grid 與 N 匯出的，就只能跑那個組態：其他組態在開圖後被 sample 的 <code>graph_io_check_ports()</code> 拒絕，不會執行任何推論。sample <code>alg_ai3_deepvqes.c</code> 的預設命令列（不帶選項，等於 <code>--sample-rate 16000 --fft-size 256 --hop-in 128</code>）是 16 kHz／fft 256／<code>hop_in</code> 128（N=1，129 bins，D = 63）；<code>--fft-size 512</code> 選 16 kHz／512／256，<code>--fft-size 512 --hop-in 1024</code> 選 16 kHz／512 的 N=4（一包 1024 點）。16 kHz／256 只有 N=1 的列：<code>--hop-in 1024</code> 在 fft 256 是 N=8，沒有列，sample 在開圖前拒絕。</p>
+<p>板端 graph 檔：每個模型一個檔，所有列共用 <code>deepvqes/nvt_model.bin</code>，sample 開 <code>SAMPLE_MODEL_DIR "/" cfg.file</code>（預設 <code>/mnt/sd/audio_model/16x16</code>；量化資料夾是 sample 的選擇）。卡上的檔是哪個 grid 與 N 匯出的，就只能跑那個組態：其他組態在開圖後被 sample 的 <code>graph_io_check_ports()</code> 拒絕，不會執行任何推論。sample <code>alg_ai3_deepvqes.c</code> 的預設命令列（不帶選項，等於 <code>--sample-rate 16000 --fft-size 256 --hop-in 128</code>）是 16 kHz／fft 256／<code>hop_in</code> 128（N=1，129 bins，D = 63）；<code>--fft-size 512</code> 選 16 kHz／512／256，<code>--fft-size 512 --hop-in 1024</code> 選 16 kHz／512 的 N=4（一包 1024 點）。16 kHz／256 只有 N=1 的列：<code>--hop-in 1024</code> 在 fft 256 是 N=8，沒有列，sample 在開圖前拒絕。</p>
 
 <h2>建置與連結</h2>
 <p>DeepVQE-S 的單模型產品用 <code>AIAEC_MODEL=deepvqe</code> 建置，連結 <code>libaiaec.a</code>、該款 backend <code>libdeepvqe_stream.a</code> 與 audiolib 的 <code>libaudio_common.a</code>（與本庫同一目標工具鏈建置）。路徑一律用 <code>print-lib-path</code> 查，且查詢要帶與建置相同的 <code>AIAEC_MODEL</code>、<code>SIMD</code>、<code>CC</code>、<code>EXTRA_CFLAGS</code>；不帶 <code>AIAEC_MODEL</code> 會查到預設 <code>both</code> 版的路徑。</p>
@@ -41,26 +41,23 @@ cc app.c -Istream/aiaec -Istream/common -I$AUDIOLIB/common \
 <p>漏掉 <code>libdeepvqe_stream.a</code> 會缺 <code>deepvqe_stream_*</code>。預設 <code>AIAEC_MODEL=both</code> 的 <code>libaiaec.a</code> 同時引用兩款 backend，只連 DeepVQE-S 的 backend 會缺 <code>ulcnet_stream_*</code>。</p>
 
 <h2 id="graph-wiring">Graph 接線</h2>
-<p><code>aiaec_init()</code> 不回報任何東西（沒有檔名、沒有埠表）。每個已交付 graph 的完整接線——訊號與 head 的 shape、15 組 state 的 shape——放在 <code>stream/aiaec/graph_io_deepvqes.h</code>，每個登錄的 (sr, fft, N) 一列，列旁註明所對應的匯出器，並帶模型的 graph 檔路徑（<code>GraphIoConfig.file</code>）；共用的接線程式 <code>stream/common/graph_io.h</code>（由 <code>make -C stream/common test-graph-io</code> 測試）負責列的展開、state 配對、開圖後的埠檢查、input buffer 大小與送件前的核對。兩者與 SDK 無關、只有標頭，<code>aiaec.h</code> 不引用，函式庫不含接線；sample 加 <code>-I stream/common -I stream/aiaec</code>並編譯 <code>stream/common/stream_bind.c</code>。沒有對應列的組態，或開圖後埠與該列不符，由 sample 的啟動檢查在任何 SDK 呼叫之前拒絕。</p>
-<p>圖的埠順序只有一條規則：輸入 = 訊號輸入，再接 state 輸入；輸出 = head 輸出，再接 state 輸出；第 k 組 state 是輸入 <code>signal_in_count + k</code> 與輸出 <code>head_out_count + k</code>，兩端同形狀。DeepVQE-S：<code>signal_in_count</code> 2（mic、far）、<code>head_out_count</code> 1（<code>output</code>，ccm_up conv 的輸入）、15 組 state，所以輸入 17 個、輸出 16 個，N=1 與 N&gt;1 相同。sample 依數量迴圈處理，不比對名稱。N 改變 mic／far 與 head 的時間軸，不改埠順序；state 的 shape 隨 grid 與延遲深度 D = ceil(0.5 s / hop) 而變：</p>
+<p><code>aiaec_init()</code> 不回報任何東西（沒有檔名、沒有埠表）。每個已交付 graph 的完整接線——訊號與 head 的 shape、16 組 state 的 shape——放在 <code>stream/aiaec/graph_io_deepvqes.h</code>，每個登錄的 (sr, fft, N) 一列，列旁註明所對應的匯出器，並帶模型的 graph 檔路徑（<code>GraphIoConfig.file</code>）；共用的接線程式 <code>stream/common/graph_io.h</code>（由 <code>make -C stream/common test-graph-io</code> 測試）負責列的展開、state 配對、開圖後的埠檢查、input buffer 大小與送件前的核對。兩者與 SDK 無關、只有標頭，<code>aiaec.h</code> 不引用，函式庫不含接線；sample 加 <code>-I stream/common -I stream/aiaec</code>並編譯 <code>stream/common/stream_bind.c</code>。沒有對應列的組態，或開圖後埠與該列不符，由 sample 的啟動檢查在任何 SDK 呼叫之前拒絕。</p>
+<p>圖的埠順序只有一條規則：輸入 = 訊號輸入，再接 state 輸入；輸出 = head 輸出，再接 state 輸出；第 k 組 state 是輸入 <code>signal_in_count + k</code> 與輸出 <code>head_out_count + k</code>，兩端同形狀。DeepVQE-S：<code>signal_in_count</code> 2（mic、far）、<code>head_out_count</code> 1（CCM taps）、16 組 state，所以輸入 18 個、輸出 17 個，N=1 與 N&gt;1 相同。sample 依數量迴圈處理，不比對名稱。N 改變 mic／far 與 CCM head 的時間軸，不改埠順序；state 的 shape 隨 grid 與延遲深度 D = ceil(0.5 s / hop) 而變：</p>
 <table>
-<thead><tr><th>組態</th><th>mic、far（輸入 0、1）</th><th>head（輸出 0，ccm_up 的輸入）</th><th>state</th></tr></thead>
+<thead><tr><th>組態</th><th>mic、far（輸入 0、1）</th><th>CCM taps（輸出 0）</th><th>state</th></tr></thead>
 <tbody>
-<tr><th>16k／256／N=1</th><td>[1,2,1,129]</td><td>[1,32,1,65]</td><td>15 組，D = 63</td></tr>
-<tr><th>16k／512／N=1</th><td>[1,2,1,257]</td><td>[1,32,1,129]</td><td>15 組，D = 32</td></tr>
-<tr><th>16k／512／N=4</th><td>[1,2,4,257]</td><td>[1,32,4,129]</td><td>15 組，D = 32</td></tr>
-<tr><th>48k／1024／N=1</th><td>[1,2,1,513]</td><td>[1,32,1,257]</td><td>15 組，D = 47</td></tr>
-<tr><th>48k／1024／N=2</th><td>[1,2,2,513]</td><td>[1,32,2,257]</td><td>15 組，D = 47</td></tr>
+<tr><th>16k／256／N=1</th><td>[1,2,1,129]</td><td>[1,1,129,18]</td><td>16 組，D = 63</td></tr>
+<tr><th>16k／512／N=1</th><td>[1,2,1,257]</td><td>[1,1,257,18]</td><td>16 組，D = 32</td></tr>
+<tr><th>16k／512／N=4</th><td>[1,2,4,257]</td><td>[1,4,257,18]</td><td>16 組，D = 32</td></tr>
+<tr><th>48k／1024／N=1</th><td>[1,2,1,513]</td><td>[1,1,513,18]</td><td>16 組，D = 47</td></tr>
+<tr><th>48k／1024／N=2</th><td>[1,2,2,513]</td><td>[1,2,513,18]</td><td>16 組，D = 47</td></tr>
 </tbody></table>
-<p>head 是 <code>[1, 32, N, (bins + 1) / 2]</code>：32 個 channel、N 個 frame（最舊在前）、每個 channel (bins + 1) / 2 欄。它是 graph 內 <code>up1</code> 輸出加 <code>skip1</code> 的結果（ONNX <code>/Add_5_output_0</code>），後面的 ccm_up conv 與 sub-pixel shuffle 在 CPU 上做。</p>
 <p>16k／256 那一列的 state 依 <code>AIAEC/DeepVQE_S/config_16k_256.ini</code> 的 <code>[model]</code>（<code>similarity_channels</code> 8、<code>score_kernel</code> 9,5、<code>gru_hidden</code> 256）：<code>align_key_ring</code> [1,8,63,33]、<code>align_score_history</code> [1,8,9,63]、<code>h_gru</code> [1,1,1,256]。其餘列依建構子預設（sim 通道 4、score window 5、GRU 192）。16k／256 的 graph 要用 <code>config_16k_256.ini</code> 訓練的 checkpoint 匯出；以建構子預設訓練的 16k／256 graph 在開圖後被 <code>graph_io_check_ports()</code> 拒絕。三個 grid 各有一份自足的訓練 config（<code>config_16k_256.ini</code>、<code>config_16k_512.ini</code>、<code>config_48k.ini</code>），<code>train.py</code> 的 <code>--config</code> 必填。</p>
-<p><code>StreamWork.inputs[0..1]</code> 與 <code>outputs[0]</code> 的 shape 與元素數就是上表同一列；state 不在 <code>StreamWork</code> 裡。state 的順序是匯出器的順序（<code>align_key_ring</code>、<code>align_value_ring</code>、<code>align_score_history</code>、<code>far1_history</code>、<code>far2_history</code>、<code>h_gru</code>、<code>mic1_history</code> … <code>mic4_history</code>、<code>res2_history</code>、<code>res3_history</code>、<code>up1_history</code> … <code>up3_history</code>；ONNX 名稱除 <code>h_gru</code> 外都帶 <code>state_</code> 前綴），各自的 shape 見模型設定的列。</p>
+<p><code>StreamWork.inputs[0..1]</code> 與 <code>outputs[0]</code> 的 shape 與元素數就是上表同一列；state 不在 <code>StreamWork</code> 裡。state 的順序是匯出器的順序（<code>align_key_ring</code>、<code>align_value_ring</code>、<code>align_score_history</code>、<code>ccm_up_history</code>、<code>far1_history</code>、<code>far2_history</code>、<code>h_gru</code>、<code>mic1_history</code> … <code>mic4_history</code>、<code>res2_history</code>、<code>res3_history</code>、<code>up1_history</code> … <code>up3_history</code>；ONNX 名稱除 <code>h_gru</code> 外都帶 <code>state_</code> 前綴），各自的 shape 見模型設定的列。</p>
 
 <h2>初始化與每包呼叫</h2>
-<p>一次 init（<code>aiaec_get_mem_size()</code> → <code>aiaec_init()</code>）備好 pool，不回報其他東西。N 由 sample 從 config 算：N = <code>hop_in / (fft / 2)</code>。起始 generation 由 <code>aiaec_state_generation()</code> 取得。sample 的演算法入口只有 init／pre／post；AI3 的開圖、送張量、執行、讀回與 state 緩衝是 sample 自己的。每包 pre／post 只交換這一包的特徵（<code>work.inputs[0..1]</code> 為 mic、far 的特徵）與模型 head（<code>work.outputs[0]</code>，ccm_up 的輸入）。</p>
-<pre><code>static float ccm_up[DEEPVQE_CCM_UP_FILE_FLOATS];       /* 13824 個 float；用 deepvqe_ccm_up_file.h 載入 */
-if (deepvqe_ccm_up_file_load(path_of(SAMPLE_MODEL_DIR, GRAPH_IO_DEEPVQES_CCM_UP_FILE), ccm_up) != 0) return -1;
-AiaecConfig cfg = { sr, fft, hop_in, ccm_up };     /* 例：{ 16000, 256, 128, ccm_up } */
+<p>一次 init（<code>aiaec_get_mem_size()</code> → <code>aiaec_init()</code>）備好 pool，不回報其他東西。N 由 sample 從 config 算：N = <code>hop_in / (fft / 2)</code>。起始 generation 由 <code>aiaec_state_generation()</code> 取得。sample 的演算法入口只有 init／pre／post；AI3 的開圖、送張量、執行、讀回與 state 緩衝是 sample 自己的。每包 pre／post 只交換這一包的特徵（<code>work.inputs[0..1]</code> 為 mic、far 的特徵）與模型 head（<code>work.outputs[0]</code>，CCM taps）。</p>
+<pre><code>AiaecConfig cfg = { sr, fft, hop_in };             /* 例：{ 16000, 256, 128 } */
 StreamMemReq req;
 if (aiaec_get_mem_size(&amp;cfg, &amp;req) != AIAEC_OK) return -1;   /* 未登錄組態在此被拒 */
 void *pool = alloc_aligned(req.alignment, req.bytes);
@@ -101,29 +98,24 @@ while (read_blocks(mic, far, hop_in)) {
     if (aiaec_postprocess(ctx, run_status, pcm_out) != AIAEC_OK) return -1;   /* 失敗也呼叫 */
     write_block(pcm_out, hop_in);
 }</code></pre>
-<p><code>aiaec_init()</code> 回 0 或負的 <code>AIAEC_ERR_*</code>；<code>cfg.ccm_up_weights</code> 為 NULL 或含非有限值時回 <code>AIAEC_ERR_CCM_UP_WEIGHTS</code>（-11），這項檢查在 N 的檢查之後、pool 檢查之前；<code>aiaec_get_mem_size()</code> 不讀權重。Align-ULCNet 不讀這個欄位。pool 小於 <code>aiaec_get_mem_size()</code> 的位元組數或未對齊時回 <code>AIAEC_ERR_POOL</code>，較大的 pool 可以。<code>aiaec_preprocess()</code> 成功回 <code>AIAEC_OK</code>（0），是否要跑加速器看 <code>work.action</code>。開圖後、第一次執行前，共用接線程式的 <code>graph_io_check_ports()</code>（內部呼叫 SDK 無關的檢查器 <code>stream_check_ports()</code>，在 <code>stream/common</code>，<code>libaiaec.a</code> 不含它）檢查每個埠的格式、軸、stride、容量與 state 配對；每包送件前 <code>GRAPH_IO_CHECK_WORK</code> 再核對 <code>work</code> 的數量與 shape。</p>
+<p><code>aiaec_init()</code> 回 0 或負的 <code>AIAEC_ERR_*</code>，pool 小於 <code>aiaec_get_mem_size()</code> 的位元組數或未對齊時回 <code>AIAEC_ERR_POOL</code>，較大的 pool 可以。<code>aiaec_preprocess()</code> 成功回 <code>AIAEC_OK</code>（0），是否要跑加速器看 <code>work.action</code>。開圖後、第一次執行前，共用接線程式的 <code>graph_io_check_ports()</code>（內部呼叫 SDK 無關的檢查器 <code>stream_check_ports()</code>，在 <code>stream/common</code>，<code>libaiaec.a</code> 不含它）檢查每個埠的格式、軸、stride、容量與 state 配對；每包送件前 <code>GRAPH_IO_CHECK_WORK</code> 再核對 <code>work</code> 的數量與 shape。</p>
 <p><b>輸入檢查</b>：PCM 入口是 int16，不可能非有限，沒有掃描。<code>aiaec_preprocess_freq()</code> 在 kind、size、NULL 檢查之後、任何 frame 進入 stream 之前，檢查四個平面（mic 與 far 的實部、虛部，各 N × n_bins 個 float）；任何一個 NaN 或 Inf 都讓整包以 <code>AIAEC_ERR_NONFINITE_INPUT</code>（-10）被拒絕。這個檢查屬於 stream：<code>deepvqe_stream_pre_process_packet_freq()</code> 對同一個條件回 <code>DEEPVQE_STREAM_ERR_RANGE</code>（-2），在任何狀態變動之前。拒絕時 stream、分析器與 state generation 都沒有動，也沒有開啟的 block：sample 不要跑加速器，也不要呼叫 post，同一個 ctx 直接接下一包，輸出與從未收到這包相同。有限的 bin（到 FLT_MAX 為止）照常處理，送進加速器的特徵都是有限值；有限的 tap 乘上接近 FLT_MAX 的 mic 頻譜若溢位成 Inf，函式庫拒收該批（同加速器輸出非有限），輸出靜音、generation +1，不會輸出 Inf。</p>
 <p>pool 大小（本庫 host 建置讀出，單位 bytes）：</p>
 <table>
 <thead><tr><th>組態</th><th>PCM</th><th><code>_freq</code></th></tr></thead>
 <tbody>
-<tr><td>16k／512／N=1</td><td>219952</td><td>133696</td></tr>
-<tr><td>16k／512／N=4</td><td>294144</td><td>201712</td></tr>
-<tr><td>16k／256／N=1</td><td>112944</td><td>68160</td></tr>
-<tr><td>48k／1024／N=1</td><td>433968</td><td>264768</td></tr>
-<tr><td>48k／1024／N=2</td><td>483264</td><td>309952</td></tr>
+<tr><td>16k／512／N=1</td><td>117760</td><td>31504</td></tr>
+<tr><td>16k／512／N=4</td><td>197920</td><td>105488</td></tr>
+<tr><td>16k／256／N=1</td><td>60928</td><td>16144</td></tr>
+<tr><td>48k／1024／N=1</td><td>231424</td><td>62224</td></tr>
+<tr><td>48k／1024／N=2</td><td>284752</td><td>111440</td></tr>
 </tbody></table>
-<p><code>_freq</code> 的 pool 不含 FFT、STFT／ISTFT 與 PCM 暫存（呼叫端自己做分析與合成），所以比 PCM 小。兩欄都含 ccm_up conv 的 4 frame 視窗、輸出暫存與一個 frame 的 taps；權重檔的 13824 個 float 不在 pool 內，由 sample 持有（借用，須與 context 同壽命）。</p>
-
-<h3 id="ccm-up">ccm_up 權重檔與 host 的 conv</h3>
-<p>graph 止於模型最後一個 conv 之前，這個 conv 由函式庫在每個 frame 的 post 裡於 CPU 執行：對最近 4 個 head frame（最舊在前）做核 時間 4 × 頻率 3 的 conv，頻率軸兩端各補一欄零，無 bias，輸出 36 個 channel；接著做 sub-pixel shuffle（bin <code>2w+s</code> 取 channel <code>s*18+e</code> 的第 <code>w</code> 欄，超出 bins 的欄丟掉），得到每個 bin 的 18 個 tap 數值，再照原樣套 CCM。每個 hop 的乘加數為 36×32×12×(bins+1)/2：16k／256 約 0.9 M、16k／512 約 1.78 M、48k／1024 約 3.55 M。4 frame 視窗是 host 的 state：reset、<code>zero_state</code> 與被拒的 <code>validate_run</code>（每次 generation 前進）都把它和 CCM ring 一起清零；加速器回 <code>STREAM_RUN_NOT_STARTED</code> 時不動它，與加速器 state 的規則相同。</p>
-<p>權重檔由匯出（<code>export_onnx.py</code>，以及同樣會匯出 graph 的 <code>inference.py calib</code>）寫在 graph 旁，檔名 <code>&lt;graph 主檔名&gt;.ccm_up.bin</code>，板端放在 graph 旁的 <code>deepvqes/ccm_up.bin</code>：內容是 int32 36、32、4、3，接著 13824 個 float32（ccm_up 的 conv 權重，三向量換算已折入，次序為 [output][head channel][time 最舊在前][frequency]），其後沒有其他位元組。graph 的 metadata JSON 的 <code>host_weights.ccm_up</code> 記錄檔名、shape 與 sha256。權重檔必須與 graph 出自同一次匯出，板端沒有任何東西能檢查兩者是否成對，要以 JSON 的雜湊核對；經 <code>equalize.py</code> 等化的 checkpoint，兩者都從新 checkpoint 匯出。sample 端的載入器是只有標頭的 <code>stream/aiaec/deepvqe_ccm_up_file.h</code>（<code>deepvqe_ccm_up_file_load(path, weights)</code>，緩衝 <code>DEEPVQE_CCM_UP_FILE_FLOATS</code> 個 float；開檔失敗、header 維度不符、長度不符或權重之後多出位元組都回 -1，數值的有限性由 <code>aiaec_init()</code> 檢查），函式庫不讀檔。</p>
+<p><code>_freq</code> 的 pool 不含 FFT、STFT／ISTFT 與 PCM 暫存（呼叫端自己做分析與合成），所以比 PCM 小。</p>
 
 <h2>State</h2>
 <ul>
-<li>recurrent state 留在 AI3 的 buffer。每對 state 輸入與輸出依位置（輸入 <code>signal_in_count + k</code> 與輸出 <code>head_out_count + k</code>）綁同一塊 buffer；DeepVQE-S 有 15 對。</li>
+<li>recurrent state 留在 AI3 的 buffer。每對 state 輸入與輸出依位置（輸入 <code>signal_in_count + k</code> 與輸出 <code>head_out_count + k</code>）綁同一塊 buffer；DeepVQE-S 有 16 對。</li>
 <li>定點 state 埠兩端的 <code>zero_point</code> 都必須是 0（清零用位元組填 0，只有 zero_point 0 時才等於量化後的 0）。5/5、0/5、5/0 都在第一次送件前被埠檢查（<code>stream_check_ports()</code>）以 <code>STREAM_PORT_ERR_STATE_ZERO_POINT</code>（-110）拒絕；float 的 state 埠不看 zero_point，清零仍是填位元組 0，不受 <code>FLOAT_IN</code>／<code>FLOAT_OUT</code> 影響（見<a href="../dfn2/reference/board.html#float-io">Float I/O 模式</a>）。</li>
-<li>ccm_up 的 4 frame 視窗與 CCM ring 是函式庫 pool 內的 host state，不在 graph 裡，隨每次 generation 前進清零。</li>
 <li>init 時每塊 state buffer 清零一次（memset 加 cache flush）。正常連續推論不碰 state，每包只交換特徵與 head。</li>
 <li>函式庫在 reset、加速器輸出非有限、以及回報失敗而 state 可能已髒時動 state 並讓 <code>work.state_generation</code> 改變；sample 看到 generation 改變就在下一次送件前清（上面的範例）。狀態值 0 是全部寫完；<code>STREAM_RUN_NOT_STARTED</code>（0x4E53）是加速器沒動 state，只旁路該包，generation 不動；其他值都算 state 可能已髒，generation +1。</li>
 </ul>
@@ -148,9 +140,8 @@ while (read_blocks(mic, far, hop_in)) {
 <tr><th>16k／256／N=8、16k／512／N=8</th><td>不存在，init 拒絕</td><td>不適用</td><td>不適用</td><td>不適用</td></tr>
 </tbody></table>
 <ul>
-<li><b>work 對匯出圖</b>（不跑推論）：<code>AIAEC/tests/test_aiaec_bind_info_pin.py</code> 以隨機權重匯出 16k／256 N=1、16k／512 N=1、N=4 與 48k／1024 N=1、N=2，依位置比對兩個家族真實 <code>aiaec_preprocess*()</code> 給出的 <code>StreamWork</code>（mic、far 與 head 的 shape 與元素數）和匯出圖的訊號輸入、head 輸出，並檢查匯出器的 ONNX 名稱順序符合上述規則（訊號輸入在前、state 在後；head 在前、state 輸出 = 輸入名稱加 <code>_out</code>、state 兩端同 shape）。函式庫不保存 state 的 shape；模型設定各列（<code>graph_io_deepvqes.h</code>）同一個測試用 <code>make -C stream/aiaec graph-io-dumper</code> 傾印，逐列比對全新匯出的圖（layout 版本、埠數與順序、各輸入輸出 shape、state 名稱與順序、兩端同 shape），列集合恰為匯出的案例；C 端的列對 <code>StreamWork</code> 由 <code>test-aiaec-graph-io</code> 檢查。</li>
-<li><b>ONNX Runtime</b>：<code>AIAEC/tests/test_deepvqe_frames_per_call.py</code> 匯出 16k／512 的 N=1、2、4，驗 state 就地契約並以 ONNX Runtime 對 PyTorch 驗證；<code>test_deepvqe_inference_frames_per_call.py</code> 在 16k／256 匯出 N=1 與 N=8 兩張圖，在 ONNX Runtime 串流同一段輸入，graph 的 head 經 host 的 ccm_up conv（<code>DeepVqeHostTail</code>）得到的 taps 最大差小於 5e-5，加速器呼叫數分別為 hop 數與 hop 數除以 8 進位。兩者都不經 C 的 <code>aiaec_*</code> 家族。</li>
-<li><b>host 的 ccm_up conv</b>：<code>AIAEC/tests/test_deepvqe_ccm_up_c.py</code> 驗 C 的 conv 與 Python 的 <code>DeepVqeHostTail</code> 在三個 grid 給出同樣的 taps、<code>post_frame</code> 讀到打包 head 的第 k 個 frame 並套 CCM、一包 N 個 frame 等於 N 次單 frame 呼叫，以及權重檔的寫讀往返；<code>test_deepvqe_ccm_restart_c.py</code> 驗視窗與 CCM ring 在每次 generation 前進時一起清空、沒有啟動的失敗不動它們；<code>test_deepvqe_check_export.py</code> 與 <code>test_deepvqe_head_measurement.py</code> 驗 <code>check_export.py</code>（見 <a href="../../../../AIAEC/DeepVQE_S/README.md">訓練與匯出</a>）：匯出的 graph 加 host conv 等於訓練的模型、改動一個權重會被抓到、來自另一次匯出的權重檔被拒、<code>--calib</code> 的量測。</li>
+<li><b>work 對匯出圖</b>（不跑推論）：<code>AIAEC/tests/test_aiaec_bind_info_pin.py</code> 以隨機權重匯出 16k／256 N=1、16k／512 N=1、N=4 與 48k／1024 N=1、N=2，依位置比對兩個家族真實 <code>aiaec_preprocess*()</code> 給出的 <code>StreamWork</code>（mic、far 與 CCM taps 的 shape 與元素數）和匯出圖的訊號輸入、head 輸出，並檢查匯出器的 ONNX 名稱順序符合上述規則（訊號輸入在前、state 在後；head 在前、state 輸出 = 輸入名稱加 <code>_out</code>、state 兩端同 shape）。函式庫不保存 state 的 shape；模型設定各列（<code>graph_io_deepvqes.h</code>）同一個測試用 <code>make -C stream/aiaec graph-io-dumper</code> 傾印，逐列比對全新匯出的圖（layout 版本、埠數與順序、各輸入輸出 shape、state 名稱與順序、兩端同 shape），列集合恰為匯出的案例；C 端的列對 <code>StreamWork</code> 由 <code>test-aiaec-graph-io</code> 檢查。</li>
+<li><b>ONNX Runtime</b>：<code>AIAEC/tests/test_deepvqe_frames_per_call.py</code> 匯出 16k／512 的 N=1、2、4，驗 state 就地契約並以 ONNX Runtime 對 PyTorch 驗證；<code>test_deepvqe_inference_frames_per_call.py</code> 在 16k／256 匯出 N=1 與 N=8 兩張圖，在 ONNX Runtime 串流同一段輸入，CCM taps 最大差小於 5e-5，加速器呼叫數分別為 hop 數與 hop 數除以 8 進位。兩者都不經 C 的 <code>aiaec_*</code> 家族。</li>
 </ul>
 
 <h2>參考</h2>

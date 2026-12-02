@@ -13,8 +13,6 @@
 
 #include "aiaec.h"
 #include "aiaec_product.h"
-#include "aiaec_test_fixture.h"
-#include "deepvqe_ccm_up_file.h"
 #include "graph_io.h"
 #include "deepvqe_prepost.h"
 #include "ulcnet_model_io.h"
@@ -152,11 +150,6 @@ int main(void)
     CHECK(GRAPH_IO_ALIGNULCNET_LAYOUT_PACKET == ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION,
           "Align-ULCNet packet layout: table %d, ulcnet_model_io.h %d", (int)GRAPH_IO_ALIGNULCNET_LAYOUT_PACKET,
           (int)ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION);
-    /* DeepVQE-S: fifteen state tensors, the ccm_up weights file sits beside the graph file and holds the weights the library reads. */
-    CHECK(DEEPVQE_STATE_COUNT == 15, "DeepVQE-S state count %d, pinned 15", (int)DEEPVQE_STATE_COUNT);
-    CHECK(DEEPVQE_CCM_UP_FILE_FLOATS == DEEPVQE_CCM_UP_WEIGHTS, "ccm_up file floats %d, library weights %d", (int)DEEPVQE_CCM_UP_FILE_FLOATS,
-          (int)DEEPVQE_CCM_UP_WEIGHTS);
-    CHECK(strcmp(GRAPH_IO_DEEPVQES_CCM_UP_FILE, "deepvqes/ccm_up.bin") == 0, "ccm_up file %s", GRAPH_IO_DEEPVQES_CCM_UP_FILE);
     /* Every row names the model's graph file, and a row is a configuration the library accepts. */
     for (ri = 0; ri < ROW_COUNT; ++ri) {
         GraphIoConfig rc_cfg;
@@ -164,8 +157,6 @@ int main(void)
         StreamMemReq rreq;
         int grc = ROW_AT(ri, &rc_cfg);
 
-        memset(&rcfg, 0, sizeof rcfg);
-        rcfg.ccm_up_weights = aiaec_test_dense_weights();
         CHECK(grc == GRAPH_IO_OK, "row %d: expand rc %d", ri, grc);
         if (grc != GRAPH_IO_OK) continue;
         CHECK(rc_cfg.file != NULL && strcmp(rc_cfg.file, MODEL_FILE) == 0, "row %d (sr %d fft %d N %d): file %s, want %s", ri,
@@ -180,8 +171,6 @@ int main(void)
         StreamMemReq req;
         int lib_ok, row_ok;
 
-        memset(&cfg, 0, sizeof cfg);
-        cfg.ccm_up_weights = aiaec_test_dense_weights();
         cfg.sr = srs[si]; cfg.fft = ffts[fi]; cfg.hop_in = n * (ffts[fi] / 2);
         lib_ok = aiaec_get_mem_size(&cfg, &req) == AIAEC_OK;
         row_ok = FIND(cfg.sr, cfg.fft, graph_io_frames(cfg.fft, cfg.hop_in), &mc) == GRAPH_IO_OK;

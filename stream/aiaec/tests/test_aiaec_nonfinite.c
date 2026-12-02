@@ -4,7 +4,7 @@
  *   limit    +-FLT_MAX in every plane of the _freq family (both models), and +-2^112 (AIAEC_PCM_LIMIT_BITS) in the
  *            Align-ULCNet residual and far of the PCM family, with each sign, an alternating sign, sign patterns that
  *            peak the DC, mid and Nyquist bins, and one plane at a time: the entry accepts it, every tensor handed to
- *            the accelerator is finite, and the block closed with the stand-in head (DeepVQE-S identity ccm_up weights with head channel 0 = 1,
+ *            the accelerator is finite, and the block closed with the stand-in head (DeepVQE-S identity taps,
  *            Align-ULCNet a fixed mask) is finite. A spectrum bin therefore needs no bound beyond finite; the float
  *            PCM input of Align-ULCNet does: its own analysis overflows from 2^120 up, so a sample beyond
  *            AIAEC_PCM_LIMIT_BITS (the next float up, FLT_MAX) is refused like a NaN.
@@ -12,7 +12,7 @@
  *            AIAEC_ERR_NONFINITE_INPUT before any state change. No block is open (postprocess is a sequence error),
  *            the generation is unchanged, and a run that was offered the bad block in between equals, bit for bit,
  *            a twin that never saw it: the tensors handed out, the state generation and every output.
- *   overflow DeepVQE-S _freq: a mic spectrum near FLT_MAX is accepted and a finite head of 2 (the identity weights make it the CCM tap) overflows the CCM sum; the block
+ *   overflow DeepVQE-S _freq: a mic spectrum near FLT_MAX is accepted and finite taps overflow the CCM sum; the block
  *            closes with zero spectra (never an Inf), the generation moves by one, and the next block equals a fresh
  *            instance's first block.
  *   order    a wrong kind, a wrong size or a NULL plane is reported as such even when the planes also hold NaN.
@@ -68,7 +68,6 @@ static int inst_open(Inst *x, int sr, int fft, int n, int freq) {
     memset(x, 0, sizeof(*x));
     x->freq = freq; x->sr = sr; x->fft = fft; x->n = n; x->hop = fft / 2; x->nb = fft / 2 + 1; x->hop_in = x->hop * n;
     cfg.sr = sr; cfg.fft = fft; cfg.hop_in = x->hop_in;
-    cfg.ccm_up_weights = aiaec_test_identity_weights();
     rc = freq ? aiaec_get_mem_size_freq(&cfg, &req) : aiaec_get_mem_size(&cfg, &req);
     if (rc != AIAEC_OK) { FAIL("get_mem_size fft=%d n=%d rc=%d", fft, n, rc); return -1; }
     x->pool = alloc_aligned((size_t)req.bytes);
@@ -139,14 +138,16 @@ static int inst_post(Inst *x, int status, Out *o) {
     return x->freq ? aiaec_postprocess_freq(x->fc, status, o->re, o->im) : aiaec_postprocess(x->pcm, status, o->pcm);
 }
 
-/* The accelerator stand-in: head channel 0 = 1 over the identity weights (the identity CCM) for DeepVQE-S, a fixed finite mask
- * for Align-ULCNet. */
+/* The accelerator stand-in: identity CCM taps for DeepVQE-S, a fixed finite mask for Align-ULCNet. */
 static void run_accel(const StreamWork *w, int n) {
     float *d = w->outputs[0].data;
-    size_t i;
+    size_t i, b, f;
     if (w->action != STREAM_WORK_SUBMIT) return;
     if (PRODUCT_DV) {
-        deepvqe_test_fill_head(d, w->outputs[0].elements, n, (int)w->inputs[0].w, 1.0f);
+        const size_t tapn = 9, bins = w->outputs[0].elements / (tapn * 2u * (size_t)n);
+        memset(d, 0, w->outputs[0].elements * sizeof(float));
+        for (f = 0; f < (size_t)n; ++f)
+            for (b = 0; b < bins; ++b) d[(f * bins + b) * tapn * 2u + 1u * 2u] = 1.0f;
     } else {
         for (i = 0; i < w->outputs[0].elements; ++i) d[i] = i < w->outputs[0].elements / 2u ? 0.7f : 0.1f;
     }
@@ -270,7 +271,7 @@ static int section_overflow(void) {
         before = inst_gen(&x);
         rc = inst_pre(&x, &w);
         CHECK(rc == AIAEC_OK, "overflow fft=%d N=%d: a finite mic spectrum near FLT_MAX refused rc=%d", GRIDS[g].fft, GRIDS[g].n, rc);
-        if (rc == AIAEC_OK) deepvqe_test_fill_head(w.outputs[0].data, w.outputs[0].elements, x.n, x.nb, 2.0f);
+        for (i = 0; rc == AIAEC_OK && i < w.outputs[0].elements; ++i) w.outputs[0].data[i] = 0.5f;
         rc = inst_post(&x, STREAM_RUN_OK, &out);
         for (i = 0; i < len; ++i) zero = zero && out.re[i] == 0.0f && out.im[i] == 0.0f;
         CHECK(rc == AIAEC_OK && out_finite(&x, &out) && zero, "overflow fft=%d N=%d: postprocess rc=%d, spectra finite %d, zero %d",
@@ -291,7 +292,7 @@ static int section_overflow(void) {
         inst_close(&x);
         inst_close(&y);
     }
-    printf("section_overflow: a finite mic spectrum near FLT_MAX with a finite head of 2 closes with zero spectra, one generation step, cold restart\n");
+    printf("section_overflow: a finite mic spectrum near FLT_MAX with finite taps closes with zero spectra, one generation step, cold restart\n");
     return bad;
 }
 #endif

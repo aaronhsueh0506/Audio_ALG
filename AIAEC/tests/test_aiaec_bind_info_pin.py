@@ -295,7 +295,7 @@ def test_a_spectrum_family_refuses_what_the_pcm_family_refuses(dumpers):
 
 # State inputs in graph order, spelled out here from the exporters, never from the headers
 DEEPVQE_S_STATES = ['state_align_key_ring', 'state_align_value_ring', 'state_align_score_history',
-                    'state_far1_history', 'state_far2_history', 'h_gru',
+                    'state_ccm_up_history', 'state_far1_history', 'state_far2_history', 'h_gru',
                     'state_mic1_history', 'state_mic2_history', 'state_mic3_history', 'state_mic4_history',
                     'state_res2_history', 'state_res3_history', 'state_up1_history', 'state_up2_history',
                     'state_up3_history']

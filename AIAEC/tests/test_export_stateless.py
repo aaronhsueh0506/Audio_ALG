@@ -13,7 +13,6 @@ from AIAEC.Align_CRUSE import AlignCRUSE
 from AIAEC.CAGCRN import CAGCRN
 from AIAEC.DeepVQE_S import DeepVQES
 from AIAEC._streaming_export import (
-    DeepVqeHostTail,
     StatelessOneFrameAIAEC,
     _deepvqe_c_descriptor,
     _build,
@@ -56,15 +55,6 @@ def test_export_log_power_matches_training_floor_semantics():
     )
 
 
-def _host_tail(name, wrapper):
-    """What turns the graph's head into the learned output: DeepVQE-S's
-    host ccm_up conv, nothing for the others."""
-    if name != 'DeepVQE_S':
-        return lambda head: head
-    return DeepVqeHostTail(wrapper.host_tail_weight,
-                           wrapper.model.grid.n_freqs).step
-
-
 def _learned_output(name, output):
     if name == 'Align_CRUSE':
         return output.mask
@@ -88,7 +78,6 @@ def test_external_state_round_trip_matches_streaming_reference(name, factory):
     assert len(input_names) == len(dummy)
     external_state = dummy[split.signal_inputs:]
     reference_state = model.create_stream_state()
-    tail = _host_tail(name, wrapper)
     observed_nonzero_state = False
     with torch.no_grad():
         for _ in range(6):
@@ -104,7 +93,7 @@ def test_external_state_round_trip_matches_streaming_reference(name, factory):
                 reference_state,
             )
             torch.testing.assert_close(
-                tail(actual[0]), _learned_output(name, reference),
+                actual[0], _learned_output(name, reference),
                 rtol=1e-5, atol=2e-6,
             )
             external_state = actual[split.head_outputs:]
@@ -117,58 +106,33 @@ def test_external_state_round_trip_matches_streaming_reference(name, factory):
     assert observed_nonzero_state
 
 
-def test_deepvqe_head_is_the_ccm_up_input_and_the_host_gives_the_taps():
-    """The graph stops before ccm_up; the host's conv (three-vector map
-    folded in), shuffle and crop give the model's taps, frame after frame
-    past the conv's window, and an N-frame call gives N one-frame calls."""
+def test_deepvqe_head_is_rank4_and_matches_ccm_taps():
+    """The three-vector map is folded into the last conv, not run in-graph."""
     torch.manual_seed(91)
     model = DeepVQES(GRID).eval()
     wrapper, inputs, _names, _outputs, split = _build('DeepVQE_S', model)
-    packet, packet_inputs, _, _, _ = _build('DeepVQE_S', model, 4)
     reference_state = model.create_stream_state()
-    tail = DeepVqeHostTail(wrapper.host_tail_weight, GRID.n_freqs)
-    packet_tail = DeepVqeHostTail(packet.host_tail_weight, GRID.n_freqs)
-    state = inputs[split.signal_inputs:]
-    packet_state = packet_inputs[split.signal_inputs:]
-    raw = torch.randn(2, 8, 1, GRID.n_freqs, 2)
-    heads, taps = [], []
+    raw = torch.randn(2, 1, 1, GRID.n_freqs, 2)
+    primary = torch.complex(raw[0][..., 0], raw[0][..., 1])
+    far = torch.complex(raw[1][..., 0], raw[1][..., 1])
     with torch.no_grad():
-        for t in range(8):
-            frame = (raw[0, t:t + 1], raw[1, t:t + 1])
-            signals = host_signal_inputs('DeepVQE_S', model, frame)
-            out = wrapper(*signals, *state)
-            state = out[split.head_outputs:]
-            assert out[0].shape == (1, 32, 1, (GRID.n_freqs + 1) // 2)
-            heads.append(out[0])
-            taps.append(tail.step(out[0]))
-            reference = model.forward_stream(
-                torch.complex(frame[0][..., 0], frame[0][..., 1]),
-                torch.complex(frame[1][..., 0], frame[1][..., 1]),
-                reference_state)
-            # Folding changes only float rounding, never the tap order.
-            torch.testing.assert_close(
-                taps[-1], _learned_output('DeepVQE_S', reference),
-                rtol=0.0, atol=2e-6)
-        for start in (0, 4):
-            frames = (raw[0, start:start + 4, 0].reshape(1, 4, GRID.n_freqs, 2),
-                      raw[1, start:start + 4, 0].reshape(1, 4, GRID.n_freqs, 2))
-            signals = host_signal_inputs('DeepVQE_S', model, frames)
-            out = packet(*signals, *packet_state)
-            packet_state = out[split.head_outputs:]
-            torch.testing.assert_close(
-                out[0], torch.cat(heads[start:start + 4], dim=2),
-                rtol=0.0, atol=2e-6)
-            torch.testing.assert_close(
-                packet_tail.step(out[0]),
-                torch.cat(taps[start:start + 4], dim=1), rtol=0.0, atol=2e-6)
+        signals = host_signal_inputs('DeepVQE_S', model, tuple(raw))
+        actual = wrapper(*signals, *inputs[split.signal_inputs:])[0]
+        reference = model.forward_stream(primary, far, reference_state)
+    taps = reference.auxiliary['ccm_taps']
+    unpacked = torch.stack((taps.real, taps.imag), dim=-1)
+    assert actual.shape == (1, 1, GRID.n_freqs, 18)
+    # Folding changes only float rounding, never the tap order or values.
+    torch.testing.assert_close(
+        actual, unpacked.reshape(1, 1, GRID.n_freqs, 18),
+        rtol=0.0, atol=2e-6,
+    )
     # The wrapper must not have touched the model's own conv.
     assert model.ccm_up.conv.conv.weight.shape[0] == 54
-    assert tuple(wrapper.host_tail_weight.shape) == (36, 32, 4, 3)
 
 
-def test_deepvqe_graph_ends_in_the_add_before_ccm_up(tmp_path):
-    """The head is the sum of the up1 path and the skip1 conv: the graph has
-    no node after it, and no CCM conv."""
+def test_deepvqe_graph_ends_in_conv_and_reshapes_only(tmp_path):
+    """No Gather, no rank>4 tensor and no arithmetic after the last conv."""
     onnx = pytest.importorskip('onnx')
     from AIAEC._streaming_export import optimize_graph_file
 
@@ -181,18 +145,17 @@ def test_deepvqe_graph_ends_in_the_add_before_ccm_up(tmp_path):
                       do_constant_folding=True)
     optimize_graph_file(path)
     _batch1(path)
-    graph = onnx.load(path).graph
-    producer = {out: node for node in graph.node for out in node.output}
-    head = producer[graph.output[0].name]
-    assert head.op_type == 'Add'
-    assert 'Conv' in {producer[name].op_type for name in head.input
-                      if name in producer}
-    readers = [node for node in graph.node if graph.output[0].name in node.input]
-    assert readers == []
-    # No conv writes the 36 folded CCM channels any more.
-    shapes = {init.name: tuple(init.dims) for init in graph.initializer}
-    assert all(shapes.get(node.input[1], (0,))[0] != 36
-               for node in graph.node if node.op_type == 'Conv')
+    graph = onnx.shape_inference.infer_shapes(onnx.load(path))
+    nodes = list(graph.graph.node)
+    last_conv = max(i for i, node in enumerate(nodes)
+                    if node.op_type == 'Conv')
+    tail = [node.op_type for node in nodes[last_conv + 1:]
+            if node.op_type != 'Constant']
+    assert set(tail) <= {'Transpose', 'Reshape', 'Slice', 'Pad'}, tail
+    ranks = {info.name: len(info.type.tensor_type.shape.dim)
+             for info in list(graph.graph.value_info) + list(graph.graph.output)}
+    assert all(ranks.get(node.output[0], 0) <= 4
+               for node in nodes[last_conv + 1:])
 
 
 def test_deepvqe_host_front_end_is_the_models_own_compression():
@@ -315,7 +278,6 @@ def test_deepvqe_upsample_norms_fold_into_their_convs(tmp_path, activation):
 
     state = dummy[split.signal_inputs:]
     reference_state = model.create_stream_state()
-    tail = _host_tail('DeepVQE_S', wrapper)
     with torch.no_grad():
         for _ in range(6):
             raw = torch.randn(2, 1, 1, GRID.n_freqs, 2)
@@ -326,7 +288,7 @@ def test_deepvqe_upsample_norms_fold_into_their_convs(tmp_path, activation):
                 torch.complex(raw[1][..., 0], raw[1][..., 1]),
                 reference_state)
             torch.testing.assert_close(
-                tail(actual[0]), _learned_output('DeepVQE_S', reference),
+                actual[0], _learned_output('DeepVQE_S', reference),
                 rtol=1e-5, atol=5e-6)
             state = actual[split.head_outputs:]
 
@@ -615,7 +577,6 @@ def test_deepvqe_descriptor_reads_the_rank_four_boundary():
     assert descriptor['conv_window_frames'] == 4
     assert descriptor['score_window_frames'] == 5
     assert descriptor['delay_depth'] == 32
-    assert descriptor['layout_version'] == 5
-    assert descriptor['state_tensor_count'] == len(input_names) - 2 == 15
-    assert 'state_ccm_up_history' not in input_names
+    assert descriptor['layout_version'] == 4
+    assert descriptor['state_tensor_count'] == len(input_names) - 2
     assert 'conv_history_frames' not in descriptor

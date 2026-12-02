@@ -21,7 +21,6 @@ _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _AIAEC_DIR = os.path.dirname(_THIS_DIR)
 _ULCNET_DIR = os.path.join(_AIAEC_DIR, '..', 'lib', 'aiaec', 'ulcnet')
 _DEEPVQE_DIR = os.path.join(_AIAEC_DIR, '..', 'lib', 'aiaec', 'deepvqe_s')
-_TEST_HELPER_DIR = os.path.join(_AIAEC_DIR, '..', 'stream', 'aiaec', 'tests')
 _AC_DIR = os.path.abspath(
     os.path.join(_THIS_DIR, '..', '..', '..', 'audiolib', 'common'))
 _AC_INCLUDE = os.path.join(_AC_DIR, 'include')
@@ -72,7 +71,7 @@ def _digest(chain, extra, tmp_path, audio_common_lib):
         [cc, '-O2', '-std=c11', '-Wall', '-Wextra', '-Wpedantic', '-Werror',
          '-ffp-contract=off', '-fno-math-errno', *defines, *extra,
          '-I', _AIAEC_DIR, '-I', _ULCNET_DIR, '-I', _DEEPVQE_DIR,
-         '-I', _TEST_HELPER_DIR, '-I', _AC_INCLUDE, '-I', _AC_DIR, _TEST_SOURCE, *sources,
+         '-I', _AC_INCLUDE, '-I', _AC_DIR, _TEST_SOURCE, *sources,
          audio_common_lib, '-lm', '-o', str(executable)],
         check=True, capture_output=True)
     done = subprocess.run([str(executable), grid], capture_output=True, text=True)

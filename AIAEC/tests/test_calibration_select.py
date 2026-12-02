@@ -44,11 +44,11 @@ def work(tmp_path_factory):
     return root
 
 
-def _calib(root, extra, name, model='DeepVQE_S', checkpoint='dv.pth'):
+def _calib(root, extra, name, model='DeepVQE_S'):
     from AIAEC import _streaming_calibration as calibration
 
     output = root / name
-    with _argv('calib', '--checkpoint', str(root / checkpoint),
+    with _argv('calib', '--checkpoint', str(root / 'dv.pth'),
                '--primary-dir', str(root / 'primary'),
                '--far-dir', str(root / 'far'), '--output', str(output),
                *extra), contextlib.redirect_stdout(io.StringIO()), \

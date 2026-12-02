@@ -4,15 +4,13 @@
  *
  *     deepvqe_prepost_pre_frame(p, k, mic_re, mic_im, far_re, far_im);   // k = 0 .. N-1
  *     deepvqe_prepost_views(p, &in, &out);        // after the last pre_frame: NaN-filled head, tensor views
- *     my_npu_run(&in, &out);                      // fills `out` (N head frames)
+ *     my_npu_run(&in, &out);                      // fills `out` (N taps)
  *     deepvqe_prepost_validate_run(p);            // after a run with status OK; -1: state restarted
  *     deepvqe_prepost_post_frame(p, k, mic_re, mic_im, out_re, out_im);  // k = 0 .. N-1, in order
  *
- * pre_frame writes frame k into the compressed model windows. The graph ends at the input of the
- * model's last conv (ccm_up); post_frame runs that conv over head frame k and the window of the
- * frames before it (deepvqe_process.h, weights from the config) and applies the resulting taps to
- * the CCM ring of the last TIME_ORDER raw microphone spectra, which the caller keeps from
- * pre_frame until post_frame (both advance once per post_frame). A run that did not succeed
+ * pre_frame writes frame k into the compressed model windows. post_frame applies the taps of frame k
+ * to the CCM ring of the last TIME_ORDER raw microphone spectra, which the caller keeps from
+ * pre_frame until post_frame (the ring advances once per post_frame). A run that did not succeed
  * is closed with deepvqe_prepost_zero_state() (or nothing when the device state was not touched).
  * The class holds no per-call latch: the caller owns the order. Nothing in it names the stream.
  *
@@ -38,20 +36,20 @@ extern "C" {
 
 #define DEEPVQE_PREPOST_DESCRIPTOR_VERSION 1u
 
-/* Accelerator boundary version (two signal inputs, the ccm_up-input head, fifteen rank-4 state tensors,
+/* Accelerator boundary version (two signal inputs, the CCM-tap head, sixteen rank-4 state tensors,
  * each returned in full); any rename, reshape, reorder or change of the tensor count bumps it.
  * frames_per_call does not: the signal/head tensors' time axis grows with it without changing
  * their names, count, or the (unaffected) state tensors -- deepvqe_grid_validate() and the pool's
  * build_flags_hash (which folds frames_per_call in directly) are what refuse a mismatched N,
  * same split DFN2 uses between its model_io layout version and frames_per_call. */
-#define DEEPVQE_PREPOST_LAYOUT_VERSION 5u
+#define DEEPVQE_PREPOST_LAYOUT_VERSION 4u
 
 /* Input compression exponent (model.compression_exponent); the exporter refuses others. */
 #define DEEPVQE_COMPRESSION_EXP 0.3f
 #define DEEPVQE_PREPOST_ALIGNMENT      16u
 /* Folded into build_flags_hash; bumped on any change of pool size, carve order or descriptor
  * that ISN'T already a function of frames_per_call (which is folded into the hash directly). */
-#define DEEPVQE_PREPOST_CARVE_VERSION  10u
+#define DEEPVQE_PREPOST_CARVE_VERSION  9u
 
 /* Sanity bounds for the delay depth D (exporter max_delay_frames). D has no default: the
  * application supplies the value its model is exported with; it sizes nothing here. */
@@ -98,12 +96,12 @@ int deepvqe_grid_make(DeepVqeGrid *grid, const DeepVqeGridSpec *spec);
 /* _make's checks plus consistent hop and n_bins. Returns DEEPVQE_GRID_OK or the failing check. */
 int deepvqe_grid_validate(const DeepVqeGrid *grid);
 
-/* Head [1,HEAD_CHANNELS,N,deepvqe_head_bins(BINS)] (N = grid.frames_per_call, oldest first): the
- * input of the host's ccm_up conv (deepvqe_process.h). */
-static inline size_t deepvqe_prepost_head_elements(const DeepVqeGrid *grid)
+/* CCM taps [1,N,BINS,TIME_ORDER*FREQ_TAPS*2] (N = grid.frames_per_call, oldest first), last axis
+ * [time][frequency][RI]. */
+static inline size_t deepvqe_prepost_taps_elements(const DeepVqeGrid *grid)
 {
-    return (size_t)DEEPVQE_HEAD_CHANNELS * (size_t)grid->frames_per_call *
-           (size_t)deepvqe_head_bins(grid->n_bins);
+    return (size_t)grid->frames_per_call * (size_t)grid->n_bins *
+           DEEPVQE_TIME_ORDER * DEEPVQE_FREQ_TAPS * 2u;
 }
 
 /* Graph input order after the two signal inputs (outputs: after the head). */
@@ -111,6 +109,7 @@ typedef enum DeepVqeStateId {
     DEEPVQE_STATE_ALIGN_KEY_RING = 0,
     DEEPVQE_STATE_ALIGN_VALUE_RING,
     DEEPVQE_STATE_ALIGN_SCORE_HISTORY,
+    DEEPVQE_STATE_CCM_UP_HISTORY,
     DEEPVQE_STATE_FAR1_HISTORY,
     DEEPVQE_STATE_FAR2_HISTORY,
     DEEPVQE_STATE_H_GRU,
@@ -128,13 +127,9 @@ typedef enum DeepVqeStateId {
 
 typedef struct DeepVqePrepostConfig {
     DeepVqeGrid grid;    /* deepvqe_grid_make(); copied at init */
-    /* The ccm_up conv's DEEPVQE_CCM_UP_WEIGHTS weights (deepvqe_process.h; the exporter's ccm_up
-     * file): borrowed, must outlive the instance. Not read by get_mem_size; init refuses NULL or a
-     * non-finite weight. */
-    const float *ccm_up_weights;
     /* The application's recurrent state by DeepVqeStateId: borrowed, must outlive the instance;
      * shapes are the application's, only element counts are given. A float host registers its
-     * fifteen buffers (zeroed at init and reset, finite-checked whole at every validate_run); a
+     * sixteen buffers (zeroed at init and reset, finite-checked whole at every validate_run); a
      * board whose accelerator owns the state registers nothing and binds each state input and
      * its `_out` to one accelerator buffer. All or none: every pointer non-NULL with a nonzero
      * count, or all NULL/0, else refused. Not in the pool size or hash. */
@@ -190,10 +185,10 @@ typedef struct DeepVqePrepostInputs {
 /* Accelerator-writable outputs; the graph returns the full next value of every state tensor.
  * `state_out[id]` has the address of `inputs.state[id]` (both NULL when nothing is registered;
  * a board binds each pair to one accelerator buffer): read every state input before writing any
- * state output. Only `head` is NaN-prefilled, by views(). */
+ * state output. Only `taps` is NaN-prefilled, by views(). */
 typedef struct DeepVqePrepostOutputs {
-    float *head;   /* [1,HEAD_CHANNELS,N,deepvqe_head_bins(BINS)], the ccm_up input, oldest frame first */
-    size_t head_elements;
+    float *taps;   /* [1,N,BINS,TIME_ORDER*FREQ_TAPS*2], packed CCM taps, oldest frame first */
+    size_t taps_elements;
     float *state_out[DEEPVQE_STATE_COUNT];
     size_t state_elements[DEEPVQE_STATE_COUNT];
 } DeepVqePrepostOutputs;
@@ -237,17 +232,17 @@ DeepVqePrepost *deepvqe_prepost_create(const DeepVqePrepostConfig *cfg);
 /* Frees only what _create allocated, never the registered state. NULL-safe; no-op for _init. */
 void deepvqe_prepost_destroy(DeepVqePrepost *p);
 
-/* Zero the registered state, the ccm_up window and the CCM ring and clear the model windows; config,
- * every pointer and the pool stay. Advances the state generation. NULL is ignored. */
+/* Zero the registered state and the CCM ring and clear the model windows; config, every pointer and
+ * the pool stay. Advances the state generation. NULL is ignored. */
 void deepvqe_prepost_reset(DeepVqePrepost *p);
 
-/* A state restart: zero the registered state, the ccm_up window and the CCM ring, advance the
- * generation; the model windows stay. NULL is ignored. */
+/* A state restart: zero the registered state, empty the CCM ring, advance the generation; the
+ * windows stay. NULL is ignored. */
 void deepvqe_prepost_zero_state(DeepVqePrepost *p);
 
 /* Counter of state restarts (reset, zero_state, a refusing validate_run); 0 after init and for NULL, kept whether or not a
- * state is registered. Every advance also empties the ccm_up window and the CCM ring (the next frame is a cold start); a
- * fixed-point accelerator loads quantized zeros into its own state copy at start and on every change. */
+ * state is registered. Every advance also empties the CCM ring (the next frame is a cold start); a fixed-point accelerator
+ * loads quantized zeros into its own state copy at start and on every change. */
 uint32_t deepvqe_prepost_state_generation(const DeepVqePrepost *p);
 
 const DeepVqePrepostDescriptor *deepvqe_prepost_descriptor(
@@ -265,20 +260,19 @@ int deepvqe_prepost_pre_frame(DeepVqePrepost *p, int slot,
                               const float *mic_re, const float *mic_im,
                               const float *far_re, const float *far_im);
 
-/* NaN-fill the head (the state buffers are the accelerator's input too and stay) and fill the
+/* NaN-fill the head (`taps`; the state buffers are the accelerator's input too and stay) and fill the
  * accelerator boundary; once per run, after the last pre_frame. Idempotent. Returns 0, or -1 on NULL. */
 int deepvqe_prepost_views(DeepVqePrepost *p, DeepVqePrepostInputs *inputs,
                           DeepVqePrepostOutputs *outputs);
 
-/* After a run with status OK: every head element and every element of every registered buffer (whole)
- * must be finite. Returns 0, or -1 on a non-finite value: the registered buffers are zeroed, the
- * ccm_up window and the CCM ring emptied and the generation advanced once. -1 on NULL touches nothing. */
+/* After a run with status OK: every tap and every element of every registered buffer (whole) must be
+ * finite. Returns 0, or -1 on a non-finite value: the registered buffers are zeroed, the CCM ring
+ * emptied and the generation advanced once. -1 on NULL touches nothing. */
 int deepvqe_prepost_validate_run(DeepVqePrepost *p);
 
-/* Frame `slot`, slots 0 .. N-1 in order: push head frame `slot` into the ccm_up window and run the conv
- * to the frame's taps, push the raw mic spectrum the caller kept since pre_frame into the CCM ring,
- * convolve the taps over (t, t-1, t-2), write n_bins bins to out_re / out_im (not aliasing the
- * inputs). ERR_ARG: nothing advanced. ERR_NONFINITE: both advanced; call zero_state. */
+/* Frame `slot`, slots 0 .. N-1 in order: push the raw mic spectrum the caller kept since pre_frame into
+ * the CCM ring, convolve the frame's taps over (t, t-1, t-2), write n_bins bins to out_re / out_im
+ * (not aliasing the inputs). ERR_ARG: nothing advanced. ERR_NONFINITE: the ring advanced; call zero_state. */
 int deepvqe_prepost_post_frame(DeepVqePrepost *p, int slot,
                                const float *mic_re, const float *mic_im,
                                float *out_re, float *out_im);

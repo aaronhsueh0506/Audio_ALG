@@ -1,5 +1,5 @@
 /* DeepVQE-S pre/post class (contract: deepvqe_prepost.h): lifecycle, pool carve, accelerator
- * views and the per-frame functions over the ccm_up conv and the CCM kernel of deepvqe_process.c.
+ * views and the per-frame functions over the CCM kernel of deepvqe_process.c.
  * Requires -ffp-contract=off. No heap in _init, no globals, no stdio. */
 
 #include "deepvqe_prepost.h"
@@ -19,6 +19,7 @@ static const char *const dv_state_names[] = {
     "state_align_key_ring",
     "state_align_value_ring",
     "state_align_score_history",
+    "state_ccm_up_history",
     "state_far1_history",
     "state_far2_history",
     "h_gru",
@@ -37,6 +38,7 @@ static const char *const dv_state_names_out[] = {
     "state_align_key_ring_out",
     "state_align_value_ring_out",
     "state_align_score_history_out",
+    "state_ccm_up_history_out",
     "state_far1_history_out",
     "state_far2_history_out",
     "h_gru_out",
@@ -58,17 +60,14 @@ struct DeepVqePrepost {
     float *state[DEEPVQE_STATE_COUNT];
     size_t state_elements[DEEPVQE_STATE_COUNT];
 
-    float *head;        /* [HEAD_CHANNELS * frames_per_call * head_bins], the accelerator's head */
-    float *taps;        /* [n_bins * DEEPVQE_CCM_TAP_FLOATS], one frame's taps */
+    float *taps;        /* [frames_per_call * n_bins * TIME_ORDER * FREQ_TAPS * 2] */
     float *mic_ri;      /* [2 * frames_per_call * n_bins] real plane, imaginary plane */
     float *far_ri;      /* [2 * frames_per_call * n_bins] real plane, imaginary plane */
 
-    /* The ccm_up conv's window and scratch, and the raw-microphone spectrum ring the taps convolve
-     * over (arrays carved from the pool). */
-    DeepVqeCcmUpState ccm_up;
+    /* Raw-microphone spectrum ring the CCM taps convolve over (arrays carved from the pool). */
     DeepVqeCcmState ccm;
 
-    size_t head_elements;
+    size_t taps_elements;
     int n_bins;
     int frames_per_call;
 
@@ -141,10 +140,8 @@ static int pp_layout(DeepVqePrepost *p, unsigned char *base, const DeepVqeGrid *
 
     if (pp_carve(base, &cursor, sizeof(DeepVqePrepost), &ptr) != 0) return -1;
 
-    if (pp_carve(base, &cursor, deepvqe_prepost_head_elements(grid) * sizeof(float),
+    if (pp_carve(base, &cursor, deepvqe_prepost_taps_elements(grid) * sizeof(float),
                  &ptr) != 0) return -1;
-    if (base && p) p->head = (float *)ptr;
-    if (pp_carve(base, &cursor, (size_t)DEEPVQE_CCM_TAP_FLOATS * frame_bytes, &ptr) != 0) return -1;
     if (base && p) p->taps = (float *)ptr;
     if (pp_carve(base, &cursor, 2u * call_bytes, &ptr) != 0) return -1;
     if (base && p) p->mic_ri = (float *)ptr;
@@ -155,12 +152,6 @@ static int pp_layout(DeepVqePrepost *p, unsigned char *base, const DeepVqeGrid *
     if (base && p) p->ccm.spectrum_re = (float *)ptr;
     if (pp_carve(base, &cursor, (size_t)DEEPVQE_TIME_ORDER * frame_bytes, &ptr) != 0) return -1;
     if (base && p) p->ccm.spectrum_im = (float *)ptr;
-    if (pp_carve(base, &cursor, deepvqe_ccm_up_window_floats(grid->n_bins) * sizeof(float),
-                 &ptr) != 0) return -1;
-    if (base && p) p->ccm_up.window = (float *)ptr;
-    if (pp_carve(base, &cursor, deepvqe_ccm_up_scratch_floats(grid->n_bins) * sizeof(float),
-                 &ptr) != 0) return -1;
-    if (base && p) p->ccm_up.conv = (float *)ptr;
 
     *total = ck_align16_size(cursor);
     return MEM_SIZE_INVALID(*total) ? -1 : 0;
@@ -295,8 +286,6 @@ DeepVqePrepost *deepvqe_prepost_init_ex(void *pool, size_t bytes,
     int id;
 
     if (!pool || deepvqe_prepost_get_mem_size(cfg, &req) != 0) return NULL;
-    /* The weights are not part of the sizing, only of a working instance. */
-    if (!deepvqe_ccm_up_weights_valid(cfg->ccm_up_weights)) return NULL;
     if (bytes < (size_t)req.bytes) return NULL;
     if (((uintptr_t)pool % (uintptr_t)req.alignment) != 0u) return NULL;
     if (expected) {
@@ -322,14 +311,12 @@ DeepVqePrepost *deepvqe_prepost_init_ex(void *pool, size_t bytes,
 
     p->n_bins = cfg->grid.n_bins;
     p->frames_per_call = cfg->grid.frames_per_call;
-    p->head_elements = deepvqe_prepost_head_elements(&cfg->grid);
+    p->taps_elements = deepvqe_prepost_taps_elements(&cfg->grid);
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
         p->state[id] = cfg->state[id];
         p->state_elements[id] = cfg->state_elements[id];
     }
-    if (deepvqe_ccm_init(&p->ccm, p->n_bins, p->ccm.spectrum_re, p->ccm.spectrum_im) != 0 ||
-        deepvqe_ccm_up_init(&p->ccm_up, p->n_bins, cfg->ccm_up_weights, p->ccm_up.window,
-                            p->ccm_up.conv) != 0)
+    if (deepvqe_ccm_init(&p->ccm, p->n_bins, p->ccm.spectrum_re, p->ccm.spectrum_im) != 0)
         return NULL;
     zero_registered(p);
     return p;
@@ -373,7 +360,6 @@ void deepvqe_prepost_destroy(DeepVqePrepost *p) {
 void deepvqe_prepost_zero_state(DeepVqePrepost *p) {
     if (!p) return;
     zero_registered(p);
-    deepvqe_ccm_up_reset(&p->ccm_up);
     deepvqe_ccm_reset(&p->ccm);
     ++p->state_generation;
 }
@@ -383,7 +369,7 @@ void deepvqe_prepost_reset(DeepVqePrepost *p) {
     if (!p) return;
     call_bytes = (size_t)p->frames_per_call * (size_t)p->n_bins * sizeof(float);
     deepvqe_prepost_zero_state(p);
-    memset(p->head, 0, p->head_elements * sizeof(float));
+    memset(p->taps, 0, p->taps_elements * sizeof(float));
     memset(p->mic_ri, 0, 2u * call_bytes);
     memset(p->far_ri, 0, 2u * call_bytes);
 }
@@ -446,15 +432,15 @@ int deepvqe_prepost_views(DeepVqePrepost *p, DeepVqePrepostInputs *inputs,
     if (!p || !inputs || !outputs) return -1;
 
     /* NaN-fill the head only: the state tensors are the accelerator's input too. */
-    fill_nan(p->head, p->head_elements);
+    fill_nan(p->taps, p->taps_elements);
 
     memset(inputs, 0, sizeof(*inputs));
     memset(outputs, 0, sizeof(*outputs));
     inputs->mic = p->mic_ri;
     inputs->far = p->far_ri;
     inputs->spectrum_ri_elements = 2u * (size_t)p->frames_per_call * (size_t)p->n_bins;
-    outputs->head = p->head;
-    outputs->head_elements = p->head_elements;
+    outputs->taps = p->taps;
+    outputs->taps_elements = p->taps_elements;
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
         inputs->state[id] = p->state[id];
         inputs->state_elements[id] = p->state_elements[id];
@@ -469,8 +455,8 @@ int deepvqe_prepost_validate_run(DeepVqePrepost *p) {
     if (!p) return -1;
 
     /* Whole state buffers, older frames included: the accelerator overwrote them in place, so a
-     * non-finite value anywhere would reach a later frame. The head covers all N frames of the call. */
-    ok = all_finite(p->head, p->head_elements);
+     * non-finite value anywhere would reach a later frame. Taps cover all N frames of the call. */
+    ok = all_finite(p->taps, p->taps_elements);
     for (id = 0; ok && id < DEEPVQE_STATE_COUNT; ++id)
         ok = p->state[id] == NULL ||
              all_finite(p->state[id], p->state_elements[id]);
@@ -482,16 +468,14 @@ int deepvqe_prepost_validate_run(DeepVqePrepost *p) {
 int deepvqe_prepost_post_frame(DeepVqePrepost *p, int slot,
                                const float *mic_re, const float *mic_im,
                                float *out_re, float *out_im) {
-    size_t head_bins;
+    size_t taps_per_frame;
     if (!p || !mic_re || !mic_im || !out_re || !out_im) return DEEPVQE_PREPOST_ERR_ARG;
     if (slot < 0 || slot >= p->frames_per_call) return DEEPVQE_PREPOST_ERR_ARG;
 
-    /* Head frame `slot` of every channel: [channel][frame][column]. Its conv gives the frame's taps; the
-     * raw mic spectrum enters the CCM ring and the taps convolve over (t, t-1, t-2). */
-    head_bins = (size_t)deepvqe_head_bins(p->n_bins);
-    deepvqe_ccm_up_process(&p->ccm_up, p->head + (size_t)slot * head_bins,
-                           (size_t)p->frames_per_call * head_bins, p->taps);
-    deepvqe_ccm_process(&p->ccm, mic_re, mic_im, p->taps, out_re, out_im);
+    /* Pushes the raw mic spectrum of the frame and convolves its taps over (t, t-1, t-2). */
+    taps_per_frame = p->taps_elements / (size_t)p->frames_per_call;
+    deepvqe_ccm_process(&p->ccm, mic_re, mic_im, p->taps + (size_t)slot * taps_per_frame,
+                        out_re, out_im);
     /* Finite taps can still overflow the convolution, and a huge finite mic bin passes through it. */
     if (!all_finite(out_re, (size_t)p->n_bins) || !all_finite(out_im, (size_t)p->n_bins))
         return DEEPVQE_PREPOST_ERR_NONFINITE;

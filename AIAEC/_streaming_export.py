@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import argparse
 import copy
-import hashlib
 import json
 import os
 import re
@@ -210,28 +209,16 @@ _C_BOUNDARIES = {
 
 _CONTROL_SEMANTICS = {
     'Align_CRUSE': 'real_mask_for_microphone_spectrum',
-    'DeepVQE_S': 'ccm_up_input_host_runs_conv_taps_and_spectrum_ring',
+    'DeepVQE_S': 'complex_ccm_taps_host_applies_spectrum_ring',
     'CAGCRN': 'complex_mask_for_microphone_spectrum',
 }
 # The graph's `mic`/`far` inputs are the host-compressed [1,2,1,F] planar
-# spectra (see host_signal_inputs) and its head is the input of ccm_up's conv,
-# which the host runs (DeepVqeHostTail). DEEPVQE_PREPOST_LAYOUT_VERSION in
-# deepvqe_prepost.h carries the same number. Versions 1-4 are RETIRED.
-DEEPVQE_C_LAYOUT_VERSION = 5
+# spectra (see host_signal_inputs). DEEPVQE_PREPOST_LAYOUT_VERSION in
+# deepvqe_prepost.h carries the same number. Versions 1-3 are RETIRED.
+DEEPVQE_C_LAYOUT_VERSION = 4
 # The host compresses the inputs with this exponent (C:
 # DEEPVQE_COMPRESSION_EXP); a checkpoint trained with another is refused.
 DEEPVQE_COMPRESSION_EXPONENT = 0.3
-# The head is [1, DEEPVQE_HEAD_CHANNELS, N, ceil(bins / 2)]; the host's
-# ccm_up conv reads its last DEEPVQE_CCM_UP_WINDOW frames, oldest first, with
-# a (time, DEEPVQE_CCM_UP_FREQ_KERNEL) kernel and no bias, and writes
-# DEEPVQE_CCM_UP_OUTPUTS channels: 2 sub-pixel phases x the CCM taps x (re,
-# im), the three-vector map folded in. C: deepvqe_process.h.
-DEEPVQE_HEAD_CHANNELS = 32
-DEEPVQE_CCM_UP_WINDOW = 4
-DEEPVQE_CCM_UP_FREQ_KERNEL = 3
-DEEPVQE_CCM_UP_OUTPUTS = 36
-DEEPVQE_CCM_UP_SHAPE = (DEEPVQE_CCM_UP_OUTPUTS, DEEPVQE_HEAD_CHANNELS,
-                        DEEPVQE_CCM_UP_WINDOW, DEEPVQE_CCM_UP_FREQ_KERNEL)
 
 
 def _deepvqe_c_descriptor(built, outputs, frames_per_call=1) -> Dict[str, int]:
@@ -239,8 +226,7 @@ def _deepvqe_c_descriptor(built, outputs, frames_per_call=1) -> Dict[str, int]:
     the graph just built rather than restated by hand: the head's tap axes,
     the conv and score window depths, the GRU shape, the alignment depth and
     the state count all come from the boundary tensors, and the grid from the
-    model's own; the head, the input of the host's ccm_up conv, must have the
-    shape the C class is compiled for. The descriptor is written into the export metadata, and the
+    model's own. The descriptor is written into the export metadata, and the
     host tests run deepvqe_prepost_descriptor_validate() on it, so a topology
     change fails there. The board does not read it: the sample checks the
     opened graph's port counts, shapes and formats and binds the ports by
@@ -252,14 +238,18 @@ def _deepvqe_c_descriptor(built, outputs, frames_per_call=1) -> Dict[str, int]:
         for name, tensor in zip(input_names, inputs)
     }
     head = tuple(int(size) for size in outputs[0].shape)
-    # The head is the input of ccm_up's conv, NCTF: frames_per_call frames,
-    # oldest first, at the pre-shuffle width.
+    # The CCM taps cross the accelerator boundary as one rank-4 tensor per
+    # frame.  Its packed channel keeps the model's row-major
+    # [time][frequency][RI] order, so the C postprocessor can consume it
+    # without a transpose or copy; the time axis (position 1) holds
+    # frames_per_call frames, oldest first.
     time_order = int(wrapper.model.time_order)
     freq_taps = 2 * int(wrapper.model.freq_radius) + 1
-    want = (1, DEEPVQE_HEAD_CHANNELS, frames_per_call, (grid.n_freqs + 1) // 2)
-    if head != want:
-        raise ValueError('DeepVQE_S head is not the ccm_up input %r: %r'
-                         % (want, head))
+    packed_width = time_order * freq_taps * 2
+    if head != (1, frames_per_call, grid.n_freqs, packed_width):
+        raise ValueError(
+            'DeepVQE_S head is not packed [1,N,F,T*K*2]=[1,%d,%d,%d]: %r'
+            % (frames_per_call, grid.n_freqs, packed_width, head))
     h_gru = shapes['h_gru']                       # [1, layers, 1, hidden]
     conv = shapes['state_mic1_history']           # [1, C, window, F]
     key_ring = shapes['state_align_key_ring']     # [1, sim, D, F2]
@@ -495,126 +485,6 @@ def _fold_three_vector_conv(conv: nn.Conv2d, pairs: int) -> nn.Conv2d:
     return out
 
 
-def deepvqe_ccm_up_weight(model) -> Tensor:
-    """The weight of the conv the host runs after a DeepVQE-S graph: ccm_up's
-    conv with the three-vector map folded in, ``DEEPVQE_CCM_UP_SHAPE``
-    (outputs, head channels, time, frequency). ccm_up must be a bare conv
-    plus sub-pixel shuffle."""
-    block = model.ccm_up
-    if not (isinstance(block.norm, nn.Identity)
-            and isinstance(block.act, nn.Identity)):
-        raise ValueError('ccm_up must be a bare conv plus sub-pixel shuffle '
-                         'to fold the three-vector map into it')
-    pairs = model.time_order * (2 * model.freq_radius + 1)
-    conv = block.conv
-    weight = _fold_three_vector_conv(conv.conv, pairs).weight.detach().float()
-    if (conv.dt, conv.df) != (1, 1) or tuple(weight.shape) != DEEPVQE_CCM_UP_SHAPE:
-        raise ValueError('ccm_up conv is %r with dilation %r; the host runs '
-                         '%r undilated' % (tuple(weight.shape),
-                                           (conv.dt, conv.df),
-                                           DEEPVQE_CCM_UP_SHAPE))
-    return weight
-
-
-class DeepVqeHostTail:
-    """The host half after a DeepVQE-S graph (C: deepvqe_ccm_up_process).
-
-    ``step`` takes heads ``[1, 32, T, ceil(bins / 2)]`` and returns the CCM
-    taps ``[1, T, bins, TIME_ORDER * FREQ_TAPS * 2]`` (the layout
-    deepvqe_ccm_process reads), one frame at a time: each frame's conv reads
-    the last ``DEEPVQE_CCM_UP_WINDOW`` heads, oldest first, zero before the
-    first, with one zero column at both frequency ends; output channel ``s *
-    18 + e`` at column ``w`` is tap element ``e`` of bin ``2 w + s``, and the
-    columns past ``bins`` are dropped."""
-
-    def __init__(self, weight, n_bins: int):
-        weight = torch.as_tensor(weight, dtype=torch.float32)
-        if tuple(weight.shape) != DEEPVQE_CCM_UP_SHAPE:
-            raise ValueError('ccm_up weight %r, expected %r'
-                             % (tuple(weight.shape), DEEPVQE_CCM_UP_SHAPE))
-        self.weight = weight
-        self.n_bins = int(n_bins)
-        self.window = None
-
-    def reset(self) -> None:
-        self.window = None
-
-    def step(self, head: Tensor) -> Tensor:
-        head = torch.as_tensor(head, dtype=torch.float32)
-        batch, channels, frames, width = head.shape
-        if (batch, channels, width) != (
-                1, DEEPVQE_HEAD_CHANNELS, (self.n_bins + 1) // 2):
-            raise ValueError('head %r does not fit %d bins'
-                             % (tuple(head.shape), self.n_bins))
-        if self.window is None:
-            self.window = head.new_zeros(
-                1, channels, DEEPVQE_CCM_UP_WINDOW, width)
-        taps = []
-        for t in range(frames):
-            self.window = torch.cat(
-                (self.window[:, :, 1:], head[:, :, t:t + 1]), dim=2)
-            out = torch.nn.functional.conv2d(
-                torch.nn.functional.pad(self.window, (1, 1, 0, 0)),
-                self.weight)                              # [1, 36, 1, W]
-            out = out[:, :, 0].reshape(1, 2, DEEPVQE_CCM_UP_OUTPUTS // 2,
-                                       width)             # [1, s, e, w]
-            out = out.permute(0, 3, 1, 2).reshape(
-                1, 2 * width, DEEPVQE_CCM_UP_OUTPUTS // 2)
-            taps.append(out[:, :self.n_bins])
-        return torch.stack(taps, dim=1)
-
-
-CCM_UP_FILE_SUFFIX = '.ccm_up.bin'
-
-
-def ccm_up_weights_path(graph_path: str) -> str:
-    """Where export_graph writes a DeepVQE-S graph's host weights."""
-    return os.path.splitext(graph_path)[0] + CCM_UP_FILE_SUFFIX
-
-
-def ccm_up_weights_bytes(weight) -> bytes:
-    """A ccm_up weights file: int32 header of the four dimensions, then the
-    float32 weights in that row-major order (deepvqe_ccm_up_file.h)."""
-    weight = np.ascontiguousarray(
-        torch.as_tensor(weight).detach().cpu().numpy(), dtype='<f4')
-    if weight.shape != DEEPVQE_CCM_UP_SHAPE or not np.isfinite(weight).all():
-        raise ValueError('ccm_up weight must be finite %r, got %r'
-                         % (DEEPVQE_CCM_UP_SHAPE, weight.shape))
-    return np.asarray(weight.shape, dtype='<i4').tobytes() + weight.tobytes()
-
-
-def read_ccm_up_weights(path: str) -> np.ndarray:
-    with open(path, 'rb') as stream:
-        data = stream.read()
-    size = 16 + 4 * int(np.prod(DEEPVQE_CCM_UP_SHAPE))
-    if (len(data) != size or tuple(
-            int(v) for v in np.frombuffer(data[:16], dtype='<i4'))
-            != DEEPVQE_CCM_UP_SHAPE):
-        raise ValueError('%s is not a ccm_up weights file %r' % (
-            path, DEEPVQE_CCM_UP_SHAPE))
-    return np.frombuffer(data[16:], dtype='<f4').reshape(
-        DEEPVQE_CCM_UP_SHAPE).copy()
-
-
-def load_ccm_up_weights(graph_path: str, host_weights) -> np.ndarray:
-    """The ccm_up weights exported with the graph at ``graph_path``;
-    ``host_weights`` is the graph's metadata entry (a dict or its JSON text),
-    whose sha256 the file must match."""
-    if isinstance(host_weights, str):
-        host_weights = json.loads(host_weights)
-    record = (host_weights or {}).get('ccm_up')
-    if record is None:
-        raise ValueError('%s records no host weights: export it again'
-                         % graph_path)
-    # The name it was exported under, beside the graph (which may be renamed).
-    path = os.path.join(os.path.dirname(os.path.abspath(graph_path)),
-                        record['file'])
-    if not os.path.isfile(path) or file_sha256(path) != record['sha256']:
-        raise ValueError('%s is not the ccm_up file exported with %s'
-                         % (path, graph_path))
-    return read_ccm_up_weights(path)
-
-
 def batch_norm_gain(norm: nn.BatchNorm2d) -> Tensor:
     """Per-channel weight scale an eval-mode BatchNorm folds into its conv."""
     return norm.weight.detach() / (norm.running_var + norm.eps).sqrt()
@@ -690,12 +560,10 @@ class StatelessOneFrameAIAEC(nn.Module):
         with torch.no_grad():
             model.forward_stream(dummy, dummy, self.stream_state)
         if model_name == 'DeepVQE_S':
-            # The deployment graph ends at ccm_up's input; the host runs that
-            # conv (its window is host state), the taps and the raw-spectrum
-            # ring. Neither is model-internal state of the graph.
+            # The deployment graph emits CCM taps; the host applies them and
+            # owns the raw-spectrum ring. It is not model-internal state.
             self.stream_state.pop('spec_ring')
-            self.stream_state.pop('ccm_up')
-            self.host_tail_weight = deepvqe_ccm_up_weight(model)
+            self._fold_ccm_head()
             self._fold_upsamples()
         self.slots = _state_slots(self.stream_state)
         for slot in self.slots:
@@ -728,6 +596,27 @@ class StatelessOneFrameAIAEC(nn.Module):
         self._window_state_drops = {
             name: slot.window_drop
             for name, slot in zip(slot_names, self.slots) if slot.is_window}
+
+    def _fold_ccm_head(self) -> None:
+        """Make the DeepVQE graph end in one conv plus a rank-4 reshape.
+
+        Every size the head uses is read here, as a Python int, so the traced
+        graph carries no shape arithmetic.
+        """
+        model = self.model
+        block = model.ccm_up
+        if not (isinstance(block.norm, nn.Identity)
+                and isinstance(block.act, nn.Identity)):
+            raise ValueError('ccm_up must be a bare conv plus sub-pixel '
+                             'shuffle to fold the three-vector map into it')
+        cell = self.stream_state['ccm_up'].conv_cell
+        if cell._window.shape[0] != 1:
+            raise ValueError('the one-frame graph is exported at batch 1')
+        pairs = model.time_order * (2 * model.freq_radius + 1)
+        cell.conv = _fold_three_vector_conv(cell.conv, pairs)
+        # The window holds the conv's input frames: its width is the width
+        # of the pre-shuffle frequency axis.
+        self._ccm_pre_shuffle_width = int(cell._window.shape[-1])
 
     _UPSAMPLE_NAMES = ('up3', 'up2', 'up1')
 
@@ -908,7 +797,22 @@ class StatelessOneFrameAIAEC(nn.Module):
         value = self._up_step(
             'up1', state['res2'].step(value + model.skip2(m2)), m1.shape[-1]
         )
-        return value + model.skip1(m1)
+        packed = state['ccm_up'].conv_cell.step(value + model.skip1(m1))
+        # [1,36,T,W] -> [1,T,W,36] -> [1,T,2W,18]: phase-major channels make
+        # the flatten of (W, phase) the shuffled bin order, so the layout is
+        # exactly the CCM memory order deepvqe_ccm_process consumes, one
+        # frame at a time; T is carried as its own axis (not merged into the
+        # reshape) so it generalizes to frames_per_call > 1 without mixing
+        # one frame's channels into another's. T == 1 reduces to the same
+        # flattened order as the former [1,1,2W,18]-only formula.
+        _, channels, time, _ = packed.shape
+        taps = packed.permute(0, 2, 3, 1).reshape(
+            1, time, 2 * self._ccm_pre_shuffle_width, channels // 2
+        )
+        extra = 2 * self._ccm_pre_shuffle_width - model.grid.n_freqs
+        if extra > 0:
+            return taps[:, :, :model.grid.n_freqs]
+        return torch.nn.functional.pad(taps, (0, 0, 0, -extra))
 
     def _cagcrn(self, primary: Tensor, far: Tensor) -> Tensor:
         model = self.model
@@ -1084,11 +988,11 @@ def export_graph(grid, built, checkpoint_path, output_path, checkpoint_depth,
     ``checkpoint_depth`` is the alignment depth the checkpoint recorded,
     captured by the caller BEFORE any deployment override. ``frames_per_call``
     (N, default 1) must be the same value ``built`` was constructed with
-    (``_build``'s own `frames_per_call`); a one-frame graph (N == 1)
+    (``_build``'s own `frames_per_call`); a one-frame graph (N == 1) is
+    byte-for-byte what this function wrote before the option existed, and
     records no ``frames_per_call`` metadata key, matching
-    ``AINR/DeepFilterNet2/export_onnx.py``'s rule. A DeepVQE-S graph gets
-    the weights of the host's ccm_up conv beside it (``ccm_up_weights_path``),
-    their hash in the metadata. Returns the metadata written into the graph.
+    ``AINR/DeepFilterNet2/export_onnx.py``'s rule. Returns the metadata
+    written into the graph.
     """
     wrapper, inputs, input_names, output_names, split = built
     model_name = wrapper.model_name
@@ -1097,13 +1001,10 @@ def export_graph(grid, built, checkpoint_path, output_path, checkpoint_depth,
         outputs = wrapper(*inputs)
     if not all(torch.isfinite(value).all() for value in outputs):
         raise RuntimeError('streaming export reference contains NaN or Inf')
-    # DeepVQE-S's head is NCTF (the ccm_up input); the others put time second.
-    time_axis = 2 if model_name == 'DeepVQE_S' else 1
-    if (frames_per_call != 1
-            and int(outputs[0].shape[time_axis]) != frames_per_call):
+    if frames_per_call != 1 and int(outputs[0].shape[1]) != frames_per_call:
         raise RuntimeError(
             'head output time axis is %d, not frames_per_call %d'
-            % (int(outputs[0].shape[time_axis]), frames_per_call))
+            % (int(outputs[0].shape[1]), frames_per_call))
 
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     torch.onnx.export(
@@ -1164,16 +1065,6 @@ def export_graph(grid, built, checkpoint_path, output_path, checkpoint_depth,
         )
     }
     metadata['state_precision_policy'] = state_precision_policy(model_name)
-    ccm_up = None
-    if model_name == 'DeepVQE_S':
-        # The host's half of the model, written with the graph from the same
-        # wrapper. Nothing on the board can tell whether the two belong
-        # together, so the graph records the file's hash.
-        ccm_up = ccm_up_weights_bytes(wrapper.host_tail_weight)
-        metadata['host_weights'] = {'ccm_up': {
-            'file': os.path.basename(ccm_up_weights_path(output_path)),
-            'shape': list(DEEPVQE_CCM_UP_SHAPE),
-            'sha256': hashlib.sha256(ccm_up).hexdigest()}}
     set_onnx_metadata(graph, metadata)
     _pin_static_output_shapes(graph, output_names, outputs)
     graph = _resolve_internal_shapes(graph)
@@ -1182,12 +1073,6 @@ def export_graph(grid, built, checkpoint_path, output_path, checkpoint_depth,
         output_names[split.head_outputs:],
         window_drops=metadata['state_window_drop'])
     onnx.save(graph, output_path)
-    if ccm_up is not None:
-        with open(ccm_up_weights_path(output_path), 'wb') as stream:
-            stream.write(ccm_up)
-        print('[host weights] %s (sha256 %s)'
-              % (ccm_up_weights_path(output_path),
-                 metadata['host_weights']['ccm_up']['sha256']))
     with open(os.path.splitext(output_path)[0] + '.json', 'w',
               encoding='utf-8') as stream:
         json.dump(metadata, stream, indent=2, sort_keys=True)

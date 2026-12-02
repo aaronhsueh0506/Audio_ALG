@@ -1,17 +1,13 @@
 /* aiaec.c bound with -DAIAEC_PRODUCT_MODEL_ID resolves {sr, fft, hop_in} to that model's rows (-DAIAEC_TEST_PRODUCT=1
  * DeepVQE-S, 2 Align-ULCNet, 3 unknown id: AIAEC_ERR_MODEL_ID); N=8 inits but has no graph_io row, N=65 is refused;
- * builds 1 and 2 print their pool sizes, which the Makefile asserts differ.
- * DeepVQE-S: the ccm_up weights are required (NULL or a non-finite weight is AIAEC_ERR_CCM_UP_WEIGHTS at init, none at sizing);
- * Align-ULCNet ignores them. test_single_model.c: single-model archives. */
+ * builds 1 and 2 print their pool sizes, which the Makefile asserts differ. test_single_model.c: single-model archives. */
 
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "aiaec.h"
 #include "aiaec_product.h"
-#include "aiaec_test_fixture.h"
 #include "graph_io.h"
 #include "graph_io_alignulcnet.h"
 #include "graph_io_deepvqes.h"
@@ -70,7 +66,6 @@ int main(void) {
     unsigned char small[64];
 
     n1.sr = 16000; n1.fft = 256; n1.hop_in = 128;
-    n1.ccm_up_weights = aiaec_test_dense_weights();
     n4 = n1; n4.fft = 512; n4.hop_in = 1024;
     n8 = n1; n8.hop_in = 1024;
     n65 = n1; n65.hop_in = 65 * 128;
@@ -106,8 +101,8 @@ int main(void) {
 #if AIAEC_TEST_PRODUCT == 1
     rc = init_cfg(&n4, &pool, &ctx);
     CHECK(rc == AIAEC_OK && pre_zero_n4(ctx, &work) == AIAEC_OK && work.input_count == 2 && work.inputs[0].h == 4u &&
-          work.inputs[1].h == 4u && work.inputs[0].w == 257u && work.outputs[0].c == 32u && work.outputs[0].h == 4u && work.outputs[0].w == 129u,
-          "deepvqe_s: 16k/512 hop_in 1024 is N=4 (2 signals over 4 frames, head 32 x 4 x 129)");
+          work.inputs[1].h == 4u && work.inputs[0].w == 257u && work.outputs[0].c == 4u,
+          "deepvqe_s: 16k/512 hop_in 1024 is N=4 (2 signals over 4 frames)");
     free(pool);
 #else
     rc = init_cfg(&n4, &pool, &ctx);
@@ -116,28 +111,6 @@ int main(void) {
           "align_ulcnet: 16k/512 hop_in 1024 is N=4 (packet graph, 5 signals, frame_reset last)");
     free(pool);
 #endif
-    {   /* the weights contract of this product */
-        AiaecConfig w = n1;
-        float *buf = (float *)malloc((size_t)DEEPVQE_CCM_UP_WEIGHTS * sizeof(float));
-        const int want = AIAEC_TEST_PRODUCT == 1 ? AIAEC_ERR_CCM_UP_WEIGHTS : AIAEC_OK;
-        static const float bad[3] = { (float)NAN, (float)INFINITY, -(float)INFINITY };
-        int k;
-        if (!buf) return 2;
-        memcpy(buf, aiaec_test_dense_weights(), (size_t)DEEPVQE_CCM_UP_WEIGHTS * sizeof(float));
-        w.ccm_up_weights = NULL;
-        CHECK(aiaec_get_mem_size(&w, &req) == AIAEC_OK, "NULL weights: get_mem_size reads them");
-        rc = init_cfg(&w, &pool, &ctx);
-        CHECK(rc == want && (want == AIAEC_OK ? ctx != NULL : ctx == NULL), "NULL weights: init rc=%d (%s), want %d", rc, aiaec_status_text(rc), want);
-        free(pool);
-        w.ccm_up_weights = buf;
-        for (k = 0; k < 3; ++k) {
-            buf[DEEPVQE_CCM_UP_WEIGHTS - 1] = bad[k];
-            rc = init_cfg(&w, &pool, &ctx);
-            CHECK(rc == want && (want == AIAEC_OK ? ctx != NULL : ctx == NULL), "non-finite weight %d: init rc=%d (%s), want %d", k, rc, aiaec_status_text(rc), want);
-            free(pool);
-        }
-        free(buf);
-    }
     rc = aiaec_get_mem_size(&n1, &req);
     printf("pool product=%d bytes=%llu\n", (int)AIAEC_PRODUCT_MODEL_ID, (unsigned long long)req.bytes);
 #endif

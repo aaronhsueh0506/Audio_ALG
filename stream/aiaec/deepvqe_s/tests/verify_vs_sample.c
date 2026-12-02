@@ -36,11 +36,6 @@
 #include "audio_stft.h"
 #include "stream_run.h"
 #include "tests/s16_oracle.h"
-#include "../../tests/deepvqe_test_weights.h"
-
-/* The ccm_up weights: dense for the drivers' comparisons (every head channel and window frame reaches the output), identity
- * for the fail-closed oracle (head channel 0 = 1 makes the enhanced spectrum the mic spectrum). */
-static float g_dense[DEEPVQE_CCM_UP_WEIGHTS], g_identity[DEEPVQE_CCM_UP_WEIGHTS];
 
 /* DEEPVQE_TIME_ORDER itself comes from deepvqe_process.h via deepvqe_stream.h ->
  * deepvqe_prepost.h -> deepvqe_process.h; used directly below instead of a local, driftable
@@ -49,15 +44,15 @@ static float g_dense[DEEPVQE_CCM_UP_WEIGHTS], g_identity[DEEPVQE_CCM_UP_WEIGHTS]
 /* ---- shared deterministic fake accelerator: pure function of (global hop, status, poison) ---- */
 static int shared_fake(long long ghop, int status, int poison, DeepVqePrepostOutputs *out) {
     size_t i;
-    for (i = 0; i < out->head_elements; ++i)
-        out->head[i] = 0.05f * (float)(((ghop + (long long)i) % 37) - 18);
-    if (poison) out->head[out->head_elements / 3] = NAN;
-    return status;   /* a valid finite head AND a run status: only a status other than STREAM_RUN_OK can fail the hop closed */
+    for (i = 0; i < out->taps_elements; ++i)
+        out->taps[i] = 0.05f * (float)(((ghop + (long long)i) % 37) - 18);
+    if (poison) out->taps[out->taps_elements / 3] = NAN;
+    return status;   /* valid finite taps AND a run status: only a status other than STREAM_RUN_OK can fail the hop closed */
 }
 
-/* Faulted hops of phase 0 (hop index within the phase): the run status, and whether a head element is left non-finite. The
+/* Faulted hops of phase 0 (hop index within the phase): the run status, and whether a tap is left non-finite. The
  * generation must move by exactly 1 on a hop whose status is not OK or NOT_STARTED, and on a refused commit (OK with a
- * non-finite head element, or FAILED with one: counted once); never on NOT_STARTED. Statuses 7 and 1 are "any other value". */
+ * non-finite tap, or FAILED with one: counted once); never on NOT_STARTED. Statuses 7 and 1 are "any other value". */
 static const struct { long long hip; int status; int poison; } FAULTS[] = {
     {4, STREAM_RUN_FAILED, 0}, {7, STREAM_RUN_NOT_STARTED, 0}, {10, 7, 0}, {12, 1, 0},
     {14, STREAM_RUN_OK, 1}, {16, STREAM_RUN_FAILED, 1}
@@ -120,7 +115,6 @@ static int board_init(BoardDriver *d, const DeepVqeGrid *grid, AcOlaMode ola) {
     if (!d->istft) return -1;
 
     if (deepvqe_prepost_config_defaults(&pcfg, grid) != 0) return -1;
-    pcfg.ccm_up_weights = g_dense;
     if (deepvqe_prepost_get_mem_size(&pcfg, &preq) != 0) return -1;
     if (posix_memalign(&d->prepost_pool, (size_t)preq.alignment, (size_t)preq.bytes) != 0) return -1;
     d->prepost = deepvqe_prepost_init(d->prepost_pool, (size_t)preq.bytes, &pcfg);
@@ -239,7 +233,6 @@ static int run_matrix(int inject_shift) {
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = grid;
-    cfg.ccm_up_weights = g_dense;
     if (deepvqe_stream_get_mem_size(&cfg, &req) != 0) { fprintf(stderr, "get_mem_size failed\n"); return -1; }
     if (posix_memalign(&pool_b, (size_t)req.alignment, (size_t)req.bytes) != 0) return -1;
     B = deepvqe_stream_init_ex(&cfg, pool_b, (size_t)req.bytes, &req);
@@ -341,7 +334,7 @@ static int run_matrix(int inject_shift) {
                 const uint32_t want = status == STREAM_RUN_NOT_STARTED ? 0u : status == STREAM_RUN_OK ? (uint32_t)(poison != 0) : 1u;
                 if (gen_after_a - gen_before_a != want || gen_after_b - gen_before_b != want) {
                     fprintf(stderr, "hop %lld: status %d%s: generation moved A %u->%u B %u->%u, expected +%u\n",
-                            ghop, status, poison ? " with a non-finite head element" : "", gen_before_a, gen_after_a, gen_before_b, gen_after_b, want);
+                            ghop, status, poison ? " with a non-finite tap" : "", gen_before_a, gen_after_a, gen_before_b, gen_after_b, want);
                     st.generation_trace_wrong++;
                 }
             }
@@ -437,17 +430,20 @@ static int run_ola_matters_proof(void) {
 }
 
 /* ---- fail-closed oracle: the stream against an STFT -> ISTFT chain that never sees the stream's close ----
- * An identity accelerator (identity ccm_up weights, head channel 0 = 1: CCM taps 1 + 0j at delay 0, centre frequency) makes the stream's output the mic one hop
+ * An identity accelerator (CCM taps = 1 + 0j at delay 0, centre frequency) makes the stream's output the mic one hop
  * late. The oracle is that chain built by hand from ac_stft/ac_istft: mic spectrum in, the same spectrum out, except a
  * ZERO spectrum at the failed hop. The stream must equal it sample for sample (+-1 LSB, int16 conversion), so a failed
  * hop that kept the mic spectrum (a passthrough), or one that ignored a reported run status, differs from the oracle
- * by thousands of LSB. Three failures: a reported run status != 0 with a valid finite head, a non-finite head with
+ * by thousands of LSB. Three failures: a reported run status != 0 with valid finite taps, non-finite taps with
  * run status 0 (refused), and both. The oracle never takes a close from the stream: it zero-fills its own frame. */
-static void identity_head(DeepVqePrepostOutputs *out, int n_bins) {
-    deepvqe_test_fill_head(out->head, out->head_elements, 1, n_bins, 1.0f);
+static void identity_taps(DeepVqePrepostOutputs *out) {
+    const size_t tapn = 9, bins = out->taps_elements / (tapn * 2u);
+    size_t b;
+    memset(out->taps, 0, out->taps_elements * sizeof(float));
+    for (b = 0; b < bins; ++b) out->taps[b * tapn * 2u + 1u * 2u] = 1.0f;
 }
 
-static int run_fail_closed_oracle(int kind) {   /* 0 status only, 1 non-finite head, 2 both */
+static int run_fail_closed_oracle(int kind) {   /* 0 status only, 1 non-finite taps, 2 both */
     DeepVqeGridSpec spec;
     DeepVqeGrid grid;
     BoardDriver O;
@@ -467,7 +463,6 @@ static int run_fail_closed_oracle(int kind) {   /* 0 status only, 1 non-finite h
     if (board_init(&O, &grid, AC_OLA_ACCUMULATE) != 0) return 1;
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = grid;
-    cfg.ccm_up_weights = g_identity;
     if (deepvqe_stream_get_mem_size(&cfg, &req) != 0 || posix_memalign(&pool_b, (size_t)req.alignment, (size_t)req.bytes) != 0) return 1;
     B = deepvqe_stream_init_ex(&cfg, pool_b, (size_t)req.bytes, &req);
     if (!B) return 1;
@@ -492,8 +487,8 @@ static int run_fail_closed_oracle(int kind) {   /* 0 status only, 1 non-finite h
         }
 
         if (deepvqe_stream_pre_process(B, mic_in, far_in, &io) != 1) { bad++; continue; }
-        identity_head(&io.outputs, grid.n_bins);
-        if (fail && kind != 0) io.outputs.head[io.outputs.head_elements / 3] = NAN;
+        identity_taps(&io.outputs);
+        if (fail && kind != 0) io.outputs.taps[io.outputs.taps_elements / 3] = NAN;
         if (deepvqe_stream_post_process(B, fail && kind != 1 ? -1 : 0, pcm_b) < 0) { bad++; continue; }
         for (k = 0; k < hop; ++k) {
             long long d = (long long)pcm_b[k] - pcm_o[k];
@@ -512,13 +507,11 @@ static int run_fail_closed_oracle(int kind) {   /* 0 status only, 1 non-finite h
     if (discriminating < hop / 4) { fprintf(stderr, "fail-closed oracle (kind %d): the failed hop is not distinguishable from a normal one (%lld samples)\n", kind, discriminating); bad++; }
     free(mic_in); free(prev_mic); free(far_in); free(pcm_b); free(pcm_o); free(pool_b);
     printf("fail-closed oracle (kind %d: %s): %lld deviations %s\n", kind,
-           kind == 0 ? "run status only" : kind == 1 ? "non-finite head" : "both", bad, bad == 0 ? "PASS" : "FAIL");
+           kind == 0 ? "run status only" : kind == 1 ? "non-finite taps" : "both", bad, bad == 0 ? "PASS" : "FAIL");
     return bad == 0 ? 0 : 1;
 }
 
 int main(int argc, char **argv) {
-    deepvqe_test_dense_weights(g_dense);
-    deepvqe_test_identity_weights(g_identity);
     int inject_shift = (argc > 1 && strcmp(argv[1], "--inject-shift") == 0);
     int ola_matters = (argc > 1 && strcmp(argv[1], "--ola-matters") == 0);
 

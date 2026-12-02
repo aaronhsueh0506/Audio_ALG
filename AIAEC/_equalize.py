@@ -10,12 +10,11 @@ channels of each weight tensor span more similar ranges, which is what one
 ranges equal; the groups are swept until the scales stop moving.
 
 The solver, the checks and the CLI are shared. A model takes part through a
-table (``_MODELS``): its activations, its weights as the graph and the host
-run them (BatchNorm folded into its conv, DeepVQE-S's three-vector map folded
-into the CCM conv), the ones the host runs in float (DeepVQE-S's ccm_up conv:
-rescaled with its group, never rounded to 8 bits) and its channel groups --
-the weights that write a set of channels and the weights that read it,
-across skips, residual sums, concatenations and the GRU input. The graph's state inputs carry the rescaled
+table (``_MODELS``): its activations, its weights as the converter quantizes
+them (BatchNorm folded into its conv, DeepVQE-S's three-vector map folded into
+the CCM conv) and its channel groups -- the weights that write a set of
+channels and the weights that read it, across skips, residual sums,
+concatenations and the GRU input. The graph's state inputs carry the rescaled
 channels, so its graph and calibration data must both come from the written
 checkpoint (usage: ``DeepVQE_S/README.md``).
 """
@@ -24,7 +23,7 @@ import argparse
 import copy
 import math
 import os
-from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional
 
 import torch
 from torch import Tensor, nn
@@ -311,12 +310,11 @@ class _Model(NamedTuple):
     activations: Callable
     groups: Callable
     weights: Callable
-    host: Tuple[str, ...]   # weights the host runs in float, not the converter
 
 
 _MODELS = {
     'DeepVQE_S': _Model(_deepvqe_activations, _deepvqe_groups,
-                        _deepvqe_weights, ('ccm_up',)),
+                        _deepvqe_weights),
 }
 
 
@@ -341,13 +339,11 @@ def model_groups(model_name: str, model) -> List[Group]:
 
 def quantized_copy(model_name: str, model, per_row: bool):
     """A copy of ``model`` with every weight the graph quantizes rounded to
-    8 bits (biases, norms, PReLU slopes and the host's float weights kept)."""
-    spec = _MODELS[model_name]
+    8 bits (biases, norms and PReLU slopes kept)."""
     rounded = copy.deepcopy(model)
     with torch.no_grad():
-        for weight in spec.weights(rounded):
-            if weight.name not in spec.host:
-                weight.put(int8_round(weight.get(), per_row))
+        for weight in _MODELS[model_name].weights(rounded):
+            weight.put(int8_round(weight.get(), per_row))
     return rounded
 
 

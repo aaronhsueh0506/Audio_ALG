@@ -22,7 +22,6 @@
 
 #include "aiaec.h"
 #include "aiaec_product.h"
-#include "aiaec_test_fixture.h"
 
 int main(int argc, char **argv) {
     AiaecConfig cfg;
@@ -40,7 +39,6 @@ int main(int argc, char **argv) {
 
     if (argc < 4 || argc > 6) return 2;
     cfg.sr = atoi(argv[1]); cfg.fft = atoi(argv[2]); cfg.hop_in = atoi(argv[3]);
-    cfg.ccm_up_weights = aiaec_test_dense_weights();   /* DeepVQE-S needs real weights to construct; Align-ULCNet ignores them */
     family = argc >= 5 ? atoi(argv[4]) : 0;
     if (argc == 6) event_hop = atoi(argv[5]);
     if (family < 0 || family > 1) return 2;

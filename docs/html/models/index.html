@@ -21,7 +21,7 @@
 
 <h2>AIAEC</h2><table><thead><tr><th>模型</th><th>C 入口</th><th>訊號</th></tr></thead><tbody>
 <tr><th><a href="align-ulcnet/index.html">Align-ULCNet</a></th><td><code>aiaec.h</code>（PCM、頻譜 → 頻譜）、頻域 core</td><td>線性 AEC 的 float 殘差、原始 far 與對齊事件 → 增強 PCM；16 kHz／256／N=1、16 kHz／512／N=1 與 N=4、48 kHz／1024／N=1 與 N=2 有登錄的 graph。</td></tr>
-<tr><th><a href="deepvqe-s/index.html">DeepVQE-S</a></th><td><code>aiaec.h</code>（PCM、頻譜 → 頻譜）、頻域 core</td><td>原始 mic 和 far PCM → 複數濾波 → 增強 PCM（graph 止於模型最後一個 conv 的輸入，函式庫在 CPU 跑那個 conv，權重檔 <code>ccm_up.bin</code> 放在 graph 旁）；16 kHz／256／N=1、16 kHz／512／N=1 與 N=4、48 kHz／1024／N=1 與 N=2 有登錄的 graph。</td></tr>
+<tr><th><a href="deepvqe-s/index.html">DeepVQE-S</a></th><td><code>aiaec.h</code>（PCM、頻譜 → 頻譜）、頻域 core</td><td>原始 mic 和 far PCM → 複數濾波 → 增強 PCM；16 kHz／256／N=1、16 kHz／512／N=1 與 N=4、48 kHz／1024／N=1 與 N=2 有登錄的 graph。</td></tr>
 <tr><th><a href="cagcrn/index.html">CAGCRN</a></th><td>無（沒有 C 程式碼）</td><td>原始 mic 和 far。只有 Python 串流與 ONNX 匯出。</td></tr>
 <tr><th><a href="align-cruse/index.html">Align-CRUSE</a></th><td>無（沒有 C 程式碼）</td><td>原始 mic 和 far。只有 Python 串流與 ONNX 匯出。</td></tr>
 </tbody></table>
@@ -36,7 +36,6 @@
 <tr><td><code>stream/ainr/ainr.h</code></td><td>DFN2 產品介面</td></tr>
 <tr><td><code>stream/ainr/bridge/ainr_bridge.h</code></td><td>8／16 kHz host 經取樣率 bridge 接 48 kHz 模型</td></tr>
 <tr><td><code>stream/aiaec/aiaec.h</code></td><td>DeepVQE-S 與 Align-ULCNet 產品介面</td></tr>
-<tr><td><code>stream/aiaec/deepvqe_ccm_up_file.h</code></td><td>sample 端的 DeepVQE-S ccm_up 權重檔載入器（<code>deepvqe_ccm_up_file_load()</code>，只有標頭；函式庫不讀檔），結果經 <code>AiaecConfig.ccm_up_weights</code> 交給 <code>aiaec_init()</code></td></tr>
 <tr><td><code>stream/aiaec/front/aiaec_front.h</code></td><td>沒有自己 AEC 的 Align-ULCNet 獨立 sample</td></tr>
 <tr><td><code>stream/common/graph_io.h</code> 與 <code>stream/ainr/graph_io_dfn2.h</code>、<code>stream/aiaec/graph_io_deepvqes.h</code>、<code>stream/aiaec/graph_io_alignulcnet.h</code></td><td>graph 接線表與埠檢查（只有標頭）</td></tr>
 <tr><td><code>stream/common/stream_bind.h</code></td><td>埠綁定；sample 另編譯 <code>stream/common/stream_bind.c</code></td></tr>

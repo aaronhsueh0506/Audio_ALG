@@ -26,7 +26,6 @@
 
 static float erb_fwd[DFN2_N_BINS * DFN2_N_ERB];
 static float erb_inv[DFN2_N_ERB * DFN2_N_BINS];
-static float deep_ccm_up_weights[DEEPVQE_CCM_UP_WEIGHTS];   /* zeros: init needs finite weights, the carve does not read them */
 static FILE *write_file, *foreign_file;
 static unsigned cases;
 
@@ -167,7 +166,6 @@ int main(int argc, char **argv) {
     assert(dfn3_prepost_config_defaults(&dfn3, &dfn3_grid) == 0);
     assert(ulcnet_prepost_config_defaults(&ulc, &ulc_grid) == 0);
     assert(deepvqe_prepost_config_defaults(&deep, &deep_grid) == 0);
-    deep.ccm_up_weights = deep_ccm_up_weights;
     dfn2.erb_fwd = dfn3.erb_fwd = erb_fwd;
     dfn2.erb_inv = dfn3.erb_inv = erb_inv;
     memset(&stream, 0, sizeof stream);

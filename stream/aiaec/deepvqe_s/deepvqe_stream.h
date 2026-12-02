@@ -12,7 +12,7 @@
  *
  * Run status (stream_run.h): 0 = every head written; STREAM_RUN_NOT_STARTED = the device state was not touched; any other
  * value = it may be dirty. The library advances the state generation whenever the device state may no longer be the one to
- * continue from (reset, refused commit, a dirty status); each advance also empties the ccm_up window and the CCM ring. Before a run, zero the
+ * continue from (reset, refused commit, a dirty status); each advance also empties the CCM ring. Before a run, zero the
  * accelerator's state when io.state_generation differs from the value at the last zeroing; it is written every call, also
  * with the optional registered state.
  * A status other than 0 fails CLOSED: the batch's spectra are zero, but the overlap-add still carries the previous hop, so
@@ -31,7 +31,7 @@ extern "C" {
 #endif
 
 #define DEEPVQE_STREAM_DESCRIPTOR_VERSION 1u
-#define DEEPVQE_STREAM_LAYOUT_VERSION     7u   /* bump with build_flags_hash on any pool / carve / descriptor change */
+#define DEEPVQE_STREAM_LAYOUT_VERSION     6u   /* bump with build_flags_hash on any pool / carve / descriptor change */
 #define DEEPVQE_STREAM_ALIGNMENT          16u
 
 /* Range of the _freq input planes: every |bin| at most the float with these IEEE bits (FLT_MAX); a NaN, an Inf or anything
@@ -44,9 +44,6 @@ typedef struct DeepVqeStreamConfig {
     /* Non-zero: a spectrum-only stream. Only the _freq entries run (the PCM entries return -1 and change nothing) and the
      * pool holds no FFT, STFT / ISTFT or PCM scratch. 0: both entry families. */
     int freq_only;
-    /* The ccm_up conv's DEEPVQE_CCM_UP_WEIGHTS weights (deepvqe_process.h; the exporter's ccm_up file): borrowed, must
-     * outlive the stream. Not read by get_mem_size; init refuses NULL or a non-finite weight. */
-    const float *ccm_up_weights;
     /* Optional borrowed state registration by DeepVqeStateId (see deepvqe_prepost.h): every pointer non-NULL with a
      * nonzero count, or all NULL / 0 (the accelerator owns its state). Not in the pool size; the mode is in the hash. */
     float  *state[DEEPVQE_STATE_COUNT];
@@ -79,7 +76,7 @@ DeepVqeStream *deepvqe_stream_init_ex(const DeepVqeStreamConfig *cfg, void *pool
                                      const DeepVqeStreamMemReq *expected);
 
 /* Back to the start: framing (when the stream has it) and DeepVqePrepost reset (registered state zeroed, generation
- * advanced, ccm_up window and CCM ring cleared). */
+ * advanced, CCM ring cleared). */
 void deepvqe_stream_reset(DeepVqeStream *s);
 
 /* Generation of the recurrent state; 0 for NULL. */

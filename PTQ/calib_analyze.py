@@ -593,20 +593,6 @@ def _check_graph(model, path, specs, report):
                        and report.get('checkpoint_sha256'))
 
 
-def check_pairing(art, graph, require_hash=False):
-    """Refuse ``graph`` (a path) when its inputs are not ``art``'s tensors or
-    its checkpoint hash or layout differs from the artifact's; with
-    ``require_hash`` also when either side records no hash. Returns whether
-    the hash confirms the pairing."""
-    _, confirmed = _check_graph(
-        _load_graph(graph), graph,
-        {name: (shape, dtype) for name, shape, dtype in art.specs}, art.report)
-    if require_hash and not confirmed:
-        raise ValueError('%s or %s records no checkpoint_sha256: cannot tell '
-                         'the frames belong to this graph' % (art.path, graph))
-    return confirmed
-
-
 def softmax_path(graph):
     """Tensors (and graph inputs) from which a Softmax input is reached
     through no activation: a value clipped there flattens what the Softmax

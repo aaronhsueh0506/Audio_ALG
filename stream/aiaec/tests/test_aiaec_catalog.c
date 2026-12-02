@@ -1,8 +1,6 @@
 /* The catalog through the public API, per product: the five delivered grid/N rows construct and have a graph_io row, other N
  * in 1..64 construct with GRAPH_IO_ERR_NO_ROW, and a bad grid, hop_in or N = 65 is refused with its status in that order.
-* Row-by-row work views against the graph rows: test_aiaec_graph_io.c. DeepVQE-S: the ccm_up weights are required (init refuses
- * NULL or a non-finite weight with AIAEC_ERR_CCM_UP_WEIGHTS, after N and before the pool; sizing does not read them);
- * Align-ULCNet ignores them. */
+ * Row-by-row work views against the graph rows: test_aiaec_graph_io.c. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -11,7 +9,6 @@
 
 #include "aiaec.h"
 #include "aiaec_product.h"
-#include "aiaec_test_fixture.h"
 #include "graph_io.h"
 #include "graph_io_alignulcnet.h"
 #include "graph_io_deepvqes.h"
@@ -29,7 +26,6 @@ static int g_fail = 0;
 static AiaecConfig cfg_of(int sr, int fft, int hop_in) {
     AiaecConfig c;
     c.sr = sr; c.fft = fft; c.hop_in = hop_in;
-    c.ccm_up_weights = aiaec_test_dense_weights();
     return c;
 }
 
@@ -122,12 +118,12 @@ static void expect_row(int sr, int fft, int hop_in) {
               work.output_count >= 1 && work.inputs[0].w == bins,
               "row %d/%d: work (%d in, %d out)", fft, hop_in, work.input_count, work.output_count);
 #if PRODUCT_DV
-        /* mic, far [1,2,N,bins]; head [1,32,N,(bins+1)/2] */
+        /* mic, far [1,2,N,bins]; CCM taps [1,N,bins,18] */
         CHECK(work.input_count == 2 && work.output_count == 1 &&
               work.inputs[0].b == 1u && work.inputs[0].c == 2u && work.inputs[0].h == nf &&
               work.inputs[0].elements == 2u * nf * bins && work.inputs[1].w == bins && work.inputs[1].elements == 2u * nf * bins &&
-              work.outputs[0].b == 1u && work.outputs[0].c == 32u && work.outputs[0].h == nf && work.outputs[0].w == (bins + 1u) / 2u &&
-              work.outputs[0].elements == 32u * nf * ((bins + 1u) / 2u),
+              work.outputs[0].b == 1u && work.outputs[0].c == nf && work.outputs[0].h == bins && work.outputs[0].w == 18u &&
+              work.outputs[0].elements == 18u * nf * bins,
               "row %d/%d: DeepVQE-S work views", fft, hop_in);
 #else
         /* four signals [1,1,N,bins], frame_reset [1,1,1,N] last at N > 1; the mask [1,2,N,bins] */
@@ -198,78 +194,8 @@ static void section_rows_without_graph(void) {
     printf("section_rows_without_graph: N in the model's range constructs; graph_io has no row for it\n");
 }
 
-/* The weights contract on every entry that constructs: DeepVQE-S refuses NULL and a NaN / +Inf / -Inf weight (first and last
- * element) with AIAEC_ERR_CCM_UP_WEIGHTS and *ctx NULL, sizing does not read them, a bad grid / hop_in / N is reported before the
- * weights and the weights before a too-small pool; Align-ULCNet never reads them. */
-static void section_ccm_up_weights(void) {
-    static const float bad[3] = { (float)NAN, (float)INFINITY, -(float)INFINITY };
-    static float w[DEEPVQE_CCM_UP_WEIGHTS];
-    static const int sr[3] = { 16000, 16000, 48000 }, fft[3] = { 256, 512, 1024 };
-    const int want = PRODUCT_DV ? AIAEC_ERR_CCM_UP_WEIGHTS : AIAEC_OK;
-    int g, kind, at;
-
-    CHECK(AIAEC_ERR_CCM_UP_WEIGHTS == -11, "AIAEC_ERR_CCM_UP_WEIGHTS is %d, documented -11", AIAEC_ERR_CCM_UP_WEIGHTS);
-    CHECK(aiaec_status_text(AIAEC_ERR_CCM_UP_WEIGHTS) != NULL && aiaec_status_text(AIAEC_ERR_CCM_UP_WEIGHTS)[0] != '\0',
-          "no status text for AIAEC_ERR_CCM_UP_WEIGHTS");
-    for (g = 0; g < 3; ++g) {
-        const int hop_in = fft[g] / 2;
-        AiaecConfig cfg = cfg_of(sr[g], fft[g], hop_in);
-        StreamMemReq req, req_f;
-        AiaecCtx *ctx = (AiaecCtx *)&cfg;
-        AiaecFreqCtx *cf = (AiaecFreqCtx *)&cfg;
-        unsigned char small[256];
-        void *pool, *pool_f;
-        int rc;
-
-        deepvqe_test_dense_weights(w);
-        cfg.ccm_up_weights = NULL;
-        CHECK(aiaec_get_mem_size(&cfg, &req) == AIAEC_OK && aiaec_get_mem_size_freq(&cfg, &req_f) == AIAEC_OK,
-              "%d/%d: sizing reads the weights", sr[g], fft[g]);
-        pool = alloc_aligned((size_t)req.bytes);
-        pool_f = alloc_aligned((size_t)req_f.bytes);
-        rc = aiaec_init(&cfg, pool, (size_t)req.bytes, &ctx);
-        CHECK(rc == want && (want == AIAEC_OK ? ctx != NULL : ctx == NULL), "%d/%d: NULL weights, init rc=%d (%s), want %d", sr[g], fft[g], rc,
-              aiaec_status_text(rc), want);
-        rc = aiaec_init_freq(&cfg, pool_f, (size_t)req_f.bytes, &cf);
-        CHECK(rc == want && (want == AIAEC_OK ? cf != NULL : cf == NULL), "%d/%d: NULL weights, init_freq rc=%d (%s), want %d", sr[g], fft[g],
-              rc, aiaec_status_text(rc), want);
-        if (PRODUCT_DV) {
-            ctx = (AiaecCtx *)small;
-            CHECK(aiaec_init(&cfg, small, sizeof small, &ctx) == AIAEC_ERR_CCM_UP_WEIGHTS && ctx == NULL,
-                  "%d/%d: NULL weights and a tiny pool: the weights are reported before the pool", sr[g], fft[g]);
-            cfg.hop_in = hop_in + 1;
-            CHECK(aiaec_init(&cfg, pool, (size_t)req.bytes, &ctx) == AIAEC_ERR_IN_HOP, "%d/%d: hop_in is reported before the weights", sr[g], fft[g]);
-            cfg.hop_in = 65 * hop_in;
-            CHECK(aiaec_init(&cfg, pool, (size_t)req.bytes, &ctx) == AIAEC_ERR_FRAMES_PER_CALL, "%d/%d: N is reported before the weights", sr[g], fft[g]);
-            cfg.hop_in = hop_in;
-        }
-        cfg.ccm_up_weights = w;
-        for (kind = 0; kind < 3; ++kind)
-            for (at = 0; at < 2; ++at) {
-                const size_t i = at ? (size_t)DEEPVQE_CCM_UP_WEIGHTS - 1u : 0u;
-                const float keep = w[i];
-                w[i] = bad[kind];
-                ctx = (AiaecCtx *)&cfg;
-                cf = (AiaecFreqCtx *)&cfg;
-                rc = aiaec_init(&cfg, pool, (size_t)req.bytes, &ctx);
-                CHECK(rc == want && (want == AIAEC_OK ? ctx != NULL : ctx == NULL), "%d/%d: weight %zu kind %d, init rc=%d (%s), want %d", sr[g], fft[g], i,
-                      kind, rc, aiaec_status_text(rc), want);
-                rc = aiaec_init_freq(&cfg, pool_f, (size_t)req_f.bytes, &cf);
-                CHECK(rc == want && (want == AIAEC_OK ? cf != NULL : cf == NULL), "%d/%d: weight %zu kind %d, init_freq rc=%d (%s), want %d", sr[g],
-                      fft[g], i, kind, rc, aiaec_status_text(rc), want);
-                w[i] = keep;
-            }
-        ctx = NULL;
-        CHECK(aiaec_init(&cfg, pool, (size_t)req.bytes, &ctx) == AIAEC_OK && ctx != NULL, "%d/%d: finite weights refused", sr[g], fft[g]);
-        free(pool);
-        free(pool_f);
-    }
-    printf("section_ccm_up_weights: %s\n", PRODUCT_DV ? "NULL and non-finite weights are AIAEC_ERR_CCM_UP_WEIGHTS on init and init_freq" : "Align-ULCNet ignores the weights");
-}
-
 int main(void) {
     section_refusal_order();
-    section_ccm_up_weights();
     section_delivered_rows();
     section_rows_without_graph();
     printf("test_aiaec_catalog[%s]: %s\n", PRODUCT_DV ? "deepvqe_s" : "align_ulcnet", g_fail ? "FAIL" : "PASS");
