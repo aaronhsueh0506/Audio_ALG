@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 #define DFN2_STREAM_DESCRIPTOR_VERSION 1u
-#define DFN2_STREAM_LAYOUT_VERSION     7u   /* bump with build_flags_hash on any pool/carve/descriptor change */
+#define DFN2_STREAM_LAYOUT_VERSION     8u   /* bump with build_flags_hash on any pool/carve/descriptor change */
 #define DFN2_STREAM_ALIGNMENT          16u   /* the one alignment of every module (audiolib mem_align.h) */
 
 /* Largest accepted |bin| of a MODEL-scale spectrum, as IEEE bits: 2^63, so the feature power re^2 + im^2 stays
@@ -70,7 +70,7 @@ typedef struct DFN2StreamMemReq {
     uint32_t descriptor_version;  /* DFN2_STREAM_DESCRIPTOR_VERSION          */
     uint32_t layout_version;      /* DFN2_STREAM_LAYOUT_VERSION              */
     uint32_t reserved0;           /* must be 0                                */
-    uint32_t build_flags_hash;    /* FNV-1a-32 over grid, HPF, freq_only, variant and the folded DFN2Prepost hash */
+    uint32_t build_flags_hash;    /* FNV-1a-32 over grid (mask_only included), HPF, freq_only and the folded DFN2Prepost hash */
     uint32_t alignment;           /* DFN2_STREAM_ALIGNMENT                    */
     uint32_t reserved;            /* 0                                        */
     uint64_t bytes;
@@ -78,25 +78,6 @@ typedef struct DFN2StreamMemReq {
 
 typedef struct DFN2Stream DFN2Stream;
 
-/* DFN2HopIO's size depends on DFN2_MASK_ONLY, so every entry point is suffixed _mask_only under it: a
- * mismatched pairing fails to link instead of overrunning DFN2HopIO. */
-#ifdef DFN2_MASK_ONLY
-#define dfn2_stream_get_mem_size            dfn2_stream_get_mem_size_mask_only
-#define dfn2_stream_init                    dfn2_stream_init_mask_only
-#define dfn2_stream_init_ex                 dfn2_stream_init_ex_mask_only
-#define dfn2_stream_reset                   dfn2_stream_reset_mask_only
-#define dfn2_stream_state_generation        dfn2_stream_state_generation_mask_only
-#define dfn2_stream_set_atten_lim           dfn2_stream_set_atten_lim_mask_only
-#define dfn2_stream_hop_size                dfn2_stream_hop_size_mask_only
-#define dfn2_stream_pre_process             dfn2_stream_pre_process_mask_only
-#define dfn2_stream_post_process            dfn2_stream_post_process_mask_only
-#define dfn2_stream_pre_process_freq_dual   dfn2_stream_pre_process_freq_dual_mask_only
-#define dfn2_stream_post_process_freq       dfn2_stream_post_process_freq_mask_only
-#define dfn2_stream_pre_process_packet      dfn2_stream_pre_process_packet_mask_only
-#define dfn2_stream_post_process_packet     dfn2_stream_post_process_packet_mask_only
-#define dfn2_stream_pre_process_packet_freq_dual dfn2_stream_pre_process_packet_freq_dual_mask_only
-#define dfn2_stream_post_process_packet_freq dfn2_stream_post_process_packet_freq_mask_only
-#endif
 
 /* Exact pool size for cfg (freq_only included). -1 (req untouched) on NULL, an invalid grid, non-finite atten_lim_db,
  * bad hpf_cutoff_hz, or freq_only with hpf_enable. */
@@ -107,7 +88,7 @@ int dfn2_stream_get_mem_size(const DFN2StreamConfig *cfg, DFN2StreamMemReq *req)
  * dfn2_erb_tables_valid() (finite erb_fwd >= 0; erb_inv in [0, 1] summing to exactly 1.0f in every bin, band-ascending in float32). */
 DFN2Stream *dfn2_stream_init(const DFN2StreamConfig *cfg, void *pool, size_t pool_bytes);
 
-/* As dfn2_stream_init, plus the stale-pool gate: a pool carved for another grid, freq_only, variant or layout
+/* As dfn2_stream_init, plus the stale-pool gate: a pool carved for another grid (model included), freq_only or layout
  * is refused. `expected` NULL: as dfn2_stream_init. */
 DFN2Stream *dfn2_stream_init_ex(const DFN2StreamConfig *cfg, void *pool, size_t pool_bytes,
                                 const DFN2StreamMemReq *expected);

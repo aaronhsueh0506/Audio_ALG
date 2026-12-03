@@ -63,18 +63,16 @@ static int device_run(Device *dev, const DFN2HopIO *io, const DFN2Grid *g, int m
         if (mode == 1) continue;
         for (k = 0; k < (size_t)n_erb; ++k)
             io->outputs.erb_mask[(size_t)i * (size_t)n_erb + k] = sigm(0.3f * m + dev->state[k % STATE_N] - 0.2f);
-#ifndef DFN2_MASK_ONLY
         {
             const size_t per = io->outputs.coefs_elements / (size_t)frames;
             for (k = 0; k < per; ++k)
                 io->outputs.coefs[(size_t)i * per + k] = 0.05f * sinf(0.37f * (float)k + dev->state[k % STATE_N]);
-            io->outputs.alpha[i] = sigm(dev->state[0] - 0.5f);
+            if (io->outputs.alpha) io->outputs.alpha[i] = sigm(dev->state[0] - 0.5f);
         }
-#endif
     }
     if (mode == 1) { dev->dirty = 1; return STREAM_RUN_FAILED; }
     if (mode == 2) {
-#ifdef DFN2_MASK_ONLY
+#if DFN2_TEST_MASK_ONLY
         io->outputs.erb_mask[0] = (float)NAN;
 #else
         io->outputs.alpha[frames - 1] = (float)NAN;
@@ -145,8 +143,9 @@ static int run(const DFN2Grid *g, const float *fwd, const float *inv, int block,
         DFN2GridSpec spec;
         memset(&spec, 0, sizeof spec);
         spec.sample_rate = g->sample_rate; spec.n_fft = g->n_fft; spec.n_erb = g->n_erb; spec.df_bins = g->df_bins;
-        spec.df_order = g->df_order; spec.mask_lookahead = g->mask_lookahead; spec.df_lookahead = g->df_lookahead;
+        spec.mask_lookahead = g->mask_lookahead;
         spec.frames_per_call = 1;
+        dfn2_test_spec_model(&spec, g->df_lookahead);
         if (dfn2_grid_make(&cfg.grid, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid\n"); exit(2); }
     }
     if (dfn2_stream_get_mem_size(&cfg, &req) != 0 || posix_memalign(&pool, req.alignment, (size_t)req.bytes) != 0) exit(2);
@@ -220,18 +219,16 @@ static void run_row(const Row *r) {
     DFN2Grid g;
     float *fwd, *inv;
     Out one, blk, bad;
-    int variant, freq, nb, N = r->n;
+    int kind, freq, nb, N = r->n;
     size_t total;
     char label[64];
 
     memset(&spec, 0, sizeof spec);
     spec.sample_rate = r->sr; spec.n_fft = r->fft; spec.n_erb = r->n_erb; spec.df_bins = 96;
-#ifdef DFN2_MASK_ONLY
-    spec.df_order = 0;
+#if DFN2_TEST_MASK_ONLY
     if (r->df_lookahead != 0) return;
-#else
-    spec.df_order = 5; spec.df_lookahead = r->df_lookahead;
 #endif
+    dfn2_test_spec_model(&spec, r->df_lookahead);
     spec.frames_per_call = N;
     if (dfn2_grid_make(&g, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid_make\n"); exit(2); }
     snprintf(label, sizeof label, "%d/%d D=%d N=%d", r->sr, r->fft, r->df_lookahead, N);
@@ -245,9 +242,9 @@ static void run_row(const Row *r) {
     erb_fixture_split_inv_band_major(inv, nb, g.n_erb);
     CHECK(dfn2_prepost_latency_frames(&g) == r->df_lookahead, "%s: latency %d", label, dfn2_prepost_latency_frames(&g));
 
-    for (variant = 0; variant < 3; ++variant) {   /* PCM, spectrum, PCM with the input high-pass */
-        freq = variant == 1;
-        g_hpf = variant == 2;
+    for (kind = 0; kind < 3; ++kind) {   /* PCM, spectrum, PCM with the input high-pass */
+        freq = kind == 1;
+        g_hpf = kind == 2;
         snprintf(label, sizeof label, "%d/%d D=%d N=%d%s", r->sr, r->fft, r->df_lookahead, N, g_hpf ? " hpf" : "");
         total = freq ? (size_t)nb * 2u * (size_t)N * PACKETS * sizeof(float) : (size_t)g.hop * (size_t)N * PACKETS * sizeof(int16_t);
         run(&g, fwd, inv, 0, freq, 0, &one);

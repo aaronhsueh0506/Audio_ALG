@@ -10,7 +10,7 @@
  *          clean run.
  *
  * Every window handed out and every delivered spectrum must also be finite. N = 1 and N = 8 (full
- * 16 kHz/256), 48 kHz/1024 N = 1 (full or lite by the archive variant). A second part drives the
+ * 16 kHz/256), 48 kHz/1024 N = 1 (full or lite by AINR_TEST_MODEL_ID). A second part drives the
  * DFN2Stream freq entry directly: its own guard returns DFN2_STREAM_ERR_RANGE with the stream untouched. A third part
  * pins the limit: a bin at exactly 2^63 (model scale) is accepted, the next float up refused. */
 
@@ -302,13 +302,14 @@ static int run_stream_guard(const char *label) {
     int blk, w, bad = 0;
 
     memset(&spec, 0, sizeof(spec));
-#ifdef DFN2_MASK_ONLY
+#if AINR_TEST_MODEL_ID == AINR_MODEL_ID_LITE
     spec.sample_rate = 48000; spec.n_fft = 1024; spec.n_erb = 32; spec.df_bins = 96;
     spec.df_order = 0; spec.mask_lookahead = 1; spec.df_lookahead = 0;
 #else
     spec.sample_rate = 16000; spec.n_fft = 256; spec.n_erb = 24; spec.df_bins = 96;
     spec.df_order = 5; spec.mask_lookahead = 0; spec.df_lookahead = 0;
 #endif
+    spec.mask_only = (AINR_TEST_MODEL_ID == AINR_MODEL_ID_LITE);
     spec.frames_per_call = 1;
     if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) { fprintf(stderr, "%s: grid fail\n", label); return 1; }
     nb = (size_t)grid.n_bins;
@@ -365,10 +366,8 @@ static int run_stream_guard(const char *label) {
                     bad = 1;
                 }
                 for (i = 0; i < io.outputs.erb_mask_elements; ++i) io.outputs.erb_mask[i] = 0.5f;
-#ifndef DFN2_MASK_ONLY
                 for (i = 0; i < io.outputs.coefs_elements; ++i) io.outputs.coefs[i] = 0.01f;
                 for (i = 0; i < io.outputs.alpha_elements; ++i) io.outputs.alpha[i] = 0.3f;
-#endif
             }
             if (dfn2_stream_post_process_freq(s[w], 0, out_re, out_im, NULL) != 0) return 1;
             memcpy(tr[w] + tl[w], out_re, nb * sizeof(float)); tl[w] += nb;
@@ -406,7 +405,7 @@ static int run_stream_guard(const char *label) {
 
 int main(void) {
     int rc = 0;
-#ifdef DFN2_MASK_ONLY
+#if AINR_TEST_MODEL_ID == AINR_MODEL_ID_LITE
     rc |= run_case(48000, 1024, 32, 1, "nonfinite[lite 48k/1024 N=1]");
     rc |= run_boundary(48000, 1024, 32, "limit[lite 48k/1024]");
     rc |= run_stream_guard("nonfinite_stream[lite]");

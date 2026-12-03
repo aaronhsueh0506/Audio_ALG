@@ -254,7 +254,6 @@ static int dfn_setup(void *user, ArraySampleHopView *view) {
     hop_size = s->grid.hop_size;
     /* Core WOLA hop plus the bridge's added delay, or the model's lookahead hops plus the
      * core hop on the direct path. */
-    DFN2_REQUIRE_VARIANT_LINK();   /* this unit's DFN2 variant is the archive's */
     latency = s->dfn.use_bridge
         ? hop_size + ainr_bridge_added_delay_samples(s->hop.bridge)
         : hop_size * (dfn_hop_lookahead_frames(&s->args.model_grid) + 1);

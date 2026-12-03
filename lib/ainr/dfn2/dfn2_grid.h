@@ -37,8 +37,13 @@ extern "C" {
 static inline float dfn2_stft_scale(int n_fft) { return 1.0f / sqrtf((float)n_fft); }
 static inline float dfn2_stft_unscale(int n_fft) { return sqrtf((float)n_fft); }
 
-/* What a trained and exported model fixes (config.ini [signal], [model]). df_order is only
- * range-checked (stored 0) with -DDFN2_MASK_ONLY; frames_per_call = heads per accelerator call. */
+#ifdef DFN2_MASK_ONLY
+#error "DFN2_MASK_ONLY is no longer a build switch: set DFN2GridSpec.mask_only (one archive runs both models)"
+#endif
+
+/* What a trained and exported model fixes (config.ini [signal], [model]). mask_only 1 is the mask-only model
+ * (export_onnx.py --mask-only, stage 1 alone, no deep filter): df_order is only range-checked (stored 0) and
+ * df_lookahead must be 0; 0 is the full model. frames_per_call = heads per accelerator call. */
 typedef struct DFN2GridSpec {
     int    sample_rate;
     int    n_fft;
@@ -48,6 +53,7 @@ typedef struct DFN2GridSpec {
     int    mask_lookahead;
     int    df_lookahead;
     int    frames_per_call;
+    int    mask_only;
 } DFN2GridSpec;
 
 typedef struct DFN2Grid {
@@ -64,6 +70,7 @@ typedef struct DFN2Grid {
     int    ring;            /* frames the state rings hold (dfn2_process.h) */
     int    frames_per_call; /* heads per accelerator call */
     int    input_frames;    /* frames_per_call + DFN2_MODEL_INPUT_FRAMES - 1 */
+    int    mask_only;       /* 1: the mask-only model (no deep filter, one state tensor, layout 9) */
     float  erb_norm_alpha;  /* dfn2_norm_alpha() of DFN2_ERB_NORM_TAU_SEC at this grid's hop rate */
     float  spec_norm_alpha; /* dfn2_norm_alpha() of DFN2_SPEC_NORM_TAU_SEC at this grid's hop rate */
 } DFN2Grid;
@@ -81,7 +88,8 @@ enum {
     DFN2_GRID_ERR_INCONSISTENT = -9,
     DFN2_GRID_ERR_DF_ORDER = -10,
     DFN2_GRID_ERR_FRAMES_PER_CALL = -11,
-    DFN2_GRID_ERR_NORM_ALPHA = -12   /* the fixed-tau EMA alpha rounds to 0 or 1 at this sample rate */
+    DFN2_GRID_ERR_NORM_ALPHA = -12,  /* the fixed-tau EMA alpha rounds to 0 or 1 at this sample rate */
+    DFN2_GRID_ERR_MASK_ONLY = -14    /* mask_only is not 0 or 1 */
 };
 
 /* Derive a grid from the spec and validate it: DFN2_GRID_OK (grid written), or the first failing
@@ -90,9 +98,10 @@ enum {
  *     n_bins <= 65535 (16-bit ERB spans)
  *   n_erb a positive multiple of 4 (the ERB kernel runs bands in fours, the encoder halves the band
  *     axis twice), every band at least two bins: 2 * n_erb <= n_bins
- *   df_bins in [2, n_bins], below n_bins unless -DDFN2_MASK_ONLY
- *   df_order in [1, 16]; with -DDFN2_MASK_ONLY any value in [0, 16], stored as 0
- *   mask_lookahead in [0, 2]; df_lookahead in [0, df_order - 1], 0 with -DDFN2_MASK_ONLY
+ *   mask_only 0 or 1
+ *   df_bins in [2, n_bins], below n_bins unless mask_only
+ *   df_order in [1, 16]; with mask_only any value in [0, 16], stored as 0
+ *   mask_lookahead in [0, 2]; df_lookahead in [0, df_order - 1], 0 with mask_only
  *   frames_per_call in [1, 64]
  *   both normaliser alphas (fixed tau, this grid's hop rate) strictly in (0, 1) */
 int dfn2_grid_make(DFN2Grid *grid, const DFN2GridSpec *spec);

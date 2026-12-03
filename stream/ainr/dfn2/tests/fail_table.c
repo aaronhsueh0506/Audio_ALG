@@ -33,10 +33,8 @@ static int device_run(Device *dev, const DFN2HopIO *io, int status) {
     size_t i;
     if (status == STREAM_RUN_NOT_STARTED) return status;
     for (i = 0; i < out.erb_mask_elements; ++i) out.erb_mask[i] = 0.1f + 0.001f * (float)((dev->state + (int)i) % 97);
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out.coefs_elements; ++i) out.coefs[i] = 0.002f * (float)((dev->state + (int)i) % 13);
     for (i = 0; i < out.alpha_elements; ++i) out.alpha[i] = 0.2f;
-#endif
     if (status != 0) { dev->state = 1000; return status; }
     ++dev->state;
     return 0;
@@ -164,17 +162,14 @@ int main(void) {
     n1.sample_rate = 16000; n1.n_fft = 256; n1.n_erb = 24; n1.df_bins = 96; n1.frames_per_call = 1;       /* L0, N1 */
     w1.sample_rate = 48000; w1.n_fft = 1024; w1.n_erb = 32; w1.df_bins = 96; w1.mask_lookahead = 1; w1.frames_per_call = 1;  /* L1 */
     n8 = n1; n8.frames_per_call = 8;                                                                       /* packets */
-#ifdef DFN2_MASK_ONLY
-    n1.df_order = n8.df_order = w1.df_order = 0; w1.df_lookahead = 0;
-#else
-    n1.df_order = n8.df_order = w1.df_order = 5; w1.df_lookahead = 1;
-#endif
+    dfn2_test_spec_model(&n1, 0); dfn2_test_spec_model(&n8, 0); dfn2_test_spec_model(&w1, 1);
     for (i = 0; i < sizeof statuses / sizeof statuses[0]; ++i) {
         run_case(&n1, "16k N=1 L=0", statuses[i]);
         run_case(&w1, "48k N=1 L=1", statuses[i]);
         run_case(&n8, "16k N=8 L=0", statuses[i]);
     }
-    printf("fail_table: %zu statuses x 3 grids (N = 1 L = 0, N = 1 L = 1, N = 8 packets) -- %s\n", sizeof statuses / sizeof statuses[0],
+    printf("fail_table[%s]: %zu statuses x 3 grids (N = 1 L = 0, N = 1 L = 1, N = 8 packets) -- %s\n",
+           DFN2_TEST_MASK_ONLY ? "mask_only" : "full", sizeof statuses / sizeof statuses[0],
            g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;
 }

@@ -40,11 +40,9 @@ static void zero_registered(DFN2ModelIOState *state)
 {
     if (state->gru_hidden)
         memset(state->gru_hidden, 0, state->gru_hidden_elements * sizeof(float));
-#ifndef DFN2_MASK_ONLY
     if (state->df_convp_window)
         memset(state->df_convp_window, 0,
                state->df_convp_window_elements * sizeof(float));
-#endif
 }
 
 int dfn2_model_io_init(DFN2ModelIOState *state, void *block, size_t bytes,
@@ -58,7 +56,7 @@ int dfn2_model_io_init(DFN2ModelIOState *state, void *block, size_t bytes,
     memset(state, 0, sizeof(*state));
     need = dfn2_model_io_mem_size(grid);
     if (need == 0 || block == NULL || bytes < need || !MEM_IS_ALIGNED16(block)) return -1;
-    if (dfn2_registration_check(gru_hidden, gru_hidden_elements, df_convp_history,
+    if (dfn2_registration_check(grid->mask_only, gru_hidden, gru_hidden_elements, df_convp_history,
                                 df_convp_history_elements) != 0)
         return -1;
     memset(block, 0, need);
@@ -76,12 +74,8 @@ int dfn2_model_io_init(DFN2ModelIOState *state, void *block, size_t bytes,
     state->state_generation = 1u;
     state->gru_hidden = gru_hidden;
     state->gru_hidden_elements = gru_hidden_elements;
-#ifndef DFN2_MASK_ONLY
-    state->df_convp_window = df_convp_history;
+    state->df_convp_window = df_convp_history;   /* NULL / 0 for the mask-only model (registration_check) */
     state->df_convp_window_elements = df_convp_history_elements;
-#else
-    (void)df_convp_history_elements;
-#endif
     zero_registered(state);
     return 0;
 }
@@ -93,17 +87,11 @@ unsigned int dfn2_model_io_ready_frames(const DFN2ModelIOState *state)
     return (unsigned int)state->mask_lookahead + 1u;
 }
 
-#ifdef DFN2_MASK_ONLY
-#define DFN2_MODEL_IO_STATE_TENSORS 1
-#else
-#define DFN2_MODEL_IO_STATE_TENSORS 2
-#endif
-
 /* One list of (field, contract value) per kind drives both the default and the validator,
  * so they cannot diverge. `g` is the grid. The external fields are what the C code relies
  * on; the interior ones are the model's and are only carried. */
 #define DFN2_MODEL_IO_DESCRIPTOR_EXTERNAL_FIELDS(X)                   \
-    X(layout_version, (unsigned int)DFN2_MODEL_IO_LAYOUT_VERSION)     \
+    X(layout_version, dfn2_model_io_layout_version(g))                \
     X(sample_rate, g->sample_rate)                                    \
     X(fft_size, g->n_fft)                                             \
     X(hop_size, g->hop)                                               \
@@ -114,7 +102,7 @@ unsigned int dfn2_model_io_ready_frames(const DFN2ModelIOState *state)
     X(mask_lookahead, g->mask_lookahead)                              \
     X(df_lookahead, g->df_lookahead)                                  \
     X(input_frames, g->input_frames)                                  \
-    X(state_tensor_count, DFN2_MODEL_IO_STATE_TENSORS)
+    X(state_tensor_count, g->mask_only ? 1 : 2)
 
 int dfn2_model_io_descriptor_default(const DFN2Grid *g,
                                      DFN2ModelIoDescriptor *descriptor)
@@ -170,11 +158,7 @@ int dfn2_model_io_validate_arrays(float *gru_hidden, size_t gru_count,
                                   float *df_convp_history, size_t convp_count)
 {
     if (gru_hidden == NULL || gru_count == 0u) return -1;
-#ifdef DFN2_MASK_ONLY
-    if (df_convp_history != NULL || convp_count != 0u) return -1;
-#else
     if (convp_count != 0u && df_convp_history == NULL) return -1;
-#endif
     if (skn_all_finite_f32(gru_hidden, gru_count) &&
         (convp_count == 0u || skn_all_finite_f32(df_convp_history, convp_count))) return 0;
     /* Zero is the only state a stream can restart from after an in-place overwrite. */
@@ -187,7 +171,6 @@ int dfn2_model_io_push_features(DFN2ModelIOState *state, const float *erb,
                                 const float *spec)
 {
     const unsigned int ready = dfn2_model_io_ready_frames(state);
-    DFN2_REQUIRE_VARIANT_LINK();
     if (state == NULL || erb == NULL || spec == NULL || ready == 0u) return -1;
     dfn2_model_io_push_erb_window(state->erb_window, erb, state->n_erb,
                                   state->input_frames);
@@ -216,16 +199,10 @@ int dfn2_model_io_validate_state(DFN2ModelIOState *state)
 {
     if (state == NULL) return -1;
     if (state->gru_hidden == NULL) return 0;   /* nothing registered: nothing to scan */
-#ifdef DFN2_MASK_ONLY
-    if (dfn2_model_io_validate_arrays(state->gru_hidden, state->gru_hidden_elements,
-                                      NULL, 0u) == 0)
-        return 0;
-#else
     if (dfn2_model_io_validate_arrays(state->gru_hidden, state->gru_hidden_elements,
                                       state->df_convp_window,
                                       state->df_convp_window_elements) == 0)
         return 0;
-#endif
     ++state->state_generation;
     return -1;
 }

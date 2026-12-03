@@ -1,7 +1,8 @@
 /* Link-only check: this file includes only ainr.h and links against the built libainr.a and
  * the DFN2 archive (never compiled with ainr.c's sources, unlike the other tests): the shipped archive
  * exports ainr_*, runs a real round trip per family on its own catalog row, and StreamWork's counts and
- * shapes reflect the variant it was built as. Pass -DAINR_TEST_EXPECT_LITE for the mask-only archive. */
+ * shapes are the configured model's. -DAINR_TEST_EXPECT_LITE runs the lite model (AINR_MODEL_ID_LITE) from the
+ * same archive. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -113,7 +114,7 @@ static int run_round_trip(void) {
     if (ainr_get_graph_info(&cfg, &gi) != AINR_OK || !gi.file || !gi.erb_file || gi.frames != 1 ||
         gi.n_bins != EXPECT_N_BINS || gi.n_erb != EXPECT_N_ERB || gi.queue_frames != EXPECT_QUEUE ||
         gi.ports.signal_in_count != EXPECT_INPUT_COUNT || gi.ports.head_out_count != EXPECT_OUTPUT_COUNT) {
-        fprintf(stderr, "ainr_get_graph_info: not this variant's graph\n");
+        fprintf(stderr, "ainr_get_graph_info: not this model's graph\n");
         return 1;
     }
     pool = alloc_aligned((size_t)req.bytes, req.alignment);

@@ -249,7 +249,6 @@ int main(int argc, char **argv) {
     hop_size = plan.grid.hop_size;
     /* Host WOLA hop plus the bridge's added delay, or the model's lookahead hops plus the
      * host hop on the direct path. */
-    DFN2_REQUIRE_VARIANT_LINK();   /* this unit's DFN2 variant is the archive's */
     latency = plan.dfn.use_bridge
         ? hop_size + ainr_bridge_added_delay_samples(rig.hop.bridge)
         : (dfn_hop_lookahead_frames(&args.model_grid) + 1) * args.model_grid.hop;

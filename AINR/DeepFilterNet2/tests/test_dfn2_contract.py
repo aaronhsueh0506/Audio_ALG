@@ -420,7 +420,7 @@ def test_the_test_table_of_state_shapes_matches_the_shipped_export_shapes():
     )
     assert actual == expected
 
-    mask_only = grid_header_macros('-DDFN2_MASK_ONLY')
+    mask_only = grid_header_macros('-DDFN2_TEST_MASK_ONLY=1')
     assert mask_only['DFN2_TEST_GRU_ROWS'] == macros['DFN2_TEST_GRU_ROW_DF']
     assert mask_only['DFN2_TEST_CONVP_WINDOW'] == 0
 
@@ -520,7 +520,7 @@ def test_state_layout_version_is_pinned_to_the_c_header(tmp_path):
     header_version = c_macro(model_io_header(),
                              'DFN2_MODEL_IO_LAYOUT_VERSION_FULL')
     assert metadata['state_layout_version'] == header_version
-    # -DDFN2_MASK_ONLY selects its own number; the mask-only graph carries it.
+    # The mask-only model (DFN2Grid.mask_only) has its own number; the mask-only graph carries it.
     assert c_macro(model_io_header(),
                    'DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY') == \
         MASK_ONLY_STATE_LAYOUT_VERSION != header_version

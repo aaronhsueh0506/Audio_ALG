@@ -62,9 +62,10 @@ typedef enum StreamWorkAction {
     STREAM_WORK_SUBMIT = 1    /* run the graph once on inputs[], fill outputs[] */
 } StreamWorkAction;
 
-/* One block: inputs[] are the graph's signals in order, outputs[] its heads; the recurrent state stays in the
- * accelerator. The views are valid until the paired postprocess; do not write the inputs. Before a run, zero the
- * accelerator's state when state_generation differs from its value at the last zeroing (0 on a BYPASS block). */
+/* One block: inputs[] are the graph's signals in order, outputs[] its heads (the entries past the counts are zero);
+ * the recurrent state stays in the accelerator. The views are valid until the paired postprocess; do not write the
+ * inputs. Before a run, zero the accelerator's state when state_generation differs from its value at the last zeroing
+ * (0 on a BYPASS block). */
 typedef struct StreamWork {
     StreamWorkAction action;
     StreamTensorIn   inputs[STREAM_WORK_MAX_INPUTS];

@@ -25,14 +25,10 @@ static float *alloc_filled(size_t n, float fill) {
 static int fake_accelerator(DFN2PrepostOutputs *out) {
     size_t i;
     for (i = 0; i < out->erb_mask_elements; ++i) out->erb_mask[i] = 0.0f;
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->coefs_elements; ++i) out->coefs[i] = 0.0f;
     for (i = 0; i < out->alpha_elements; ++i) out->alpha[i] = 0.0f;
-#endif
     for (i = 0; i < out->gru_hidden_elements; ++i) out->gru_hidden_next[i] = 0.0f;
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->df_convp_window_elements; ++i) out->df_convp_window_next[i] = 0.0f;
-#endif
     return 0;
 }
 
@@ -58,13 +54,7 @@ static int run_smoke(int frames_per_call) {
     spec.n_erb = 32;
     spec.df_bins = 96;
     spec.mask_lookahead = 1;
-#ifdef DFN2_MASK_ONLY
-    spec.df_order = 0;
-    spec.df_lookahead = 0;
-#else
-    spec.df_order = 5;
-    spec.df_lookahead = 1;
-#endif
+    dfn2_test_spec_model(&spec, 1);
     spec.frames_per_call = frames_per_call;
 
     if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) {
@@ -199,13 +189,7 @@ static int run_smoke_packet(int sample_rate, int n_fft, int n_erb, int frames_pe
     spec.n_erb = n_erb;
     spec.df_bins = 96;
     spec.mask_lookahead = 0;
-#ifdef DFN2_MASK_ONLY
-    spec.df_order = 0;
-    spec.df_lookahead = 0;
-#else
-    spec.df_order = 5;
-    spec.df_lookahead = 0;
-#endif
+    dfn2_test_spec_model(&spec, 0);
     spec.frames_per_call = frames_per_call;
     if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) {
         fprintf(stderr, "dfn2_grid_make failed (%d Hz, N=%d)\n", sample_rate, frames_per_call);

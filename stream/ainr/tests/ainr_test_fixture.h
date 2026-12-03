@@ -11,14 +11,10 @@
 #include "../ainr.h"
 #include "../dfn2/tests/erb_fixture.h"   /* erb_fixture_split_inv_band_major() */
 
-/* The model the test configs carry: this archive variant's first model unless the build passes -DAINR_TEST_MODEL_ID
- * (test-ainr-blocks and the mask_lookahead 0 runs of test-ainr-graph-io / work-dumper pass AINR_MODEL_ID_FULL_L0). */
+/* The model the test configs carry: the full model unless the build passes -DAINR_TEST_MODEL_ID (the Makefile runs the
+ * per-model suites with AINR_MODEL_ID_LITE too, test-ainr-blocks and test-ainr-graph-io with AINR_MODEL_ID_FULL_L0). */
 #ifndef AINR_TEST_MODEL_ID
-#ifdef DFN2_MASK_ONLY
-#define AINR_TEST_MODEL_ID AINR_MODEL_ID_LITE
-#else
 #define AINR_TEST_MODEL_ID AINR_MODEL_ID_FULL
-#endif
 #endif
 
 /* ERB_PATTERN: fwd[i] = (i % 17) * 0.01 and an inverse that splits bin k 0.75 / 0.25 over bands k % n_erb and

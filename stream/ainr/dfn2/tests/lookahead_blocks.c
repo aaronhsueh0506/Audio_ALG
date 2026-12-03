@@ -55,7 +55,7 @@ static void dev_head(Dev *d, const float *erb3, const float *sre, const float *s
     q /= (float)(3 * df_bins);
     for (e = 0; e < 8; ++e) d->st[e] = 0.9f * d->st[e] + 0.1f * m + 0.03f * q + 0.01f * (float)e;
     for (k = 0; k < (size_t)n_erb; ++k) mask[k] = sigm(0.3f * m + d->st[k % 8u] - 0.2f);
-#ifdef DFN2_MASK_ONLY
+#if DFN2_TEST_MASK_ONLY
     (void)coefs; (void)per; (void)alpha;
 #else
     for (k = 0; k < per; ++k) coefs[k] = 0.05f * sinf(0.37f * (float)k + d->st[k % 8u] + 0.5f * q);
@@ -77,7 +77,7 @@ static int dev_run(Dev *d, const DFN2HopIO *io, const DFN2Grid *g, int kind, int
         const int at = (i + shift) % n;
         const float *sre = io->inputs.spec_window + (size_t)at * (size_t)db;
         const float *sim = io->inputs.spec_window + ((size_t)nf + (size_t)at) * (size_t)db;
-#ifdef DFN2_MASK_ONLY
+#if DFN2_TEST_MASK_ONLY
         dev_head(d, io->inputs.erb_window + (size_t)at * (size_t)ne, sre, sim, ne, db, io->outputs.erb_mask + (size_t)i * (size_t)ne, NULL, 0, NULL);
 #else
         const size_t per = io->outputs.coefs_elements / (size_t)n;
@@ -198,9 +198,10 @@ static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv,
 
     memset(&spec, 0, sizeof spec);
     spec.sample_rate = g->sample_rate; spec.n_fft = g->n_fft; spec.n_erb = g->n_erb; spec.df_bins = g->df_bins;
-    spec.df_order = g->df_order; spec.mask_lookahead = g->mask_lookahead; spec.df_lookahead = g->df_lookahead; spec.frames_per_call = 1;
+    dfn2_test_spec_model(&spec, g->df_lookahead);
+    spec.mask_lookahead = g->mask_lookahead; spec.frames_per_call = 1;
     if (dfn2_grid_make(&g1, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid\n"); exit(2); }
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
     per = (size_t)g->df_bins * (size_t)g->df_order * 2u;
 #endif
     hm = (float *)calloc((size_t)N * (size_t)ne, sizeof(float));
@@ -255,7 +256,7 @@ static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv,
                 dev_head(&dev, in.erb_window, in.spec_window, in.spec_window + (size_t)g1.input_frames * (size_t)db, ne, db,
                          hm + (size_t)i * ne, hc + (size_t)i * per,
                          per,
-#ifdef DFN2_MASK_ONLY
+#if DFN2_TEST_MASK_ONLY
                          NULL
 #else
                          ha + i
@@ -268,7 +269,7 @@ static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv,
             int r;
             if (kind == 0) {
                 memcpy(outv.erb_mask, hm + (size_t)i * ne, (size_t)ne * sizeof(float));
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
                 memcpy(outv.coefs, hc + (size_t)i * per, per * sizeof(float));
                 outv.alpha[0] = ha[i];
 #endif
@@ -313,11 +314,9 @@ static void run_row(const Row *r) {
 
     memset(&spec, 0, sizeof spec);
     spec.sample_rate = 16000; spec.n_fft = 256; spec.n_erb = 24; spec.df_bins = 96;
-#ifdef DFN2_MASK_ONLY
-    spec.df_order = 0;
+    dfn2_test_spec_model(&spec, r->D);
+#if DFN2_TEST_MASK_ONLY
     if (r->D != 0) return;
-#else
-    spec.df_order = 5; spec.df_lookahead = r->D;
 #endif
     spec.mask_lookahead = r->L; spec.frames_per_call = r->N;
     if (dfn2_grid_make(&g, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid_make\n"); exit(2); }

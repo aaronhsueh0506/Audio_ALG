@@ -31,10 +31,6 @@
 
 #include "dfn2_prepost.h"
 
-#ifdef DFN2_MASK_ONLY
-#error "the pipeline tests run the full DFN2 variant: mask-only is not driven through the pipelines"
-#endif
-
 #ifdef DFN2_SR
 #ifdef DFN2_GRID_KHZ
 #error "define either DFN2_GRID_KHZ (a preset) or the grid macros (DFN2_SR, ...), not both"
@@ -91,7 +87,8 @@
 /* Frames the stage's output trails its input by: the cascade of the test grid's lookahead pair. */
 #define DFN_TEST_LOOKAHEAD_FRAMES (DFN2_MASK_LOOKAHEAD + DFN2_DF_LOOKAHEAD)
 
-/* A complete spec for one table row: every field is named, so none can stay zero. */
+/* A complete spec for one table row: every field is named, so none can stay zero by accident (the pipelines run the
+ * full model, mask_only 0). */
 static inline DFN2GridSpec dfn_test_spec(int sample_rate, int n_fft, int n_erb, int df_bins,
                                          int mask_lookahead, int df_lookahead)
 {
@@ -104,6 +101,7 @@ static inline DFN2GridSpec dfn_test_spec(int sample_rate, int n_fft, int n_erb, 
         .mask_lookahead       = mask_lookahead,
         .df_lookahead         = df_lookahead,
         .frames_per_call      = DFN_TEST_FRAMES_PER_CALL,
+        .mask_only            = 0,
     };
     return spec;
 }
@@ -120,6 +118,7 @@ static inline DFN2GridSpec dfn_test_spec_of(const DFN2Grid *grid)
         .mask_lookahead       = grid->mask_lookahead,
         .df_lookahead         = grid->df_lookahead,
         .frames_per_call      = grid->frames_per_call,
+        .mask_only            = grid->mask_only,
     };
     return spec;
 }

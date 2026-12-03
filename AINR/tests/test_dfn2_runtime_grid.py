@@ -22,8 +22,9 @@ and the property that the library holds no grid of its own:
   no grid in the library no dfn2_*.c / .h defines or uses a grid macro (those are the consumer
                          headers' business); the test grid header stands alone and its band-border
                          generator, shared by the C suites, holds on every grid
-  variant link symbol    objects built for mask-only and full do not link; the grid and the
-                         pair are not in the symbol
+  both models, one build the mask-only model is the grid's ``mask_only`` field, so one object set
+                         serves both models and their pools differ in bytes and hash (the
+                         link-level proof is ``test_dfn_lookahead_link.py``)
 """
 
 import concurrent.futures
@@ -54,9 +55,10 @@ pytestmark = pytest.mark.skipif(
     dfn_pairs.require_toolchain() is not None,
     reason='C build tools unavailable')
 
-_MASK = '-DDFN2_MASK_ONLY'
+_MASK = dfn_pairs.MASK_ONLY_FLAG
 
-# The two library builds: the full model and the mask-only one.
+# The two test configs: the chain driver and the test mains read DFN2_TEST_MASK_ONLY for their grid's
+# model; the library units are the same objects in both (one build serves both models).
 CONFIGS = {'full': [], 'mask': [_MASK]}
 
 # name -> (sample rate, n_fft, n_erb, df_bins)
@@ -86,31 +88,28 @@ class _Builds:
         self._exes = {}
         self._runs = {}
 
-    def _compile_unit(self, unit, flags, simd):
+    def _compile_unit(self, unit, simd):
         stem = 'unit%d_%s' % (next(self._counter), unit)
         obj = self.work / (stem + '.o')
         source = DFN2_C_DIR / ('dfn2_%s.c' % unit)
-        done = _cc([*dfn_pairs.house_cflags(simd), *flags, '-I', str(DFN2_C_DIR), '-c', str(source),
+        done = _cc([*dfn_pairs.house_cflags(simd), '-I', str(DFN2_C_DIR), '-c', str(source),
                     '-o', str(obj)])
         assert done.returncode == 0, done.stderr
         return obj
 
     def prebuild(self, specs, chains=True):
-        """Compile the units of every (flags, simd) in `specs` and, with `chains`, link the
-        chain driver against them, a few at a time."""
+        """Compile the units of every SIMD mode in `specs` (the library reads no test flag, so one
+        object set per mode serves every config) and, with `chains`, link the chain driver under
+        each (flags, simd) against them, a few at a time."""
         dfn_pairs.house_cflags(1), dfn_pairs.house_cflags(0)   # resolved before the threads
         dfn_pairs.audio_common_lib(1), dfn_pairs.audio_common_lib(0)
-        keys = []
-        for flags, simd in specs:
-            key = (tuple(flags), simd)
-            if key not in keys and key not in self._objects:
-                keys.append(key)
-        jobs = [(key, unit) for key in keys for unit in UNITS]
+        modes = [simd for simd in dict.fromkeys(simd for _flags, simd in specs)
+                 if simd not in self._objects]
+        jobs = [(simd, unit) for simd in modes for unit in UNITS]
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            built = list(pool.map(
-                lambda job: self._compile_unit(job[1], job[0][0], job[0][1]), jobs))
-        for index, key in enumerate(keys):
-            self._objects[key] = built[index * len(UNITS):(index + 1) * len(UNITS)]
+            built = list(pool.map(lambda job: self._compile_unit(job[1], job[0]), jobs))
+        for index, simd in enumerate(modes):
+            self._objects[simd] = built[index * len(UNITS):(index + 1) * len(UNITS)]
         if chains:
             todo = list(dict.fromkeys((tuple(f), s) for f, s in specs
                                       if ('chain', tuple(f), s) not in self._exes))
@@ -119,14 +118,14 @@ class _Builds:
             for spec, exe in zip(todo, exes):
                 self._exes[('chain', *spec)] = exe
 
-    def objects(self, flags, simd=1):
-        key = (tuple(flags), simd)
-        if key not in self._objects:
-            self.prebuild([(flags, simd)], chains=False)
-        return list(self._objects[key])
+    def objects(self, simd=1):
+        """The library units of one SIMD mode: the same objects for every test config."""
+        if simd not in self._objects:
+            self.prebuild([([], simd)], chains=False)
+        return list(self._objects[simd])
 
     def _link_chain(self, flags, simd):
-        objs = self._objects[(tuple(flags), simd)]
+        objs = self._objects[simd]
         exe = self.work / ('chain%d' % next(self._counter))
         done = _cc([*dfn_pairs.house_cflags(simd), *flags, '-I', str(DFN2_C_DIR), str(CHAIN_SOURCE),
                     *map(str, objs), dfn_pairs.audio_common_lib(simd), '-lm', '-o', str(exe)])
@@ -256,6 +255,11 @@ static int infer_calls;
  * inside dfn2_grid.h now, not spec fields: nothing left to override here. */
 static const float defaults[1] = { @ORDER@ };
 
+/* The model of this program's grids: the mask-only build passes -DDFN2_TEST_MASK_ONLY=1. */
+#ifndef DFN2_TEST_MASK_ONLY
+#define DFN2_TEST_MASK_ONLY 0
+#endif
+
 static int read_grid(const char *text, DFN2Grid *g, int *used) {
     DFN2GridSpec spec;
     float v[1];
@@ -281,6 +285,7 @@ static int read_grid(const char *text, DFN2Grid *g, int *used) {
     spec.mask_lookahead = e;
     spec.df_lookahead = f;
     spec.frames_per_call = 1;
+    spec.mask_only = DFN2_TEST_MASK_ONLY;
     *used = n;
     return dfn2_grid_make(g, &spec);
 }
@@ -313,7 +318,7 @@ static int infer_ok(void *user, const DFN2PrepostInputs *in, DFN2PrepostOutputs 
     (void)in;
     ++infer_calls;
     for (i = 0; i < out->erb_mask_elements; ++i) out->erb_mask[i] = 0.5f;
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
     for (i = 0; i < out->coefs_elements; ++i) out->coefs[i] = 0.0f;
     for (i = 0; i < out->alpha_elements; ++i) out->alpha[i] = 0.5f;
 #endif
@@ -345,7 +350,7 @@ static int convp_is(float v) {
 static int state_all(float v) { return gru_is(v) && convp_is(v); }
 /* Zero in every tensor the build registers (the mask-only build has no pathway window). */
 static int registered_zero(void) {
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
     return gru_is(0.0f) && convp_is(0.0f);
 #else
     return gru_is(0.0f);
@@ -355,7 +360,7 @@ static int registered_zero(void) {
 static void register_state(DFN2PrepostConfig *cfg) {
     cfg->gru_hidden = s_gru;
     cfg->gru_hidden_elements = GRU_N;
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
     cfg->df_convp_history = s_convp;
     cfg->df_convp_history_elements = CONVP_N;
 #endif
@@ -396,7 +401,7 @@ static int frame_commits(DFN2Prepost *p, const float *gru, const float *convp) {
     DFN2PrepostOutputs out;
     if (to_ready(p) != 1 || dfn2_life_frame_open(p, &in, &out) != 0) return 0;
     if (in.gru_hidden != gru || out.gru_hidden_next != gru) return 0;
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
     if (in.df_convp_window != convp || out.df_convp_window_next != convp) return 0;
 #else
     (void)convp;
@@ -628,7 +633,7 @@ int main(void) {
             dfn2_life_frame_open(p, &in, &out);
             views = in.gru_hidden == NULL && in.gru_hidden_elements == 0u && out.gru_hidden_next == NULL &&
                     out.gru_hidden_elements == 0u;
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
             views = views && in.df_convp_window == NULL && in.df_convp_window_elements == 0u &&
                     out.df_convp_window_next == NULL && out.df_convp_window_elements == 0u;
 #endif
@@ -785,10 +790,9 @@ class _Pool:
 @pytest.fixture(scope='module')
 def pools(builds):
     main = _pool_main()
-    full = builds.objects([])
-    mask = builds.objects([_MASK])
+    objs = builds.objects()
     return {name: _Pool(builds.link(main, objs, 'pool_' + name, flags)[1])
-            for name, objs, flags in (('full', full, []), ('mask', mask, [_MASK]))}
+            for name, flags in CONFIGS.items()}
 
 
 def test_pool_identity_follows_the_grid_the_pair_and_the_variant(pools):
@@ -831,12 +835,13 @@ class _PoolMirror:
     the byte count and the build-flags hash, derived from the layout rules alone -- the field
     lists of the four header structs under the platform's alignment rules, every array carved at
     a 16-byte offset, FNV-1a-32 over the fields the library's header comment names -- as a
-    function of the grid, the normaliser settings and the variant. It reads nothing from the
+    function of the grid, the model (``mask_only``: the header structs are the same for both models,
+    the deep-filter regions have 0 elements and are not carved) and the normaliser settings. It reads nothing from the
     sources; the tests compare it with the C program on every row they use, so a change of the
     layout or of the hash walk is made on purpose, in both places."""
 
     LAYOUT_VERSION = {False: 8, True: 9}
-    CARVE_VERSION = 13
+    CARVE_VERSION = 14
     MODEL_INPUT_FRAMES = 3
     FEATURE_VERSION = 'dfn2_libdf_wnorm_upstream_init_no_eps_v5'
 
@@ -858,35 +863,29 @@ class _PoolMirror:
         return (offset + align - 1) // align * align, align
 
     def _grid(self):
-        # DFN2Grid: 13 ints (sample_rate .. input_frames), 2 floats (erb_norm_alpha,
+        # DFN2Grid: 14 ints (sample_rate .. input_frames, mask_only), 2 floats (erb_norm_alpha,
         # spec_norm_alpha). The seven tau/init/scale fields and stft_scale/stft_unscale moved
         # out to fixed constants and dfn2_stft_scale()/dfn2_stft_unscale() (dfn2_grid.h).
-        return self._struct_size(['int'] * 13 + ['float'] * 2)
+        return self._struct_size(['int'] * 14 + ['float'] * 2)
 
-    def _state_header(self, mask):
-        fields = [self._grid()] + ['ptr'] * 2 + ['ptr'] * 2
-        if not mask:
-            fields += ['ptr'] * 7
-        fields += ['ptr'] * 2 + ['ptr'] * 3 + ['ptr'] * 6 + ['ptr', 'sizet', 'll']
-        if not mask:
-            fields += ['int', 'int']
+    # The three header structs hold every field for both models (the deep-filter pointers are NULL
+    # for the mask-only one), so their sizes do not depend on the model.
+    def _state_header(self):
+        fields = [self._grid()] + ['ptr'] * 2 + ['ptr'] * 2         # erb matrices, normaliser states
+        fields += ['ptr'] * 7                                        # deep-filter rings and source rows
+        fields += ['ptr'] * 2 + ['ptr'] * 3 + ['ptr'] * 6            # noisy rings, scratch, ERB spans
+        fields += ['ptr', 'sizet', 'll', 'int', 'int']
         return self._struct_size(fields)[0]
 
-    def _io_header(self, mask):
-        fields = ['ptr', 'ptr', 'ptr', 'sizet']
-        if not mask:
-            fields += ['ptr', 'sizet']
+    def _io_header(self):
+        fields = ['ptr', 'ptr', 'ptr', 'sizet', 'ptr', 'sizet']      # windows, gru, df_convp
         fields += ['ptr', 'sizet', 'ull', 'uint'] + ['int'] * 5
         return self._struct_size(fields)[0]
 
-    def _prepost_header(self, mask):
+    def _prepost_header(self):
         fields = ['ptr', 'ptr', self._grid(), 'float', 'ptr', 'ptr'] + ['ptr'] * 2   # feat_erb, feat_spec
-        fields += ['ptr']                                                       # head_erb_mask
-        if not mask:
-            fields += ['ptr', 'ptr']                                            # head_coefs, head_alpha
-        fields += ['ptr']                                                       # skip_mask
-        if not mask:
-            fields += ['ptr']                                                   # skip_coefs
+        fields += ['ptr', 'ptr', 'ptr']                                         # head_erb_mask, head_coefs, head_alpha
+        fields += ['ptr', 'ptr']                                                # skip_mask, skip_coefs
         fields += ['ll', 'ptr']
         return self._struct_size(fields)[0]
 
@@ -918,8 +917,8 @@ class _PoolMirror:
         state += [4 * ring * nb, 4 * ring * nb, 4 * nb, 4 * ne, 4 * nb]
         state += [2 * x for x in (nb, nb, ne, ne, ne, ne)]
         io = [4 * g['input_frames'] * ne, 4 * 2 * g['input_frames'] * db]
-        sizes = [self._prepost_header(mask), self._state_header(mask), self._carve(state),
-                 self._io_header(mask), self._carve(io),
+        sizes = [self._prepost_header(), self._state_header(), self._carve(state),
+                 self._io_header(), self._carve(io),
                  4 * ne, 4 * 2 * db, 4 * n * ne]
         if not mask:
             sizes += [4 * n * db * order * 2, 4 * n]
@@ -1090,7 +1089,7 @@ def state_pools(builds):
     programs = {}
     for name, flags in (('full', []), ('mask', [_MASK])):
         for simd in SIMD_MODES:
-            done, exe = builds.link(main, builds.objects(flags, simd), 'state_%s_%d' % (name, simd),
+            done, exe = builds.link(main, builds.objects(simd), 'state_%s_%d' % (name, simd),
                                     flags, simd)
             assert done.returncode == 0, done.stderr
             programs[(name, simd)] = _Pool(exe)
@@ -1401,7 +1400,7 @@ _TEST_GRIDS = {
                        '-DDFN2_DF_BINS=48'],
     # every band exactly two bins wide but the last: 2 * n_erb = n_bins - 1
     'narrow_bands': ['-DDFN2_SR=16000', '-DDFN2_N_FFT=64', '-DDFN2_N_ERB=16', '-DDFN2_DF_BINS=32'],
-    'mask_only': ['-DDFN2_MASK_ONLY'],
+    'mask_only': [_MASK],
 }
 
 
@@ -1463,94 +1462,3 @@ def test_the_band_borders_the_c_suites_share_cover_every_grid(builds, grid):
     if grid == 'narrow_bands':
         assert narrowest == 2, ran.stdout
 
-
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# the variant link symbol
-# ---------------------------------------------------------------------------
-
-_LINK_MAIN = r"""
-#include "dfn2_prepost.h"
-int main(void) {
-    DFN2GridSpec spec = {
-        .sample_rate = 16000, .n_fft = 256, .n_erb = 24, .df_bins = 96, .df_order = 5,
-        .mask_lookahead = 1, .df_lookahead = 0, .frames_per_call = 1,
-    };
-    DFN2Grid grid;
-    DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req;
-    if (dfn2_grid_make(&grid, &spec) != 0) return 1;
-    if (dfn2_prepost_config_defaults(&cfg, &grid) != 0) return 1;
-    return dfn2_prepost_get_mem_size(&cfg, &req);
-}
-"""
-
-_APP_MAIN = r"""
-#include "dfn2_process.h"
-int main(void) {
-    DFN2_REQUIRE_VARIANT_LINK();   /* what an application calls in main() */
-    return 0;
-}
-"""
-
-# link-test variants: name -> (flags, symbol the units reference)
-_VARIANTS = {
-    'full': ([], 'dfn2_variant_full'),
-    'mask': ([_MASK], 'dfn2_variant_mask_only'),
-}
-
-
-def _assert_no_link(done, symbol):
-    """The link failed and the linker names `symbol` as the one it cannot find."""
-    assert done.returncode != 0, 'the objects linked'
-    assert re.search(re.escape(symbol) + r'\b', done.stderr), done.stderr
-
-
-@pytest.fixture(scope='module')
-def variants(builds):
-    builds.prebuild([(flags, 1) for flags, _s in _VARIANTS.values()], chains=False)
-    return {name: builds.objects(flags) for name, (flags, _s) in _VARIANTS.items()}
-
-
-def test_units_of_one_variant_link(builds, variants):
-    for name, objs in variants.items():
-        done, _exe = builds.link(_LINK_MAIN, objs, 'same_' + name, _VARIANTS[name][0])
-        assert done.returncode == 0, (name, done.stderr)
-
-
-def test_units_of_different_variants_do_not_link(builds, variants):
-    """A mask-only unit names a symbol the full process unit does not define, and the other way
-    round; two prepost units of different builds under one process unit fail too."""
-    base, odd = variants['full'], variants['mask']
-    done, _exe = builds.link(_LINK_MAIN, [odd[0], *base[1:]], 'mix_a')
-    _assert_no_link(done, _VARIANTS['full'][1])
-    done, _exe = builds.link(_LINK_MAIN, [base[0], *odd[1:]], 'mix_b', _VARIANTS['mask'][0])
-    _assert_no_link(done, _VARIANTS['mask'][1])
-    done, _exe = builds.link(_LINK_MAIN, [base[0], base[1], odd[2]], 'mix_c', _VARIANTS['mask'][0])
-    _assert_no_link(done, _VARIANTS['mask'][1])
-    done, _exe = builds.link(_LINK_MAIN, [base[0], odd[1], base[2]], 'mix_d', _VARIANTS['mask'][0])
-    _assert_no_link(done, _VARIANTS['mask'][1])
-
-
-def test_the_symbol_carries_the_variant_but_not_the_grid(builds, variants):
-    """Every variant defines exactly its own symbol; the grid, the lookahead pair and any size
-    are in no symbol (one build serves every grid)."""
-    if shutil.which('nm') is None:
-        pytest.skip('nm unavailable')
-    for name, objs in variants.items():
-        listing = subprocess.run(['nm', str(objs[0])], capture_output=True, text=True).stdout
-        defined = re.findall(r'\b_?(dfn2_variant_\w+)', listing)
-        assert defined == [_VARIANTS[name][1]], (name, defined)
-    assert len({_VARIANTS[n][1] for n in _VARIANTS}) == len(_VARIANTS)
-
-
-def test_an_application_built_for_another_variant_than_the_library_does_not_link(
-        builds, variants):
-    done, _exe = builds.link(_APP_MAIN, variants['full'], 'app_full')
-    assert done.returncode == 0, done.stderr                            # the control
-    flags, symbol = _VARIANTS['mask']
-    done, _exe = builds.link(_APP_MAIN, variants['full'], 'app_mask', flags)
-    _assert_no_link(done, symbol)
-    done, _exe = builds.link(_APP_MAIN, variants['mask'], 'app_full_on_mask')
-    _assert_no_link(done, _VARIANTS['full'][1])

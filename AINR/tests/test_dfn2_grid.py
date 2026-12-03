@@ -91,11 +91,15 @@ static float float_of(uint32_t u) { float v; memcpy(&v, &u, sizeof v); return v;
 
 /* The model's order (config.ini), the spec's fields besides the six integers of a command. The
  * feature normaliser is a fixed constant inside dfn2_grid.h now, not a spec field. */
+#ifndef DFN2_TEST_MASK_ONLY
+#define DFN2_TEST_MASK_ONLY 0   /* the full model; the mask-only probe is built with -DDFN2_TEST_MASK_ONLY=1 */
+#endif
 static DFN2GridSpec shipped_spec(void) {
     DFN2GridSpec spec;
     memset(&spec, 0, sizeof spec);
     spec.df_order = @ORDER@;
     spec.frames_per_call = 1;
+    spec.mask_only = DFN2_TEST_MASK_ONLY;
     return spec;
 }
 
@@ -318,10 +322,10 @@ def builds(tmp_path_factory):
     return _Builds(tmp_path_factory.mktemp('dfn2_grid_builds'))
 
 
-# The two variants of the probe: the full model and the mask-only one.
+# The probe built for each model: the full one and the mask-only one (DFN2_TEST_MASK_ONLY picks its grids).
 _VARIANTS = {
     'full': [],
-    'mask': ['-DDFN2_MASK_ONLY'],
+    'mask': [dfn_pairs.MASK_ONLY_FLAG],
 }
 
 

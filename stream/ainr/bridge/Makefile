@@ -76,8 +76,7 @@ $(TEST_BIN): tests/test_ainr_bridge.c ainr_bridge.c $(HEADERS) $(COMMON_LIB) $(C
 test: $(TEST_BIN)
 	"$(TEST_BIN)"
 
-# audit-no-stdio: $(LIB) has no undefined stdio reference; recipe in lib/deps.mk (MASK_ONLY does not exist here).
-audit-no-stdio: MASK_ONLY := n/a
+# audit-no-stdio: $(LIB) has no undefined stdio reference; recipe in lib/deps.mk.
 audit-no-stdio: $(LIB)
 	$(AUDIT_NO_STDIO_RECIPE)
 

@@ -309,7 +309,7 @@ static int run_case(int sr, int fft, int n_erb, int n, int warm, const char *lab
 
 int main(void) {
     int rc = 0;
-#ifdef DFN2_MASK_ONLY
+#if AINR_TEST_MODEL_ID == AINR_MODEL_ID_LITE
     rc |= run_case(48000, 1024, 32, 1, 1, "stategen[lite 48k/1024 N=1]");
     rc |= run_status_table(48000, 1024, 32, 1, 1, "runstatus[lite 48k/1024 N=1]");
 #else

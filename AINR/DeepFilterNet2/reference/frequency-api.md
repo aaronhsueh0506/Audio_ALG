@@ -34,7 +34,7 @@ the application gives it one, so step 1 comes first and its `DFN2Grid` goes to e
  * are fixed constants inside dfn2_grid.h now (DFN2_ERB_NORM_TAU_SEC etc.), not spec fields. */
 static const DFN2GridSpec SHIPPED = {
     .sample_rate = 48000, .n_fft = 1024, .n_erb = 32, .df_bins = 96, .df_order = 5,
-    .mask_lookahead = 1, .df_lookahead = 1, .frames_per_call = 1,
+    .mask_lookahead = 1, .df_lookahead = 1, .frames_per_call = 1, .mask_only = 0,
 };
 
 /* State shapes belong to the application: the exported graph's h_gru [1,5,1,256] and
@@ -71,8 +71,6 @@ typedef int (*RunModel)(const DFN2PrepostInputs *in, DFN2PrepostOutputs *out);
 /* One mono stream, `hops` hops of grid.hop samples from `in` to `out`. Returns 0, or -1. */
 static int run_dfn2(const char *erb_path, RunModel run_model, const float *in, float *out, long hops)
 {
-    DFN2_REQUIRE_VARIANT_LINK();           /* units built with another -DDFN2_MASK_ONLY do not link */
-
     /* 1. the grid: what the model fixes, the rest derived and validated */
     DFN2Grid grid;
     int status = dfn2_grid_make(&grid, &SHIPPED);
@@ -162,8 +160,9 @@ done:
 ```
 
 The spectra are `torch.stft(normalized=True)` scaled: the `AcStft` / `AcIstft` of step 3 carry `dfn2_stft_scale(grid.n_fft)` and
-`dfn2_stft_unscale(grid.n_fft)`, so the application passes audio-scale samples. Build every unit that includes the DFN2 headers with the same
-`-DDFN2_MASK_ONLY` setting as the library; `DFN2_REQUIRE_VARIANT_LINK()` turns a mismatch into a link error. With the shipped 1/1
+`dfn2_stft_unscale(grid.n_fft)`, so the application passes audio-scale samples. The full and the mask-only model are chosen at run time by
+`DFN2GridSpec.mask_only` (0 or 1, carried as `DFN2Grid.mask_only`); there is no build switch and no link symbol, so objects built with any
+flags mix freely and one set of objects serves both models. With the shipped 1/1
 pair `post_frame` returns 0 for the first two hops (the output is zeros) and the end-to-end delay is three hops. The example assumes
 `frames_per_call` 1 (the table row above); the other pairs are in
 [Lookahead pairs](../README.md#lookahead-pairs).

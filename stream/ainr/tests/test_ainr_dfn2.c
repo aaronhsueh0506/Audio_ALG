@@ -18,28 +18,22 @@
 static int raw_fill_accel(DFN2PrepostOutputs *out) {
     size_t i;
     for (i = 0; i < out->erb_mask_elements; ++i) out->erb_mask[i] = 0.3f;
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->coefs_elements; ++i) out->coefs[i] = 0.0f;
     for (i = 0; i < out->alpha_elements; ++i) out->alpha[i] = 0.0f;
-#endif
     for (i = 0; i < out->gru_hidden_elements; ++i) out->gru_hidden_next[i] = 0.0f;
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->df_convp_window_elements; ++i) out->df_convp_window_next[i] = 0.0f;
-#endif
     return 0;
 }
 
 static void ainr_fill_accel(StreamWork *io) {
     size_t i;
     for (i = 0; i < io->outputs[0].elements; ++i) io->outputs[0].data[i] = 0.3f;    /* erb_mask */
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < io->outputs[1].elements; ++i) io->outputs[1].data[i] = 0.0f;    /* coefs */
     for (i = 0; i < io->outputs[2].elements; ++i) io->outputs[2].data[i] = 0.0f;    /* alpha */
-#endif
 }
 
-/* ---- the 16 kHz catalog grid spelled out independently of dfn2_grids.h, so the reference path is driven
- * through dfn2_stream_* with numbers the library did not supply. ---- */
+/* ---- the 16 kHz catalog grid of the full model (this suite runs the full model only) spelled out independently of
+ * dfn2_grids.h, so the reference path is driven through dfn2_stream_* with numbers the library did not supply. ---- */
 
 static DFN2Grid make_grid_16k_256(int frames_per_call) {
     DFN2GridSpec spec;

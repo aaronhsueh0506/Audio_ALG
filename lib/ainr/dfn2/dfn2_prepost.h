@@ -16,7 +16,7 @@ extern "C" {
 
 #define DFN2_PREPOST_DESCRIPTOR_VERSION 1u
 /* In build_flags_hash; bump on any change of pool size, carve order or descriptor content. */
-#define DFN2_PREPOST_CARVE_VERSION      13u
+#define DFN2_PREPOST_CARVE_VERSION      14u
 
 #define DFN2_PREPOST_ALIGNMENT 16u   /* the one alignment of every module (audiolib mem_align.h) */
 
@@ -39,17 +39,15 @@ static inline size_t dfn2_prepost_erb_mask_elements(const DFN2Grid *grid)
 {
     return (size_t)grid->frames_per_call * (size_t)grid->n_erb;
 }
-#ifndef DFN2_MASK_ONLY
+/* 0 for the mask-only model (no deep filter heads: its df_order is 0). */
 static inline size_t dfn2_prepost_coefs_elements(const DFN2Grid *grid)
 {
-    return (size_t)grid->frames_per_call * (size_t)grid->df_bins *
-           (size_t)grid->df_order * 2u;
+    return (size_t)grid->frames_per_call * (size_t)grid->df_bins * (size_t)grid->df_order * 2u;
 }
 static inline size_t dfn2_prepost_alpha_elements(const DFN2Grid *grid)
 {
-    return (size_t)grid->frames_per_call;
+    return grid->mask_only ? 0u : (size_t)grid->frames_per_call;
 }
-#endif
 
 typedef struct DFN2PrepostConfig {
     DFN2Grid     grid;          /* the grid the instance runs (dfn2_grid_make); copied at init */
@@ -57,7 +55,7 @@ typedef struct DFN2PrepostConfig {
     const float *erb_inv;       /* required, borrowed, band-major [n_erb][n_bins] */
     float        atten_lim_db;  /* |x| dB limit, sign ignored; 0 disables  */
     /* Optional recurrent-state registration (borrowed, element counts) under the rules of dfn2_model_io_init():
-     * all pairs or none, a pointer with count 0 refused, df_convp_history NULL/0 with DFN2_MASK_ONLY. Zeroed at
+     * all pairs or none, a pointer with count 0 refused, df_convp_history NULL/0 for the mask-only model. Zeroed at
      * init and reset, finite-checked at every validate_run; not in the pool size or hash. */
     float       *gru_hidden;
     size_t       gru_hidden_elements;
@@ -68,9 +66,9 @@ typedef struct DFN2PrepostConfig {
 /* Fixed 32-byte descriptor; a pool sized for another grid or build is refused by _init_ex. */
 typedef struct DFN2PrepostMemReq {
     uint32_t descriptor_version;  /* DFN2_PREPOST_DESCRIPTOR_VERSION        */
-    uint32_t layout_version;      /* DFN2_MODEL_IO_LAYOUT_VERSION           */
+    uint32_t layout_version;      /* dfn2_model_io_layout_version(grid)     */
     uint32_t reserved0;           /* must be 0: _init_ex refuses another value */
-    uint32_t build_flags_hash;    /* FNV-1a-32 over grid, variant, layout and feature versions */
+    uint32_t build_flags_hash;    /* FNV-1a-32 over grid (mask_only included), layout and feature versions */
     uint32_t alignment;
     uint32_t reserved;            /* 0 */
     uint64_t bytes;
@@ -80,43 +78,33 @@ typedef struct DFN2Prepost DFN2Prepost;
 
 /* Accelerator inputs, pointers into the pool valid for the instance's life. State tensors are the registered
  * buffers (NULL and 0 when none), never moving; the `*_next` outputs alias them (read every state input
- * before writing any state output). The windows are read-only. */
+ * before writing any state output). The windows are read-only. The mask-only model has no df_convp_history
+ * (NULL / 0). */
 typedef struct DFN2PrepostInputs {
     const float *erb_window;        /* 'erb'  (1,1,input_frames,n_erb) */
     const float *spec_window;       /* 'spec' (1,2,input_frames,df_bins) */
     const float *gru_hidden;        /* 'h_gru' (1,rows,1,hidden): the registered buffer */
-#ifndef DFN2_MASK_ONLY
     const float *df_convp_window;   /* 'df_convp_history' (1,channels,window,df_bins): ditto */
-#endif
     size_t erb_window_elements;
     size_t spec_window_elements;
     size_t gru_hidden_elements;
-#ifndef DFN2_MASK_ONLY
     size_t df_convp_window_elements;
-#endif
 } DFN2PrepostInputs;
 
 /* Accelerator-writable outputs: the heads (NaN-filled by views() so validate_run() detects a partial write;
- * N frames each, frame-major, oldest first) and the next-state tensors aliasing the inputs' state. */
+ * N frames each, frame-major, oldest first) and the next-state tensors aliasing the inputs' state. The mask-only
+ * model has the erb_mask head alone: coefs, alpha and df_convp_window_next are NULL with 0 elements. */
 typedef struct DFN2PrepostOutputs {
     float *erb_mask;                /* 'erb_mask'  [N][n_erb]               */
-#ifndef DFN2_MASK_ONLY
     float *coefs;                   /* 'df_coefs'  [N][bins][order][2]      */
     float *alpha;                   /* 'df_alpha'  [N]                      */
-#endif
     float *gru_hidden_next;         /* h_gru_out: the registered buffer     */
-#ifndef DFN2_MASK_ONLY
     float *df_convp_window_next;    /* df_convp_history_out (the registered buffer) */
-#endif
     size_t erb_mask_elements;
-#ifndef DFN2_MASK_ONLY
     size_t coefs_elements;
     size_t alpha_elements;
-#endif
     size_t gru_hidden_elements;
-#ifndef DFN2_MASK_ONLY
     size_t df_convp_window_elements;
-#endif
 } DFN2PrepostOutputs;
 
 /* Fill a config for `grid` (copied), the rest NULL/0; -1 on NULL or an invalid grid. */

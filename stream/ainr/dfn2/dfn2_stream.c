@@ -186,11 +186,7 @@ static uint32_t build_hash(const DFN2StreamConfig *cfg, uint32_t prepost_hash) {
     h = stream_fnv1a_u32(h, (uint32_t)g->df_lookahead);
     h = stream_fnv1a_u32(h, (uint32_t)g->frames_per_call);
     h = stream_fnv1a_u32(h, (uint32_t)DFN2_STREAM_LAYOUT_VERSION);
-#ifdef DFN2_MASK_ONLY
-    h = stream_fnv1a_u32(h, 1u);
-#else
-    h = stream_fnv1a_u32(h, 0u);
-#endif
+    h = stream_fnv1a_u32(h, g->mask_only ? 1u : 0u);
     h = stream_fnv1a_u32(h, (uint32_t)(cfg->hpf_enable ? 1 : 0));
     h = stream_fnv1a_u32(h, (uint32_t)(cfg->freq_only ? 1 : 0));
     h = stream_fnv1a_u32(h, prepost_hash);
@@ -201,7 +197,6 @@ int dfn2_stream_get_mem_size(const DFN2StreamConfig *cfg, DFN2StreamMemReq *req)
     DFN2StreamLayout layout;
     size_t total = 0;
 
-    DFN2_REQUIRE_VARIANT_LINK();   /* link-time full/mask-only variant check (dfn2_process.h) */
 
     if (!req || !cfg_valid(cfg)) return -1;
     if (dfn2_stream_layout(cfg, NULL, &layout, &total) != 0) return -1;

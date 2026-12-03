@@ -11,28 +11,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* A DFN2Grid (dfn2_grid_make()) goes to every object. */
+/* A DFN2Grid (dfn2_grid_make()) goes to every object; grid.mask_only selects the mask-only model (export_onnx.py
+ * --mask-only, stage 1 alone, no deep filter) at run time, in the same build as the full model. */
 #include "dfn2_grid.h"
-
-#ifdef DFN2_MASK_ONLY
-/* -DDFN2_MASK_ONLY (every translation unit): stage 1 alone (export_onnx.py --mask-only), no deep filter. */
-#endif
 
 /* The deep filter reads frames [t-(df_order-df_lookahead-1) .. t+df_lookahead]; DFN2Grid.ring is
  * the larger of the noisy history, mask + df_lookahead + 1 frames, and the df_order masked taps. */
 
-/* Mixed -DDFN2_MASK_ONLY units fail to link: each object references its variant's symbol. */
 #ifdef __cplusplus
 extern "C" {
 #endif
-#ifdef DFN2_MASK_ONLY
-#define DFN2_VARIANT_SYMBOL dfn2_variant_mask_only
-#else
-#define DFN2_VARIANT_SYMBOL dfn2_variant_full
-#endif
-extern const unsigned char DFN2_VARIANT_SYMBOL;
-#define DFN2_REQUIRE_VARIANT_LINK() \
-    ((void)*(const volatile unsigned char *)&DFN2_VARIANT_SYMBOL)
 
 #define DFN2_FEATURE_VERSION  "dfn2_libdf_wnorm_upstream_init_no_eps_v5"   /* = train.py's */
 
@@ -49,8 +37,8 @@ typedef struct DFN2State {
     float *erb_norm_state;    /* [n_erb] causal log-ERB mean EMA */
     float *spec_norm_state;   /* [df_bins] per-bin complex-magnitude EMA */
 
-#ifndef DFN2_MASK_ONLY
-    /* Full-band masked spectra [ring][n_bins]; never push the unmasked spectrum here (cascade). */
+    /* The deep filter's rings, NULL for the mask-only model. Full-band masked spectra [ring][n_bins]; never push
+     * the unmasked spectrum here (cascade). */
     float *masked_re;
     float *masked_im;
     float *coef_ring;      /* [ring][df_bins][df_order][2] */
@@ -58,7 +46,6 @@ typedef struct DFN2State {
     float *df_zero_row;    /* [df_bins] zeros: the taps before the stream start read it */
     const float **src_re;  /* [df_order] source-row pointers of one filtered frame */
     const float **src_im;
-#endif
     float *noisy_ring_re;  /* [ring][n_bins] */
     float *noisy_ring_im;
 
@@ -79,10 +66,8 @@ typedef struct DFN2State {
     size_t  block_bytes;
 
     long long stream_frame_index;   /* stream API counter; mixing APIs needs dfn2_state_reset() */
-#ifndef DFN2_MASK_ONLY
-    int   df_ring_idx;     /* next write position */
+    int   df_ring_idx;     /* next write position (unused by the mask-only model) */
     int   df_ring_count;   /* frames accumulated; warm-up ends when full */
-#endif
 } DFN2State;
 
 /* Bytes dfn2_state_init() carves for `grid`, a multiple of 16; 0 on NULL or an invalid grid. */

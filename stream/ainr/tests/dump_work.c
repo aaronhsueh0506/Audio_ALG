@@ -1,5 +1,5 @@
-/* Prints, for one {sr, fft, hop_in} of the variant this binary is built for (full, or lite under
- * -DDFN2_MASK_ONLY), the bound model's grid lookaheads, ainr_get_graph_info()'s status and the StreamWork views of the
+/* Prints, for one {sr, fft, hop_in} of the model AINR_TEST_MODEL_ID selects (full, or the lite model
+ * AINR_MODEL_ID_LITE), the model's grid lookaheads, ainr_get_graph_info()'s status and the StreamWork views of the
  * first block with a job (the blocks before it, which carry no job on a grid with a mask lookahead, are closed unrun),
  * one line per fact, for the Python pins to compare against the exporter. Built by `make work-dumper`.
  *

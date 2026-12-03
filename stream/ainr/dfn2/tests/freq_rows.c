@@ -1,5 +1,5 @@
 /* The spectrum entries of dfn2_stream (freq_only context). Rows:
- *   latency   16 kHz / 256, 32 kHz / 512 and 48 kHz / 1024, every lookahead pair the build accepts: with the accelerator not
+ *   latency   16 kHz / 256, 32 kHz / 512 and 48 kHz / 1024, every lookahead pair the model accepts: with the accelerator not
  *             started and with heads that are the identity on the unit ERB partition, the output of hop h is the application
  *             spectrum of hop h - (mask + df) bit for bit (zero and flagged invalid before), and hops before mask_lookahead
  *             have no job; the descriptor of one pair or grid is refused by the others;
@@ -23,7 +23,7 @@ typedef struct GridRow { int sr, fft, n_erb; } GridRow;
 static const GridRow GRIDS[] = { { 16000, 256, 24 }, { 32000, 512, 28 }, { 48000, 1024, 32 } };
 #define N_GRIDS 3
 
-#ifdef DFN2_MASK_ONLY
+#if DFN2_TEST_MASK_ONLY
 #define MAX_DF 0
 #else
 #define MAX_DF 4
@@ -52,12 +52,7 @@ static DFN2Grid make_grid(const GridRow *g, int mask_lookahead, int df_lookahead
     spec.n_erb = g->n_erb;
     spec.df_bins = 96;
     spec.mask_lookahead = mask_lookahead;
-#ifndef DFN2_MASK_ONLY
-    spec.df_order = 5;
-    spec.df_lookahead = df_lookahead;
-#else
-    (void)df_lookahead;
-#endif
+    dfn2_test_spec_model(&spec, df_lookahead);
     spec.frames_per_call = 1;
     if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) {
         fprintf(stderr, "grid_make: %d Hz / %d, pair %d/%d refused\n", g->sr, g->fft, mask_lookahead, df_lookahead);
@@ -116,19 +111,15 @@ static void spec_fill(Spec *p, uint32_t *rng) {
 static void write_state(DFN2PrepostOutputs *out) {
     size_t i;
     for (i = 0; i < out->gru_hidden_elements; ++i) out->gru_hidden_next[i] = 0.0f;
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->df_convp_window_elements; ++i) out->df_convp_window_next[i] = 0.0f;
-#endif
 }
 
 /* Heads that are the identity on the unit partition: mask 1, deep filter 0. */
 static void write_identity(DFN2PrepostOutputs *out) {
     size_t i;
     for (i = 0; i < out->erb_mask_elements; ++i) out->erb_mask[i] = 1.0f;
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->coefs_elements; ++i) out->coefs[i] = 0.0f;
     for (i = 0; i < out->alpha_elements; ++i) out->alpha[i] = 0.0f;
-#endif
     write_state(out);
 }
 
@@ -145,10 +136,8 @@ static void write_window_heads(const DFN2HopIO *io, DFN2PrepostOutputs *out) {
                        io->inputs.spec_window, io->inputs.spec_window_elements);
     size_t i;
     for (i = 0; i < out->erb_mask_elements; ++i) out->erb_mask[i] = 0.1f + 0.8f * (float)((h >> (i % 24u)) & 255u) / 255.0f;
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->coefs_elements; ++i) out->coefs[i] = 0.01f * (float)((h >> (i % 29u)) & 7u) - 0.03f;
     for (i = 0; i < out->alpha_elements; ++i) out->alpha[i] = 0.25f;
-#endif
     write_state(out);
 }
 
@@ -349,10 +338,8 @@ static void device_run(Device *dv, DFN2HopIO *io, int fail) {
     if (dv->mode == 0 && io->state_generation != dv->seen) { dv->state = 0; dv->seen = io->state_generation; }
     ++dv->calls;
     for (i = 0; i < out->erb_mask_elements; ++i) out->erb_mask[i] = 0.1f + 0.001f * (float)((dv->state + (int)i) % 97);
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->coefs_elements; ++i) out->coefs[i] = 0.002f * (float)((dv->state + (int)i) % 13);
     for (i = 0; i < out->alpha_elements; ++i) out->alpha[i] = 0.2f;
-#endif
     write_state(out);
     dv->state = fail ? 1000 : dv->state + 1;
 }

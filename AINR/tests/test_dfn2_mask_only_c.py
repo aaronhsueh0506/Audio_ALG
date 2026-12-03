@@ -1,11 +1,12 @@
-"""The C host built with -DDFN2_MASK_ONLY: stage 1 alone (ERB mask, no deep filter).
+"""The C host on the mask-only model (DFN2GridSpec.mask_only = 1): stage 1 alone (ERB mask, no deep filter).
 
-The build is the model of ``export_onnx.py --mask-only``. Gates:
+The grid is the model of ``export_onnx.py --mask-only`` (the driver's -DDFN2_TEST_MASK_ONLY=1
+selects it in dfn2_test_grid.h). Gates:
 
-* the contract the build publishes: layout 9, one state tensor (h_gru, three rows,
+* the contract the model publishes: layout 9, one state tensor (h_gru, three rows,
   registered by the host), no coefficient/alpha head and no pathway window in the
-  accelerator boundary structs (they do not compile in), descriptor of the full
-  build refused;
+  accelerator boundary structs (their element counts are 0), descriptor of the full
+  model refused;
 * the output of the class is ``noisy * (mask @ erb_inv)`` of the head frame, the
   arithmetic of ``DeepFilterNet2.compose_mask_only`` (the Python reference), with
   and without an attenuation limit, one hop per frame and MASK_LOOKAHEAD hops of
@@ -18,7 +19,7 @@ deployment hands them over: two headerless little-endian float32 files, forward
 bin-major [n_bins][n_erb] and inverse band-major [n_erb][n_bins], written here
 from the model the config builds; the host reads each with an exact-size check
 against its grid. The comparison is against numpy on the same matrices; the
-check is shown to fail on a mask taken one frame off. The grid rules of the mask-only build are
+check is shown to fail on a mask taken one frame off. The grid rules of the mask-only model are
 test_dfn2_grid.py's.
 """
 
@@ -51,8 +52,8 @@ _DRIVER = r'''
 #include "dfn2_test_grid.h"
 #include "dfn2_lifecycle_driver.h"
 
-#ifndef DFN2_MASK_ONLY
-#error "this driver is the mask-only build"
+#if !DFN2_TEST_MASK_ONLY
+#error "this driver runs the mask-only model: build it with -DDFN2_TEST_MASK_ONLY=1"
 #endif
 
 #define CHECK(x) do { if (!(x)) { \
@@ -94,9 +95,9 @@ int main(int argc, char **argv) {
     int frames, t, valid;
     long long frame;
 
-    /* The mask-only build has no deep filter to look ahead for, and carries the mask-only layout number. */
+    /* The mask-only model has no deep filter to look ahead for, and carries the mask-only layout number. */
     CHECK(DFN2_DF_LOOKAHEAD == 0);
-    CHECK(DFN2_MODEL_IO_LAYOUT_VERSION == DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY);
+    CHECK(dfn2_model_io_layout_version(grid) == DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY);
     if (argc != 8) return 2;
     frames = atoi(argv[6]);
     erb_fwd = load_matrix(argv[1], (size_t)grid->n_bins * grid->n_erb);
@@ -119,7 +120,7 @@ int main(int argc, char **argv) {
         CHECK(dfn2_grid_make(&other, &other_spec) == DFN2_GRID_OK);
     }
     CHECK(dfn2_model_io_descriptor_validate(&other, &descriptor) != 0);
-    descriptor.layout_version = 8u;          /* the full build's graph */
+    descriptor.layout_version = 8u;          /* the full model's graph */
     CHECK(dfn2_model_io_descriptor_validate(grid, &descriptor) != 0);
 
     CHECK(dfn2_prepost_config_defaults(&cfg, grid) == 0);
@@ -151,6 +152,11 @@ int main(int argc, char **argv) {
                   inputs.gru_hidden_elements == DFN2_TEST_GRU_ELEMENTS);
             CHECK(outputs.gru_hidden_next == gru_hidden);
             CHECK(outputs.erb_mask_elements == DFN2_N_ERB);
+            /* no deep-filter heads and no pathway window: NULL with 0 elements at both ends */
+            CHECK(outputs.coefs == NULL && outputs.coefs_elements == 0 &&
+                  outputs.alpha == NULL && outputs.alpha_elements == 0);
+            CHECK(inputs.df_convp_window == NULL && inputs.df_convp_window_elements == 0 &&
+                  outputs.df_convp_window_next == NULL && outputs.df_convp_window_elements == 0);
             memcpy(outputs.erb_mask,
                    mask + (size_t)(t - DFN2_MASK_LOOKAHEAD) * DFN2_N_ERB,
                    DFN2_N_ERB * sizeof(float));
@@ -206,7 +212,7 @@ def driver(tmp_path_factory):
             source.write_text(_DRIVER, encoding='utf-8')
             executable = work / 'driver'
             subprocess.run(
-                ['cc', *dfn_pairs.house_cflags(), '-DDFN2_MASK_ONLY',
+                ['cc', *dfn_pairs.house_cflags(), dfn_pairs.MASK_ONLY_FLAG,
                  *_grid_flags(khz, mask), '-I', str(dfn_pairs.AINR / 'tests'),
                  str(source),
                  *[str(dfn_pairs.source_path(FAMILY, kind))

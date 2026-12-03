@@ -52,7 +52,7 @@ with the lookahead pair:
   size (the block staging holds N frames; 64-bit host). The pipelines' `dfn_hop` and the Python twin are
   one-frame units, and they refuse N > 1.
 
-`DFN2_MODEL_IO_LAYOUT_VERSION` stays 8: it names the state tensors, which N
+The full model's layout version (`dfn2_model_io_layout_version(grid)`, `DFN2_MODEL_IO_LAYOUT_VERSION_FULL`) stays 8: it names the state tensors, which N
 does not change, and the window and head shapes carry N through `input_frames` in
 the descriptor and `frames_per_call` in the metadata.
 
@@ -76,13 +76,11 @@ mask head does not depend on the deep-filter decoder, so the same checkpoint can
   encoder keeps `df_conv0`, `df_conv1` and `df_fc_emb` (their output feeds the embedding the ERB decoder reads), so the
   grouped linear of `df_fc_emb` stays in the graph. Metadata: `variant: mask_only`, `state_layout_version` 9,
   `df_lookahead` 0.
-- C: build every unit with `-DDFN2_MASK_ONLY` (see `dfn2_model_io.h`). The state, the accelerator boundary structs and the
+- C: set `DFN2GridSpec.mask_only` = 1 (0 = full model; any other value is `DFN2_GRID_ERR_MASK_ONLY`; the grid carries it as `DFN2Grid.mask_only`). It is a run-time field: one set of objects serves both models, with no build switch and no link symbol, and `dfn2_model_io_layout_version(grid)` returns 9 for the mask-only model (`DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY`) and 8 for the full one. The state, the accelerator boundary structs and the
   descriptor shrink accordingly, and the output is `noisy * (mask @ erb_inv)` of the head frame, `grid.mask_lookahead`
-  frames behind the input. The grid's `df_lookahead` must be 0 (`DFN2_GRID_ERR_DF_LOOKAHEAD` otherwise), `df_order` is stored as 0, and `df_bins` may reach `n_bins`. The final attenuation-limit mix (`--atten-lim`, `dfn2_prepost_set_atten_lim`) stays and acts on
+  frames behind the input. The grid's `df_lookahead` must be 0 (`DFN2_GRID_ERR_DF_LOOKAHEAD` otherwise), `df_order` is range-checked ([0, 16]) and stored as 0, and `df_bins` may reach `n_bins` (the full model needs `df_bins` < `n_bins`). The final attenuation-limit mix (`--atten-lim`, `dfn2_prepost_set_atten_lim`) stays and acts on
   the stage-1 output in Python and in C. `../tests/test_dfn2_mask_only_c.py` compares it with numpy.
-- Board sample: `alg_ai3_dfn.c` (`audio_sample/`, outside this repo) built against the lite archive (`make -C stream/ainr MASK_ONLY=1`, which defines
-  `DFN2_MASK_ONLY` inside the library) with `cfg.model_id = AINR_MODEL_ID_LITE` (2, `-DSAMPLE_MODEL_ID=2`) is the sample for this graph; the sample has no lite-specific code. The lite and full builds each use an object directory of their own
-  (objects of the other variant do not link: the link symbol is `dfn2_variant_mask_only`). It binds I/O layout 9: inputs
+- Board sample: `alg_ai3_dfn.c` (`audio_sample/`, outside this repo) linked against the same archive as the full model (`make -C stream/ainr`) and built with `-DSAMPLE_MODEL_ID=2` (`cfg.model_id = AINR_MODEL_ID_LITE`) is the sample for this graph; the sample has no lite-specific code, and there is no lite archive or separate object directory. It binds I/O layout 9: inputs
   `erb, spec, h_gru` (h_gru is `(1, 3, 1, 256)`), outputs `erb_mask, h_gru_out`. The graph file is `dfn2_lite/nvt_model_48k_n1.bin` (`AinrGraphInfo.file`) under the sample's `SAMPLE_MODEL_DIR`, and the output goes to `/mnt/sd/audio/output/ai3_ainr_m2/` (model ID 2). Its grid comes from
   `--sample-rate` and `--fft-size` (see [Choosing the grid](grid.md#choosing-the-grid)); not run on a board from this repo.
 

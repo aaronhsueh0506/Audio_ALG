@@ -24,8 +24,8 @@
  * (state_generation included), its output is silence. At N > 1 every block is one SUBMIT job whose graph reads N + 2
  * feature frames (the block's N and the two before) and returns N heads, for frames the mask lookahead earlier. The
  * output has the latency of N == 1; with a mask lookahead the first block's first heads are before the stream start
- * (silence), so the accelerator's state has seen that many more frames than at N == 1. StreamWork has the same size in every archive variant: a client linked to the wrong
- * variant sees another input_count/output_count, not an overrun. A context is used from one thread at a time. */
+ * (silence), so the accelerator's state has seen that many more frames than at N == 1. A context is used from one
+ * thread at a time. */
 
 #ifndef AINR_H
 #define AINR_H
@@ -95,9 +95,10 @@ typedef enum StreamWorkAction {
     STREAM_WORK_SUBMIT = 1    /* run the graph once on inputs[], fill outputs[] */
 } StreamWorkAction;
 
-/* One block: inputs[] are the graph's signals in order, outputs[] its heads; the recurrent state stays in the
- * accelerator. The views are valid until the paired postprocess; do not write the inputs. Before a run, zero the
- * accelerator's state when state_generation differs from its value at the last zeroing (0 on a BYPASS block). */
+/* One block: inputs[] are the graph's signals in order, outputs[] its heads (the entries past the counts are zero);
+ * the recurrent state stays in the accelerator. The views are valid until the paired postprocess; do not write the
+ * inputs. Before a run, zero the accelerator's state when state_generation differs from its value at the last zeroing
+ * (0 on a BYPASS block). */
 typedef struct StreamWork {
     StreamWorkAction action;
     StreamTensorIn   inputs[STREAM_WORK_MAX_INPUTS];
@@ -134,7 +135,7 @@ extern "C" {
  * value are refused with AINR_ERR_MODEL_ID: there is no default model. */
 #define AINR_MODEL_ID_NONE    0
 #define AINR_MODEL_ID_FULL    1   /* band mask and deep filter; 16 kHz / 256 and 48 kHz / 1024 */
-#define AINR_MODEL_ID_LITE    2   /* band mask only, a smaller graph; 48 kHz / 1024 */
+#define AINR_MODEL_ID_LITE    2   /* band mask only (no deep filter), a smaller graph; 48 kHz / 1024 */
 #define AINR_MODEL_ID_FULL_L0 3   /* the full model trained without mask lookahead (one hop less latency); 16, 32 and 48 kHz */
 
 typedef struct AinrConfig {
@@ -153,7 +154,7 @@ typedef struct AinrConfig {
 enum {
     AINR_OK = 0,
     AINR_ERR_NULL = -1,
-    AINR_ERR_MODEL_ID = -2,                     /* cfg->model_id is AINR_MODEL_ID_NONE, no model of this library, or not of this archive variant */
+    AINR_ERR_MODEL_ID = -2,                     /* cfg->model_id is AINR_MODEL_ID_NONE or no model of this library */
     AINR_ERR_GRID = -3,                         /* the model has no grid for (sr, fft) */
     AINR_ERR_IN_HOP = -4,                       /* hop_in is not a positive multiple of model_hop */
     AINR_ERR_FRAMES_PER_CALL = -6,              /* N beyond the model's maximum (64) */

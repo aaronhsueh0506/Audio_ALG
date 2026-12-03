@@ -830,7 +830,7 @@ static int case_freqpool(void) {
     printf("pool = %llu B\n", (unsigned long long)req_freq.bytes);
 
     CHECK(req_freq.descriptor_version == DFN2_PREPOST_DESCRIPTOR_VERSION);
-    CHECK(req_freq.layout_version == (uint32_t)DFN2_MODEL_IO_LAYOUT_VERSION);
+    CHECK(req_freq.layout_version == (uint32_t)dfn2_model_io_layout_version(dfn2_test_grid()));
     CHECK(req_freq.alignment == DFN2_PREPOST_ALIGNMENT);
     CHECK(req_freq.reserved0 == 0u);
     CHECK(req_freq.reserved == 0u);
@@ -1007,7 +1007,7 @@ static int case_dual_guards(void) {
     DFN2Prepost *pf;
     void *pool_f;
 
-    CHECK(DFN2_PREPOST_CARVE_VERSION == 13u);
+    CHECK(DFN2_PREPOST_CARVE_VERSION == 14u);
 
     config_freq(&cfg_freq);
     CHECK(dfn2_prepost_get_mem_size(&cfg_freq, &req_freq) == 0);
@@ -1273,7 +1273,7 @@ static int case_descriptor(void) {
     CHECK(dfn2_model_io_descriptor_default(grid, &base) == 0);
     CHECK(dfn2_model_io_descriptor_validate(NULL, &base) == -1);
     CHECK(dfn2_model_io_descriptor_validate(grid, &base) == 0);
-    CHECK(base.layout_version == (unsigned int)DFN2_MODEL_IO_LAYOUT_VERSION);
+    CHECK(base.layout_version == dfn2_model_io_layout_version(grid));
     CHECK(base.sample_rate == DFN2_SR && base.fft_size == DFN2_N_FFT &&
           base.hop_size == DFN2_HOP_LEN && base.spectrum_bins == DFN2_N_BINS);
     CHECK(base.erb_bands == DFN2_N_ERB && base.df_bins == DFN2_DF_BINS &&

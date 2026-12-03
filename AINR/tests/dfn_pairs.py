@@ -46,6 +46,11 @@ import shutil
 import subprocess
 import sys
 
+
+# The test-side flag that builds a probe, driver or main for the mask-only model (the library reads no flag:
+# DFN2GridSpec.mask_only is a run-time field).
+MASK_ONLY_FLAG = '-DDFN2_TEST_MASK_ONLY=1'
+
 AINR = Path(__file__).resolve().parents[1]
 ROOT = AINR.parent.parent
 AUDIO_COMMON = ROOT / 'audiolib' / 'common'
@@ -201,6 +206,10 @@ _GRID_PROBE = r"""
 
 #include "dfn@N@_prepost.h"
 
+#ifndef DFN2_TEST_MASK_ONLY
+#define DFN2_TEST_MASK_ONLY 0
+#endif
+
 int main(int argc, char **argv)
 {
     DFN@N@GridSpec spec;
@@ -212,7 +221,7 @@ int main(int argc, char **argv)
     spec.n_erb = atoi(argv[3]);
     spec.df_bins = atoi(argv[4]);
     spec.df_order = atoi(argv[5]);
-@FRAMES@@NORM_FIELDS@
+@FRAMES@@MASK_ONLY@@NORM_FIELDS@
     for (mask = -1; mask <= 3; ++mask) {
         for (df = -1; df <= 5; ++df) {
             DFN@N@Grid grid, before;
@@ -243,10 +252,12 @@ def _grid_probe_source(family):
         # The seven [feature] normaliser settings are fixed constants inside dfn2_grid.h now,
         # not spec fields -- nothing to fill in from argv for this family.
         frames = '    spec.frames_per_call = 1;\n'
+        mask_only = '    spec.mask_only = DFN2_TEST_MASK_ONLY;\n'
         norm_fields = ''
         argc = '6'
     else:
         frames = ''
+        mask_only = ''
         norm_fields = (
             '    spec.erb_norm_tau_sec = (float)atof(argv[6]);\n'
             '    spec.erb_norm_init_lo_db = (float)atof(argv[7]);\n'
@@ -259,7 +270,7 @@ def _grid_probe_source(family):
     # Only dfn2_grid_status_text exists; the DFN3 probe prints "-" in the text column.
     status_text = 'dfn2_grid_status_text(status)' if number == '2' else '"-"'
     return (_GRID_PROBE.replace('@STATUS_TEXT@', status_text).replace('@N@', number)
-            .replace('@FRAMES@', frames).replace('@NORM_FIELDS@', norm_fields)
+            .replace('@FRAMES@', frames).replace('@MASK_ONLY@', mask_only).replace('@NORM_FIELDS@', norm_fields)
             .replace('@ARGC@', argc))
 
 

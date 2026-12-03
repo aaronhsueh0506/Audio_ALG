@@ -22,7 +22,7 @@
 <tr><th>full 16 kHz／256／N=1</th><td>63248</td><td>47712</td></tr>
 <tr><th>full 16 kHz／256／N=8</th><td>104064</td><td>102976</td></tr>
 <tr><th>full 48 kHz／1024／N=1</th><td>151888</td><td>92576</td></tr>
-<tr><th>lite 48 kHz／1024／N=1</th><td>91504</td><td>32192</td></tr>
+<tr><th>lite 48 kHz／1024／N=1</th><td>91616</td><td>32304</td></tr>
 <tr><th>mask_lookahead 0 的模型 32 kHz／512／N=1</th><td>92880</td><td>62752</td></tr>
 <tr><th>mask_lookahead 0 的模型 32 kHz／512／N=4</th><td>113520</td><td>95728</td></tr>
 <tr><th>mask_lookahead 0 的模型 48 kHz／1024／N=2</th><td>160848</td><td>109744</td></tr>
@@ -106,8 +106,8 @@ ainr_postprocess(ctx, run_status, pcm_out);</code></pre>
 <table>
 <thead><tr><th>sample</th><th>使用的入口</th><th>啟動</th></tr></thead>
 <tbody>
-<tr><th><code>alg_ai3_dfn.c</code>（<code>SAMPLE_MODEL_ID</code>：1 或 3 為 full，2 為 lite）</th><td><code>ainr_*</code>（PCM）</td><td>一個 host 端初始化函式依序載入 ERB 檔、做 size、<code>ainr_get_graph_info()</code>、pool、<code>ainr_init()</code>（檔名、埠表與 ERB 檔取自 <code>gi</code>）；開圖後埠檢查，再用 <code>ainr_state_generation()</code> 設同步起點；組態被拒或沒有 graph（<code>AINR_ERR_NO_GRAPH</code>）時結束碼 1，未執行加速器；lite 是同一支檔案連結 lite 封存檔（<code>make -C stream/ainr MASK_ONLY=1</code>）並以 <code>-DSAMPLE_MODEL_ID=2</code> 編譯（<code>cfg.model_id = AINR_MODEL_ID_LITE</code>），sample 沒有 lite 專用程式，只登錄 48000／1024／512，graph 列由 <code>ainr_get_graph_info()</code> 選</td></tr>
-<tr><th><code>uvc_ai_nr_stream.c</code></th><td><code>ainr_*_freq</code>（E／P 頻譜）</td><td>流程同下列 <code>alg_ai3_aec_dfn.c</code>，差別在 host 固定 16 kHz／256、STFT／ISTFT 由 sample 自己做：48000／1024 另建 <code>AinrBridge</code>，16000／256 直接進模型；其他 grid 在 SDK 呼叫之前被拒（結束碼 2）；本 build（full 或 lite）的 <code>ainr_get_graph_info()</code> 回 <code>AINR_ERR_NO_GRAPH</code> 時啟動失敗</td></tr>
+<tr><th><code>alg_ai3_dfn.c</code>（<code>SAMPLE_MODEL_ID</code>：1 或 3 為 full，2 為 lite）</th><td><code>ainr_*</code>（PCM）</td><td>一個 host 端初始化函式依序載入 ERB 檔、做 size、<code>ainr_get_graph_info()</code>、pool、<code>ainr_init()</code>（檔名、埠表與 ERB 檔取自 <code>gi</code>）；開圖後埠檢查，再用 <code>ainr_state_generation()</code> 設同步起點；組態被拒或沒有 graph（<code>AINR_ERR_NO_GRAPH</code>）時結束碼 1，未執行加速器；lite 是同一支檔案連結同一個封存檔，只以 <code>-DSAMPLE_MODEL_ID=2</code> 編譯（<code>cfg.model_id = AINR_MODEL_ID_LITE</code>），sample 沒有 lite 專用程式，只登錄 48000／1024／512，graph 列由 <code>ainr_get_graph_info()</code> 選</td></tr>
+<tr><th><code>uvc_ai_nr_stream.c</code></th><td><code>ainr_*_freq</code>（E／P 頻譜）</td><td>流程同下列 <code>alg_ai3_aec_dfn.c</code>，差別在 host 固定 16 kHz／256、STFT／ISTFT 由 sample 自己做：48000／1024 另建 <code>AinrBridge</code>，16000／256 直接進模型；其他 grid 在 SDK 呼叫之前被拒（結束碼 2）；該組態（full 或 lite）的 <code>ainr_get_graph_info()</code> 回 <code>AINR_ERR_NO_GRAPH</code> 時啟動失敗</td></tr>
 <tr><th><code>alg_ai3_aec_dfn.c</code>（full）</th><td><code>ainr_*_freq</code>（E／P 頻譜）</td><td><code>--ai-sample-rate</code>／<code>--ai-fft-size</code> 給模型 grid（N=1），SDK 呼叫之前載入 ERB 檔、做 size、<code>ainr_get_graph_info()</code>、pool、<code>ainr_init_freq()</code>；host 取樣率（<code>--sr</code>）不是模型的取樣率時另建 <code>AinrBridge</code>；開圖後埠檢查。graph 檔取 <code>gi.file</code>，放在 <code>SAMPLE_MODEL_DIR</code>，量化資料夾是 sample 的選擇，沒有 <code>--quant8</code>／<code>--quant16_8</code></td></tr>
 <tr><th><code>uvc_audio_live2a.c</code></th><td><code>ainr_*_freq</code>（E／P 頻譜）</td><td>固定 48000／1024／512，16 kHz 的 pipeline 經 <code>AinrBridge</code>；同樣取 <code>ainr_get_graph_info()</code>；開圖後埠檢查</td></tr>
 </tbody></table>

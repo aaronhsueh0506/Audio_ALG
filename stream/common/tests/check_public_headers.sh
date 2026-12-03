@@ -69,38 +69,35 @@ mangled() { # $1 = nm -u output: 0 when it holds a C++-mangled symbol
     grep -Eq '(^|[ _])_Z[A-Za-z0-9_]+$' "$1"
 }
 
-for variant in full mask_only; do
-    def=""; [ "$variant" = mask_only ] && def="-DDFN2_MASK_ONLY"
-    base="$OUT/public_headers_$variant"
-    # shellcheck disable=SC2086
-    "$CC" -std=c99 $def $ROOTS -E -P "$HDR" > "$base.i"
-    names=$(grep -oE '(ainr|aiaec|stream)_[A-Za-z0-9_]+[[:space:]]*\(' "$base.i" | sed 's/[[:space:]]*($//' | sort -u)
-    [ -n "$names" ] || { echo "check-public-headers: no function found in the header set" >&2; exit 1; }
-    {
-        printf '#include "%s"\n' "${HDR##*/}"   # beside the probe
-        printf 'typedef void (*probe_fn)(void);\nprobe_fn probe_refs[] = {\n'
-        for n in $names; do printf '    (probe_fn)&%s,\n' "$n"; done
-        printf '    0\n};\n'
-    } > "$base.c"
-    cp "$base.c" "$base.cpp"
-    # shellcheck disable=SC2086
-    "$CC" -std=c99 -Wall -Wextra -Wpedantic -Werror $def $ROOTS -c "$base.c" -o "$base.c.o"
-    # shellcheck disable=SC2086
-    "$CXX" -std=c++11 -Wall -Wextra -Wpedantic -Werror $def $ROOTS -c "$base.cpp" -o "$base.cpp.o"
-    nm -u "$base.cpp.o" > "$base.cpp.all"
-    if mangled "$base.cpp.all"; then
-        echo "check-public-headers: $variant: a mangled external reference (a declaration outside extern \"C\"):" >&2
-        grep -E '_Z[A-Za-z0-9_]+$' "$base.cpp.all" >&2; exit 1
-    fi
-    # Only the header set's own names: the compilers may lower memset and the like differently.
-    nm -u "$base.c.o" | grep -E '(^|[ _])(ainr|aiaec|stream)_' | sort > "$base.c.u" || true
-    grep -E '(^|[ _])(ainr|aiaec|stream)_' "$base.cpp.all" | sort > "$base.cpp.u" || true
-    if [ ! -s "$base.c.u" ] || ! cmp -s "$base.c.u" "$base.cpp.u"; then
-        echo "check-public-headers: $variant: the C and C++ objects reference different symbols" >&2
-        diff "$base.c.u" "$base.cpp.u" >&2 || true; exit 1
-    fi
-    echo "check-public-headers: $variant: $(echo "$names" | wc -l | tr -d ' ') functions, C99 and C++11, $(wc -l < "$base.c.u" | tr -d ' ') external references, C linkage"
-done
+base="$OUT/public_headers"
+# shellcheck disable=SC2086
+"$CC" -std=c99 $ROOTS -E -P "$HDR" > "$base.i"
+names=$(grep -oE '(ainr|aiaec|stream)_[A-Za-z0-9_]+[[:space:]]*\(' "$base.i" | sed 's/[[:space:]]*($//' | sort -u)
+[ -n "$names" ] || { echo "check-public-headers: no function found in the header set" >&2; exit 1; }
+{
+    printf '#include "%s"\n' "${HDR##*/}"   # beside the probe
+    printf 'typedef void (*probe_fn)(void);\nprobe_fn probe_refs[] = {\n'
+    for n in $names; do printf '    (probe_fn)&%s,\n' "$n"; done
+    printf '    0\n};\n'
+} > "$base.c"
+cp "$base.c" "$base.cpp"
+# shellcheck disable=SC2086
+"$CC" -std=c99 -Wall -Wextra -Wpedantic -Werror $ROOTS -c "$base.c" -o "$base.c.o"
+# shellcheck disable=SC2086
+"$CXX" -std=c++11 -Wall -Wextra -Wpedantic -Werror $ROOTS -c "$base.cpp" -o "$base.cpp.o"
+nm -u "$base.cpp.o" > "$base.cpp.all"
+if mangled "$base.cpp.all"; then
+    echo "check-public-headers: a mangled external reference (a declaration outside extern \"C\"):" >&2
+    grep -E '_Z[A-Za-z0-9_]+$' "$base.cpp.all" >&2; exit 1
+fi
+# Only the header set's own names: the compilers may lower memset and the like differently.
+nm -u "$base.c.o" | grep -E '(^|[ _])(ainr|aiaec|stream)_' | sort > "$base.c.u" || true
+grep -E '(^|[ _])(ainr|aiaec|stream)_' "$base.cpp.all" | sort > "$base.cpp.u" || true
+if [ ! -s "$base.c.u" ] || ! cmp -s "$base.c.u" "$base.cpp.u"; then
+    echo "check-public-headers: the C and C++ objects reference different symbols" >&2
+    diff "$base.c.u" "$base.cpp.u" >&2 || true; exit 1
+fi
+echo "check-public-headers: $(echo "$names" | wc -l | tr -d ' ') functions, C99 and C++11, $(wc -l < "$base.c.u" | tr -d ' ') external references, C linkage"
 
 # Positive control: a declaration outside extern "C" is referenced mangled and the scan sees it.
 printf 'int probe_outside_extern_c(void);\nint (*probe_ref)(void) = &probe_outside_extern_c;\n' > "$OUT/mangle_probe.cpp"

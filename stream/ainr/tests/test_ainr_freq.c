@@ -11,9 +11,8 @@
  *   2. N > 1 packet ordering through the public _freq API on the catalog's 16 kHz/256 N=8 row: a committed block
  *      followed by a bypassed one, and the PCM family against _freq + AcIstft bit-exact over the same blocks.
  *
- * MASK_ONLY-only concepts (coefs/alpha outputs) are already guarded by ainr.h's
- * own StreamWork contract (output_count differs), so this file needs no #ifdef DFN2_MASK_ONLY of
- * its own beyond what fill_accel() uses, matching test_ainr_dfn2.c's own convention. */
+ * The lite model's missing coefs/alpha outputs are already covered by ainr.h's own StreamWork contract
+ * (unused outputs have 0 elements), so fill_accel() needs no model switch. The suite runs the full model. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -37,12 +36,10 @@ static void fill_accel(StreamWork *io, int hop_idx) {
     size_t i;
     for (i = 0; i < io->outputs[0].elements; ++i)
         io->outputs[0].data[i] = 0.1f + 0.01f * (float)((i + (size_t)hop_idx) % 7);
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < io->outputs[1].elements; ++i)
         io->outputs[1].data[i] = 0.02f * (float)((i + (size_t)hop_idx) % 5) - 0.05f;
     for (i = 0; i < io->outputs[2].elements; ++i)
         io->outputs[2].data[i] = 0.3f;
-#endif
 }
 
 /* The caller's side of the _freq family: an AcStft analysing int16 PCM as float (/ 32768) at scale 1.0, and an

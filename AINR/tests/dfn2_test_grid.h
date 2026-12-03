@@ -69,11 +69,17 @@
 #define DFN2_N_BINS         ((DFN2_N_FFT) / 2 + 1)
 #define DFN2_HOP_LEN        ((DFN2_N_FFT) / 2)
 
+/* The model of this program's grid: 0 the full model, 1 the mask-only one (DFN2GridSpec.mask_only); a test build passes
+ * -DDFN2_TEST_MASK_ONLY=1 for the mask-only grids. */
+#ifndef DFN2_TEST_MASK_ONLY
+#define DFN2_TEST_MASK_ONLY 0
+#endif
+
 #ifndef DFN2_MASK_LOOKAHEAD
 #define DFN2_MASK_LOOKAHEAD 1
 #endif
 #ifndef DFN2_DF_LOOKAHEAD
-#ifdef DFN2_MASK_ONLY
+#if DFN2_TEST_MASK_ONLY
 #define DFN2_DF_LOOKAHEAD   0
 #else
 #define DFN2_DF_LOOKAHEAD   1
@@ -91,7 +97,7 @@
 #define DFN2_TEST_GRU_ROW_ERB          1
 #define DFN2_TEST_GRU_HIDDEN           256
 #define DFN2_TEST_CONVP_CHANNELS       64
-#ifdef DFN2_MASK_ONLY
+#if DFN2_TEST_MASK_ONLY
 #define DFN2_TEST_GRU_ROWS             3
 #define DFN2_TEST_CONVP_WINDOW         0
 #else
@@ -105,7 +111,7 @@
 
 #define DFN2_DF_HISTORY     (DFN2_DF_ORDER - DFN2_DF_LOOKAHEAD - 1)
 #define DFN2_DF_RING_NOISY  (DFN2_MASK_LOOKAHEAD + DFN2_DF_LOOKAHEAD + 1)
-#ifdef DFN2_MASK_ONLY
+#if DFN2_TEST_MASK_ONLY
 #define DFN2_DF_RING        DFN2_DF_RING_NOISY
 #else
 #define DFN2_DF_RING \
@@ -130,6 +136,7 @@ static inline DFN2GridSpec dfn2_test_grid_spec(void)
         .mask_lookahead = DFN2_MASK_LOOKAHEAD,
         .df_lookahead = DFN2_DF_LOOKAHEAD,
         .frames_per_call = 1,
+        .mask_only = DFN2_TEST_MASK_ONLY,
     };
     return spec;
 }

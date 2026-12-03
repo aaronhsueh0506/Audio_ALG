@@ -19,7 +19,7 @@
 
 typedef struct Row { int sr, fft, n_erb, mask_lookahead, df_lookahead, n; } Row;
 
-#ifdef DFN2_MASK_ONLY
+#if DFN2_TEST_MASK_ONLY
 static const Row ROWS[] = {
     { 48000, 1024, 32, 1, 0, 1 },
     { 16000, 256, 24, 0, 0, 8 },
@@ -52,12 +52,7 @@ static DFN2Grid make_grid(const Row *r) {
     spec.n_erb = r->n_erb;
     spec.df_bins = 96;
     spec.mask_lookahead = r->mask_lookahead;
-#ifdef DFN2_MASK_ONLY
-    spec.df_order = 0;
-#else
-    spec.df_order = 5;
-    spec.df_lookahead = r->df_lookahead;
-#endif
+    dfn2_test_spec_model(&spec, r->df_lookahead);
     spec.frames_per_call = r->n;
     if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(2); }
     return grid;
@@ -88,11 +83,9 @@ static int fill_heads(DFN2PrepostOutputs *out, int t, int kind) {
         if (kind == 1 && i == out->erb_mask_elements / 2) return -1;
     }
     if (kind == 2) out->erb_mask[out->erb_mask_elements / 3] = (float)NAN;
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->coefs_elements; ++i) out->coefs[i] = 0.03f * (float)((i + (size_t)t) % 7) - 0.08f;
     for (i = 0; i < out->alpha_elements; ++i) out->alpha[i] = 0.25f * (float)((t + (int)i) % 4);
     for (i = 0; i < out->df_convp_window_elements; ++i) out->df_convp_window_next[i] = 0.0f;
-#endif
     for (i = 0; i < out->gru_hidden_elements; ++i) out->gru_hidden_next[i] = 0.0f;
     return 0;
 }

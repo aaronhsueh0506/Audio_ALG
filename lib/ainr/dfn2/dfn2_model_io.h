@@ -7,16 +7,16 @@
 extern "C" {
 #endif
 
-/* Layout version of the graph's state tensors (h_gru and, in the full variant, df_convp_history); it does
- * not change with the frames per call, and 4-7 are never reused. -DDFN2_MASK_ONLY (every translation unit)
- * has no df_convp_history and its own version, so a graph of the other kind is refused. */
+/* Layout version of the graph's state tensors (h_gru and, for the full model, df_convp_history); it does
+ * not change with the frames per call, and 4-7 are never reused. The mask-only model (DFN2Grid.mask_only) has no
+ * df_convp_history and its own version, so a graph of the other kind is refused. */
 #define DFN2_MODEL_IO_LAYOUT_VERSION_FULL        8
 #define DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY   9
-#ifndef DFN2_MASK_ONLY
-#define DFN2_MODEL_IO_LAYOUT_VERSION       DFN2_MODEL_IO_LAYOUT_VERSION_FULL
-#else
-#define DFN2_MODEL_IO_LAYOUT_VERSION       DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY
-#endif
+
+static inline unsigned int dfn2_model_io_layout_version(const DFN2Grid *grid)
+{
+    return grid->mask_only ? DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY : DFN2_MODEL_IO_LAYOUT_VERSION_FULL;
+}
 
 /* Heads per call: N = frames_per_call, L = mask_lookahead. The graph reads the newest N + 2 frames t-N-1 .. t and returns heads
  * [t-N+1-L .. t-L] (head i from the three frames from slot i) plus the state; earlier frames read as zero. N == 1 has its first
@@ -42,7 +42,7 @@ typedef struct DFN2ModelIoDescriptor {
     int gru_hidden;
     int encoder_channels;
     int df_pathway_window;
-    int state_tensor_count;        /* 2: h_gru, df_convp_history; 1 with DFN2_MASK_ONLY */
+    int state_tensor_count;        /* 2: h_gru, df_convp_history; 1 for the mask-only model */
 } DFN2ModelIoDescriptor;
 
 /* Fill the external fields for `grid`, zero the interior ones; -1 on NULL or an invalid grid. */
@@ -61,10 +61,8 @@ typedef struct DFN2ModelIOState {
     float *spec_window;    /* [2][input_frames][df_bins] */
     float *gru_hidden;     /* registered recurrent state: NULL and 0 when nothing is registered */
     size_t gru_hidden_elements;
-#ifndef DFN2_MASK_ONLY
-    float *df_convp_window;
+    float *df_convp_window;   /* NULL and 0 for the mask-only model */
     size_t df_convp_window_elements;
-#endif
     void  *block;          /* the carved block, kept for dfn2_model_io_reset() */
     size_t block_bytes;
     unsigned long long feature_frames_seen;
@@ -80,8 +78,8 @@ size_t dfn2_model_io_mem_size(const DFN2Grid *grid);   /* init's block bytes, a 
 
 /* Carve the windows from `block` (16-byte aligned, `bytes` >= dfn2_model_io_mem_size(grid)), zero them and
  * register the recurrent state: borrowed (pointer, count) pairs for h_gru and df_convp_history, all set or
- * all NULL/0 (refused: a pointer with count 0, a count without a pointer, h_gru alone in the full variant,
- * any df_convp_history with DFN2_MASK_ONLY); the buffers are zeroed. Returns 0, or -1 on NULL, an invalid
+ * all NULL/0 (refused: a pointer with count 0, a count without a pointer, h_gru alone for the full model,
+ * any df_convp_history for the mask-only model); the buffers are zeroed. Returns 0, or -1 on NULL, an invalid
  * grid or registration, or a short or misaligned block (header zeroed, no grid; block and buffers
  * untouched). */
 int dfn2_model_io_init(DFN2ModelIOState *state, void *block, size_t bytes,
@@ -94,7 +92,7 @@ unsigned int dfn2_model_io_ready_frames(const DFN2ModelIOState *state);
 
 /* Check the recurrent arrays after the accelerator wrote them in place (element counts; df_convp_history
  * count 0 = absent): 0 when finite, else zeroes them and returns -1. -1 with nothing touched: NULL or empty
- * h_gru, NULL df_convp_history with a count, or any df_convp_history with DFN2_MASK_ONLY. */
+ * h_gru, or a NULL df_convp_history with a count (the mask-only rule is dfn2_model_io_init()'s). */
 int dfn2_model_io_validate_arrays(float *gru_hidden, size_t gru_count,
                                   float *df_convp_history, size_t convp_count);
 

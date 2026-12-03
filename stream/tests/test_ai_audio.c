@@ -1,9 +1,7 @@
 /* The one archive serves every model. Built against the assembled archive with the two customer headers only
  * (stream/Makefile test-models): for each AIAEC model (E2E, HYBRID) and each AINR model (FULL, FULL_L0, LITE) one
  * registered grid runs get_mem_size -> get_graph_info -> init -> blocks until the first job, its heads filled by a
- * stand-in accelerator -> postprocess; NONE and an unknown id are refused by both libraries before the grid is read.
- * argv[1] 1: the lite model is in the archive and runs too; 0 (default): it is a separate archive variant still and must
- * be refused with AINR_ERR_MODEL_ID. */
+ * stand-in accelerator -> postprocess; NONE and an unknown id are refused by both libraries before the grid is read. */
 
 #define _POSIX_C_SOURCE 200112L   /* posix_memalign under -std=c99 */
 #include <stdint.h>
@@ -156,9 +154,7 @@ static void refused_ids(void) {
     }
 }
 
-int main(int argc, char **argv) {
-    const int lite_in_archive = argc > 1 ? atoi(argv[1]) : 0;
-
+int main(void) {
     refused_ids();
     aiaec_model(AIAEC_MODEL_ID_E2E, 16000, 256, "e2e");
     aiaec_model(AIAEC_MODEL_ID_E2E, 48000, 1024, "e2e");
@@ -167,15 +163,7 @@ int main(int argc, char **argv) {
     ainr_model(AINR_MODEL_ID_FULL, 16000, 256, "full");
     ainr_model(AINR_MODEL_ID_FULL, 48000, 1024, "full");
     ainr_model(AINR_MODEL_ID_FULL_L0, 32000, 512, "full_l0");
-    if (lite_in_archive) {
-        ainr_model(AINR_MODEL_ID_LITE, 48000, 1024, "lite");
-    } else {
-        AinrConfig cfg = {0};
-        StreamMemReq req;
-        cfg.sr = 48000; cfg.fft = 1024; cfg.hop_in = 512; cfg.model_id = AINR_MODEL_ID_LITE;
-        CHECK(ainr_get_mem_size(&cfg, &req) == AINR_ERR_MODEL_ID, "lite is not in this archive: must be refused");
-        printf("ainr lite     model %d: not in this archive (refused)\n", (int)AINR_MODEL_ID_LITE);
-    }
+    ainr_model(AINR_MODEL_ID_LITE, 48000, 1024, "lite");
 
     if (g_fail) { printf("test_ai_audio: FAIL (%d)\n", g_fail); return 1; }
     printf("test_ai_audio: PASS (every model id of ainr.h and aiaec.h from one archive)\n");

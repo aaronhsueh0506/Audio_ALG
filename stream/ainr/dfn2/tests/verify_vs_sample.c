@@ -29,18 +29,14 @@ static int shared_fake(long long ghop, int fail_status, DFN2PrepostOutputs *out)
     if (fail_status) return fail_status;   /* writes nothing: mirrors fetch_heads() leaving the NaN prefill */
     for (i = 0; i < out->erb_mask_elements; ++i)
         out->erb_mask[i] = 0.1f + 0.001f * (float)((ghop + (long long)i) % 97);
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->coefs_elements; ++i)
         out->coefs[i] = 0.01f * (float)(((ghop * 7 + (long long)i) % 53) - 26);
     for (i = 0; i < out->alpha_elements; ++i)
         out->alpha[i] = 0.2f;
-#endif
     for (i = 0; i < out->gru_hidden_elements; ++i)
         out->gru_hidden_next[i] = 0.05f * (float)(((ghop + (long long)i) % 41) - 20);
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->df_convp_window_elements; ++i)
         out->df_convp_window_next[i] = 0.02f * (float)(((ghop * 3 + (long long)i) % 31) - 15);
-#endif
     return 0;
 }
 
@@ -150,7 +146,7 @@ static unsigned int board_generation(const BoardDriver *d) {
     return dfn2_prepost_state_generation(d->prepost);
 }
 
-/* ---- comparison run over one grid/variant ---- */
+/* ---- comparison run over one grid/model ---- */
 
 typedef struct Stats {
     long long hops;
@@ -347,16 +343,13 @@ int main(int argc, char **argv) {
 
     memset(&row16k, 0, sizeof(row16k));
     row16k.sample_rate = 16000; row16k.n_fft = 256; row16k.n_erb = 24; row16k.df_bins = 96;
-    row16k.df_order = 5; row16k.mask_lookahead = 0; row16k.df_lookahead = 0; row16k.frames_per_call = 1;
+    row16k.mask_lookahead = 0; row16k.frames_per_call = 1;
+    dfn2_test_spec_model(&row16k, 0);
 
     memset(&row48k, 0, sizeof(row48k));
     row48k.sample_rate = 48000; row48k.n_fft = 1024; row48k.n_erb = 32; row48k.df_bins = 96;
     row48k.mask_lookahead = 1; row48k.frames_per_call = 1;
-#ifdef DFN2_MASK_ONLY
-    row48k.df_order = 0; row48k.df_lookahead = 0;
-#else
-    row48k.df_order = 5; row48k.df_lookahead = 1;
-#endif
+    dfn2_test_spec_model(&row48k, 1);
 
     failures += (run_matrix(&row16k, "16k/256 L0D0", inject_shift, 0, 0.0f) != 0);
     failures += (run_matrix(&row48k, "48k/1024 L1D(0or1)", inject_shift, 0, 0.0f) != 0);

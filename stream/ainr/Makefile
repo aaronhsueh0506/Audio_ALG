@@ -16,14 +16,10 @@ endif
 
 include ../../lib/deps.mk
 
-# MASK_ONLY selects the DFN2 variant ainr.o and dfn2/'s own archive are both built against -- same
-# knob and OBJ_DIR discipline as dfn2/Makefile's (ainr.c has its own #ifdef DFN2_MASK_ONLY catalog).
-MASK_ONLY ?= 0
-override MASK_ONLY := $(strip $(MASK_ONLY))
-$(eval $(call CHECK_01,MASK_ONLY))
-MASK_CPPFLAGS :=
-ifeq ($(MASK_ONLY),1)
-MASK_CPPFLAGS += -DDFN2_MASK_ONLY
+# One archive runs every model (AINR_MODEL_ID_FULL, _LITE, _FULL_L0): cfg->model_id picks it at run time, the lite model
+# through DFN2GridSpec.mask_only of dfn2_grids.h. There is no variant knob.
+ifneq ($(origin MASK_ONLY),undefined)
+$(error MASK_ONLY is gone: one archive runs the full and the mask-only model (DFN2GridSpec.mask_only))
 endif
 
 WERROR ?= 0
@@ -42,16 +38,16 @@ SIMD_CPPFLAGS += -DSIMD_KERNELS_FORCE_SCALAR
 endif
 
 # Forwarded to the dfn2/ sub-make: same shape as pipelines/Makefile's own FWD / stream/aiaec's FWD.
-FWD = BACKEND=$(BACKEND) SIMD=$(SIMD) MASK_ONLY=$(MASK_ONLY) $(TOOLCHAIN_FWD)
+FWD = BACKEND=$(BACKEND) SIMD=$(SIMD) $(TOOLCHAIN_FWD)
 
 BUILD_DIR := build
 override CC_TARGET_SIG := $(TARGET_ABI_SIGNATURE)
-CFG_SIG_PAYLOAD := CC_TARGET_SIG=$(CC_TARGET_SIG) CC=$(CC) AR=$(AR) CFLAGS=$(CFLAGS) LDFLAGS=$(LDFLAGS) SIMD=$(SIMD) SIMD_CPPFLAGS=$(SIMD_CPPFLAGS) MASK_ONLY=$(MASK_ONLY) MASK_CPPFLAGS=$(MASK_CPPFLAGS) BACKEND=$(BACKEND) WERROR=$(WERROR) COMMON_LIB=$(COMMON_LIB)
+CFG_SIG_PAYLOAD := CC_TARGET_SIG=$(CC_TARGET_SIG) CC=$(CC) AR=$(AR) CFLAGS=$(CFLAGS) LDFLAGS=$(LDFLAGS) SIMD=$(SIMD) SIMD_CPPFLAGS=$(SIMD_CPPFLAGS) BACKEND=$(BACKEND) WERROR=$(WERROR) COMMON_LIB=$(COMMON_LIB)
 CFG_SIG := $(shell printf '%s' "$(CFG_SIG_PAYLOAD)" | cksum | cut -d' ' -f1)
-OBJ_DIR := $(BUILD_DIR)/simd$(SIMD)-mask$(MASK_ONLY)-$(CFG_SIG)
+OBJ_DIR := $(BUILD_DIR)/simd$(SIMD)-$(CFG_SIG)
 
-# ainr.c resolves cfg->model_id (the models of this DFN2 variant) -- it lives here, one level above dfn2/,
-# instead of inside its own build. It only needs dfn2/'s headers, never recompiles dfn2's core.
+# ainr.c resolves cfg->model_id -- it lives here, one level above dfn2/, instead of inside its own build. It only needs
+# dfn2/'s headers, never recompiles dfn2's core.
 STREAM_SOURCES := ainr.c
 STREAM_HEADERS := ainr.h dfn2_grids.h graph_io_dfn2.h dfn2/dfn2_stream.h ../../lib/ainr/dfn2/dfn2_grid.h ../common/graph_io.h ../common/stream_mem.h ../common/stream_run.h
 LIB := $(OBJ_DIR)/libainr.a
@@ -71,7 +67,7 @@ print-lib-path:
 	@echo "$(abspath $(LIB))"
 
 print-cflags:
-	@printf '%s\n' "$(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS)"
+	@printf '%s\n' "$(CFLAGS) $(SIMD_CPPFLAGS)"
 
 print-sources:
 	@printf '%s\n' "$(STREAM_SOURCES)"
@@ -84,7 +80,7 @@ _cfg_guard:
 	$(CFG_GUARD_RECIPE)
 
 $(OBJ_DIR)/%.o: %.c $(STREAM_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) -MMD -MP -c -o "$@" "$<"
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -MMD -MP -c -o "$@" "$<"
 
 -include $(LIB_OBJECTS:.o=.d)
 
@@ -92,16 +88,16 @@ COMMON_HEADERS := $(wildcard $(COMMON_DIR)/include/*.h $(COMMON_DIR)/utility/*.h
 
 # dfn2-lib: sub-make dfn2/ for its own archive (same orchestration shape as stream/aiaec's
 # deepvqe-lib/ulcnet-lib and pipelines/Makefile's COMMON_LIB/AEC_LIB/NR_LIB resolution), never
-# recompiling dfn2's core sources into this directory. Resolved lazily inside recipes, not as a
-# top-level := shell call, so a plain `make clean`/`print-cflags` here never triggers a sub-build.
+# recompiling dfn2's core sources into this directory. DFN2_LIB asks dfn2/ for the archive's path the
+# first time a recipe uses it and keeps the answer (not a top-level := shell call, so a plain
+# `make clean`/`print-cflags` here never triggers a sub-make).
 dfn2-lib:
 	+$(MAKE) --no-print-directory -C dfn2 $(FWD) lib
 
-# Host-only ainr.h/ainr.c regression suite (no NPU): compiles ainr.c's own sources directly, same
-# convention dfn2/Makefile used for its own smoke/verify-vs-sample binaries.
-CORE_SOURCES := ../../lib/ainr/dfn2/dfn2_process.c \
-	../../lib/ainr/dfn2/dfn2_model_io.c \
-	../../lib/ainr/dfn2/dfn2_prepost.c
+DFN2_LIB = $(eval DFN2_LIB := $$(shell $$(MAKE) -s --no-print-directory -C dfn2 $$(FWD) print-lib-path))$(DFN2_LIB)
+
+# The host-only ainr.h suites (no NPU) link this directory's archive, the dfn2 archive and audiolib; the library reads
+# no test flag, so only a suite's own source is built per model.
 CORE_HEADERS := ../../lib/ainr/dfn2/dfn2_grid.h \
 	../../lib/ainr/dfn2/dfn2_process.h \
 	../../lib/ainr/dfn2/dfn2_model_io.h \
@@ -112,113 +108,63 @@ CORE_HEADERS := ../../lib/ainr/dfn2/dfn2_grid.h \
 TEST_FIXTURE := tests/ainr_test_fixture.h dfn2/tests/erb_fixture.h ainr_erb_file.h graph_io_dfn2.h \
 	../common/graph_io.h ../common/stream_check.h ../common/tests/stream_test_work.h
 
-AINR_TEST_BIN := $(OBJ_DIR)/test_ainr_dfn2
-AINR_TEST_SOURCES := tests/test_ainr_dfn2.c $(CORE_SOURCES) dfn2/dfn2_stream.c ainr.c
+TEST_DEPS := $(LIB) dfn2-lib $(TEST_FIXTURE) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS)
 
-$(AINR_TEST_BIN): $(AINR_TEST_SOURCES) $(TEST_FIXTURE) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-ifeq ($(MASK_ONLY),1)
-	$(error test-ainr-dfn2 is full-variant only (needs real catalog grids to cross-check against \
-dfn2_stream_* directly) -- run with MASK_ONLY=0, or use test-link-only-ainr which already covers \
-the lite build, or dfn2/Makefile's own test-variant-guard)
-endif
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) \
-		$(AINR_TEST_SOURCES) "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$@"
-
-test-ainr-dfn2: $(AINR_TEST_BIN)
-	"$(AINR_TEST_BIN)"
-
-# Host-only regression suite for the "_freq" family against the PCM family (tests/test_ainr_freq.c's own
-# top comment) -- same build shape as test-ainr-dfn2 above (full-variant only, same reason: needs real
-# catalog grids to cross-check against).
-AINR_FREQ_TEST_BIN := $(OBJ_DIR)/test_ainr_freq
-AINR_FREQ_TEST_SOURCES := tests/test_ainr_freq.c $(CORE_SOURCES) dfn2/dfn2_stream.c ainr.c
-
-$(AINR_FREQ_TEST_BIN): $(AINR_FREQ_TEST_SOURCES) $(TEST_FIXTURE) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-ifeq ($(MASK_ONLY),1)
-	$(error test-ainr-freq is full-variant only (needs real catalog grids to cross-check \
-against) -- run with MASK_ONLY=0)
-endif
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) \
-		$(AINR_FREQ_TEST_SOURCES) "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$@"
-
-test-ainr-freq: $(AINR_FREQ_TEST_BIN)
-	"$(AINR_FREQ_TEST_BIN)"
-
-# Variant-agnostic host suites (they pick the full or the lite grids by DFN2_MASK_ONLY): the
-# stream latency through both families (test_ainr_latency.c) and the other single-purpose suites below.
-GENERIC_TEST_SOURCES := $(CORE_SOURCES) dfn2/dfn2_stream.c ainr.c
-
-define GENERIC_TEST_RULE
-$$(OBJ_DIR)/$(1): tests/$(1).c $$(TEST_FIXTURE) $$(GENERIC_TEST_SOURCES) $$(CORE_HEADERS) $$(STREAM_HEADERS) $$(COMMON_LIB) $$(COMMON_HEADERS) | _cfg_guard
-	$$(CC) $$(CFLAGS) $$(SIMD_CPPFLAGS) $$(MASK_CPPFLAGS) tests/$(1).c $$(GENERIC_TEST_SOURCES) \
-		"$$(COMMON_LIB)" $$(LDFLAGS) -lm -o "$$@"
+# A suite built and run once: $(1) binary, $(2) its source under tests/, $(3) extra compile flags (the configs' model id,
+# -DAINR_TEST_MODEL_ID=<AINR_MODEL_ID_*>; the fixture's default is AINR_MODEL_ID_FULL), $(4) extra sources (test-only
+# helpers that are in no archive).
+define RUN_ONE
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(3) tests/$(2) $(4) "$(LIB)" "$(DFN2_LIB)" "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$(OBJ_DIR)/$(1)"
+	"$(OBJ_DIR)/$(1)"
 endef
-$(eval $(call GENERIC_TEST_RULE,test_ainr_latency))
-$(eval $(call GENERIC_TEST_RULE,test_ainr_freq_nonfinite))
-$(eval $(call GENERIC_TEST_RULE,test_ainr_state_generation))
-$(eval $(call GENERIC_TEST_RULE,test_ainr_pool_gates))
-$(eval $(call GENERIC_TEST_RULE,test_ainr_atten_lim))
 
-test-ainr-latency: $(OBJ_DIR)/test_ainr_latency
-	"$(OBJ_DIR)/test_ainr_latency"
+# test-ainr-dfn2, test-ainr-freq: ainr.h against dfn2_stream_* driven directly on the full model's real catalog grids.
+test-ainr-dfn2: tests/test_ainr_dfn2.c $(TEST_DEPS) | _cfg_guard
+	$(call RUN_ONE,test_ainr_dfn2,test_ainr_dfn2.c,,)
 
-test-ainr-freq-nonfinite: $(OBJ_DIR)/test_ainr_freq_nonfinite
-	"$(OBJ_DIR)/test_ainr_freq_nonfinite"
+test-ainr-freq: tests/test_ainr_freq.c $(TEST_DEPS) | _cfg_guard
+	$(call RUN_ONE,test_ainr_freq,test_ainr_freq.c,,)
 
-test-ainr-state-generation: $(OBJ_DIR)/test_ainr_state_generation
-	"$(OBJ_DIR)/test_ainr_state_generation"
-
-test-ainr-pool-gates: $(OBJ_DIR)/test_ainr_pool_gates
-	"$(OBJ_DIR)/test_ainr_pool_gates"
-
-test-ainr-atten-lim: $(OBJ_DIR)/test_ainr_atten_lim
-	"$(OBJ_DIR)/test_ainr_atten_lim"
+# The per-model suites run for the full model (the fixture's default) and the lite one.
+define RUN_FULL_AND_LITE
+$(1): tests/$(2) $(TEST_DEPS) | _cfg_guard
+	$$(call RUN_ONE,$(2:.c=)_full,$(2),,)
+	$$(call RUN_ONE,$(2:.c=)_lite,$(2),-DAINR_TEST_MODEL_ID=AINR_MODEL_ID_LITE,)
+endef
+$(eval $(call RUN_FULL_AND_LITE,test-ainr-latency,test_ainr_latency.c))
+$(eval $(call RUN_FULL_AND_LITE,test-ainr-freq-nonfinite,test_ainr_freq_nonfinite.c))
+$(eval $(call RUN_FULL_AND_LITE,test-ainr-state-generation,test_ainr_state_generation.c))
+$(eval $(call RUN_FULL_AND_LITE,test-ainr-pool-gates,test_ainr_pool_gates.c))
+$(eval $(call RUN_FULL_AND_LITE,test-ainr-atten-lim,test_ainr_atten_lim.c))
 
 # test-ainr-blocks: the mask_lookahead 0 model (AINR_MODEL_ID_FULL_L0, the configs' model id): the block stream of every
-# N > 1 row against the N == 1 stream. Full variant only.
-test-ainr-blocks: tests/test_ainr_blocks.c $(TEST_FIXTURE) $(GENERIC_TEST_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-ifeq ($(MASK_ONLY),1)
-	$(error test-ainr-blocks is full-variant only (the mask_lookahead 0 model has no lite build); run with MASK_ONLY=0)
-endif
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) -DAINR_TEST_MODEL_ID=AINR_MODEL_ID_FULL_L0 tests/test_ainr_blocks.c \
-		$(GENERIC_TEST_SOURCES) "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$(OBJ_DIR)/test_ainr_blocks"
-	"$(OBJ_DIR)/test_ainr_blocks"
+# N > 1 row against the N == 1 stream.
+test-ainr-blocks: tests/test_ainr_blocks.c $(TEST_DEPS) | _cfg_guard
+	$(call RUN_ONE,test_ainr_blocks,test_ainr_blocks.c,-DAINR_TEST_MODEL_ID=AINR_MODEL_ID_FULL_L0,)
 
-# work-dumper: builds tests/dump_work.c for this variant (EXTRA_CFLAGS=-DAINR_TEST_MODEL_ID=<AINR_MODEL_ID_* of ainr.h>
-# for another model of it) and prints the binary path. It prints the grid's lookaheads, the graph info status and the StreamWork views
-# (counts, shapes, element counts) of one config from real preprocess calls, for the Python pins to compare against
-# the exporter.
-$(OBJ_DIR)/dump_work: tests/dump_work.c $(TEST_FIXTURE) $(GENERIC_TEST_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) tests/dump_work.c $(GENERIC_TEST_SOURCES) \
-		"$(COMMON_LIB)" $(LDFLAGS) -lm -o "$@"
+# work-dumper: builds tests/dump_work.c (EXTRA_CFLAGS=-DAINR_TEST_MODEL_ID=<AINR_MODEL_ID_* of ainr.h> for a model other
+# than the full one) and prints the binary path. It prints the grid's lookaheads, the graph info status and the
+# StreamWork views (counts, shapes, element counts) of one config from real preprocess calls, for the Python pins to
+# compare against the exporter.
+$(OBJ_DIR)/dump_work: tests/dump_work.c $(TEST_DEPS) | _cfg_guard
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) tests/dump_work.c "$(LIB)" "$(DFN2_LIB)" "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$@"
 
 work-dumper: $(OBJ_DIR)/dump_work
 	@echo "$(abspath $(OBJ_DIR))/dump_work"
 
-# test-ainr-model-id: cfg->model_id picks the model at run time (tests/test_ainr_model_id.c): NONE, an unknown id and the
-# other variant's ids are refused by every entry before the grid is read; each model of this variant resolves its grids
-# (every N 1..64 sized, the table's rows initialised with their graph, the others AINR_ERR_NO_GRAPH, N = 65 refused).
-test-ainr-model-id: tests/test_ainr_model_id.c $(TEST_FIXTURE) $(GENERIC_TEST_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) tests/test_ainr_model_id.c $(GENERIC_TEST_SOURCES) "$(COMMON_LIB)" \
-	    $(LDFLAGS) -lm -o "$(OBJ_DIR)/test_ainr_model_id"
-	"$(OBJ_DIR)/test_ainr_model_id"
+# test-ainr-model-id: cfg->model_id picks the model at run time (tests/test_ainr_model_id.c): NONE and an unknown id are
+# refused by every entry before the grid is read; each of the three models resolves its grids (every N 1..64 sized, the
+# table's rows initialised with their graph and head count, the others AINR_ERR_NO_GRAPH, N = 65 refused).
+test-ainr-model-id: tests/test_ainr_model_id.c $(TEST_DEPS) | _cfg_guard
+	$(call RUN_ONE,test_ainr_model_id,test_ainr_model_id.c,,)
 
 # test-ainr-graph-io: the DFN2 graph rows (graph_io_dfn2.h) against ainr_get_graph_info() of their model and the
-# StreamWork of real preprocess calls (tests/test_ainr_graph_io.c): this variant's first model, and for the full build also
-# the mask_lookahead 0 model (AINR_MODEL_ID_FULL_L0), which owns the 32 kHz and the 48 kHz mask_lookahead 0 rows.
-# stream_check_work() links ../common/stream_check.c (never in the archive).
-ifeq ($(MASK_ONLY),1)
-GRAPH_IO_EXTRA_SPECS :=
-else
-GRAPH_IO_EXTRA_SPECS := "1 -DAINR_TEST_MODEL_ID=AINR_MODEL_ID_FULL_L0"
-endif
-test-ainr-graph-io: tests/test_ainr_graph_io.c $(TEST_FIXTURE) $(GENERIC_TEST_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	@set -e; for spec in "0 " $(GRAPH_IO_EXTRA_SPECS); do \
-	  set -- $$spec; tag=$$1; shift; \
-	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) "$$@" tests/test_ainr_graph_io.c $(GENERIC_TEST_SOURCES) \
-	    ../common/stream_check.c "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$(OBJ_DIR)/test_ainr_graph_io_$$tag"; \
-	  "$(OBJ_DIR)/test_ainr_graph_io_$$tag"; \
-	done
+# StreamWork of real preprocess calls (tests/test_ainr_graph_io.c), once per model. stream_check_work() links
+# ../common/stream_check.c (never in the archive).
+test-ainr-graph-io: tests/test_ainr_graph_io.c ../common/stream_check.c $(TEST_DEPS) | _cfg_guard
+	$(call RUN_ONE,test_ainr_graph_io_full,test_ainr_graph_io.c,-DAINR_TEST_MODEL_ID=AINR_MODEL_ID_FULL,../common/stream_check.c)
+	$(call RUN_ONE,test_ainr_graph_io_full_l0,test_ainr_graph_io.c,-DAINR_TEST_MODEL_ID=AINR_MODEL_ID_FULL_L0,../common/stream_check.c)
+	$(call RUN_ONE,test_ainr_graph_io_lite,test_ainr_graph_io.c,-DAINR_TEST_MODEL_ID=AINR_MODEL_ID_LITE,../common/stream_check.c)
 
 # graph-io-dumper: tests/dump_graph_io.c prints the rows of graph_io_dfn2.h and the tables' layout constants;
 # the Python pin AINR/tests/test_dfn2_port_order.py compares them with a fresh export. Prints the binary path.
@@ -228,51 +174,29 @@ $(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_dfn2.h ../common/graph_
 graph-io-dumper: $(OBJ_DIR)/dump_graph_io
 	@echo "$(abspath $(OBJ_DIR))/dump_graph_io"
 
-# test-link-only-ainr: builds BOTH full and mask-only dfn2/ archives (sub-make, as ainr.c is built here), then
-# links tests/link_only_ainr.c -- which #includes ONLY ainr.h -- against each; both must complete a real round trip.
+# test-link-only-ainr: links tests/link_only_ainr.c -- which #includes ONLY ainr.h -- against the built libainr.a and
+# libdfn2_stream.a, once for the full model and once for the lite one (-DAINR_TEST_EXPECT_LITE); both complete a real
+# round trip from the one archive, which exports ainr_* and no checker.
 AINR_SYMBOLS := ainr_get_mem_size ainr_get_graph_info ainr_init ainr_get_mem_size_freq ainr_init_freq
 
-test-link-only-ainr:
-	@$(MAKE) --no-print-directory -C dfn2 MASK_ONLY=0 SIMD=$(SIMD) $(TOOLCHAIN_FWD) lib >/dev/null
-	@$(MAKE) --no-print-directory -C dfn2 MASK_ONLY=1 SIMD=$(SIMD) $(TOOLCHAIN_FWD) lib >/dev/null
-	@$(MAKE) --no-print-directory MASK_ONLY=0 SIMD=$(SIMD) $(TOOLCHAIN_FWD) lib >/dev/null
-	@$(MAKE) --no-print-directory MASK_ONLY=1 SIMD=$(SIMD) $(TOOLCHAIN_FWD) lib >/dev/null
-	@full_dfn2_lib="$$($(MAKE) -s --no-print-directory -C dfn2 MASK_ONLY=0 SIMD=$(SIMD) $(TOOLCHAIN_FWD) print-lib-path)"; \
-	lite_dfn2_lib="$$($(MAKE) -s --no-print-directory -C dfn2 MASK_ONLY=1 SIMD=$(SIMD) $(TOOLCHAIN_FWD) print-lib-path)"; \
-	full_ainr_lib="$$($(MAKE) -s --no-print-directory MASK_ONLY=0 SIMD=$(SIMD) $(TOOLCHAIN_FWD) print-lib-path)"; \
-	full_cflags="$$($(MAKE) -s --no-print-directory MASK_ONLY=0 SIMD=$(SIMD) $(TOOLCHAIN_FWD) print-cflags)"; \
-	lite_ainr_lib="$$($(MAKE) -s --no-print-directory MASK_ONLY=1 SIMD=$(SIMD) $(TOOLCHAIN_FWD) print-lib-path)"; \
-	lite_cflags="$$($(MAKE) -s --no-print-directory MASK_ONLY=1 SIMD=$(SIMD) $(TOOLCHAIN_FWD) print-cflags)"; \
-	test -n "$$full_ainr_lib" && test -n "$$lite_ainr_lib" || { echo "FAIL: print-lib-path returned nothing" >&2; exit 1; }; \
-	full_obj="$$(dirname "$$full_ainr_lib")"; lite_obj="$$(dirname "$$lite_ainr_lib")"; \
-	$(CC) $$full_cflags tests/link_only_ainr.c "$$full_ainr_lib" "$$full_dfn2_lib" "$(COMMON_LIB)" -lm \
-	     -o "$$full_obj/link_only_ainr_full" || exit 1; \
-	"$$full_obj/link_only_ainr_full" || exit 1; \
-	$(CC) $$lite_cflags -DAINR_TEST_EXPECT_LITE tests/link_only_ainr.c "$$lite_ainr_lib" "$$lite_dfn2_lib" "$(COMMON_LIB)" -lm \
-	     -o "$$lite_obj/link_only_ainr_lite" || exit 1; \
-	"$$lite_obj/link_only_ainr_lite" || exit 1; \
-	for lib in "$$full_ainr_lib" "$$lite_ainr_lib"; do \
-	  for sym in $(AINR_SYMBOLS); do \
-	    nm "$$lib" 2>/dev/null | grep -Eq " T _?$$sym$$" || { echo "FAIL: $$sym not exported by $$lib" >&2; exit 1; }; \
-	  done; \
-	  if nm "$$lib" 2>/dev/null | grep -Eq " [Tt] _?stream_check_(ports|work)$$"; then \
-	    echo "FAIL: $$lib carries the debug checker (libstream_check.a)" >&2; exit 1; fi; \
+test-link-only-ainr: tests/link_only_ainr.c $(LIB) dfn2-lib
+	@for model in "full:" "lite:-DAINR_TEST_EXPECT_LITE"; do \
+	  tag="$${model%%:*}"; def="$${model#*:}"; \
+	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $$def tests/link_only_ainr.c "$(LIB)" "$(DFN2_LIB)" "$(COMMON_LIB)" -lm \
+	     -o "$(OBJ_DIR)/link_only_ainr_$$tag" || exit 1; \
+	  "$(OBJ_DIR)/link_only_ainr_$$tag" || exit 1; \
 	done; \
-	echo "test-link-only-ainr: PASS (both archives export ainr_* and behave as documented)"
+	for sym in $(AINR_SYMBOLS); do \
+	  nm "$(LIB)" 2>/dev/null | grep -Eq " T _?$$sym$$" || { echo "FAIL: $$sym not exported by $(LIB)" >&2; exit 1; }; \
+	done; \
+	if nm "$(LIB)" 2>/dev/null | grep -Eq " [Tt] _?stream_check_(ports|work)$$"; then \
+	  echo "FAIL: $(LIB) carries the debug checker (libstream_check.a)" >&2; exit 1; fi; \
+	echo "test-link-only-ainr: PASS (the archive exports ainr_* and runs both models as documented)"
 
-# test-ainr-dfn2 needs real catalog grids to cross-check against dfn2_stream_* directly and is
-# full-variant only (see its own $(error) guard above) -- the lite build skips it here rather than
-# aborting the whole composite target (test-link-only-ainr always builds/exercises both variants
-# internally regardless of this directory's own MASK_ONLY).
-ifeq ($(MASK_ONLY),1)
-test: test-ainr-latency test-ainr-freq-nonfinite test-ainr-state-generation test-ainr-pool-gates test-ainr-atten-lim \
-	test-ainr-model-id test-ainr-graph-io test-link-only-ainr
-else
 test: test-ainr-dfn2 test-ainr-freq test-ainr-latency test-ainr-blocks test-ainr-freq-nonfinite \
 	test-ainr-state-generation test-ainr-pool-gates test-ainr-atten-lim test-ainr-model-id test-ainr-graph-io test-link-only-ainr
-endif
 
-# audit-no-stdio: $(LIB) (this MASK_ONLY variant) has no undefined stdio reference; recipe in lib/deps.mk.
+# audit-no-stdio: $(LIB) has no undefined stdio reference; recipe in lib/deps.mk.
 audit-no-stdio: $(LIB)
 	$(AUDIT_NO_STDIO_RECIPE)
 

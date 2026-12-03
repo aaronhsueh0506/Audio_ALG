@@ -5,7 +5,7 @@
 ## 模型選擇
 
 - 模型由呼叫端在 `AinrConfig.model_id` 指定（`ainr.h` 的巨集；標頭不出現模型名稱）；`AINR_MODEL_ID_NONE`（0）與未知值在每個入口（`ainr_get_mem_size()`／`ainr_get_graph_info()`／`ainr_init()`，兩個 family）都回 `AINR_ERR_MODEL_ID`，沒有預設模型。`AinrGraphInfo.model_id` 回報同一個值。
-- 沒有產品標頭與編譯期綁定（`ainr_product.h`、`AINR_PRODUCT_MODEL_ID` 已移除）。archive 仍分 full／lite 兩個 DFN2 變體（`DFN2_MASK_ONLY`，`make -C stream/ainr MASK_ONLY=1 lib` 為 lite）：full archive 服務 ID 1、3，lite archive 服務 ID 2，另一個變體的 ID 同樣回 `AINR_ERR_MODEL_ID`。
+- 沒有產品標頭與編譯期綁定（`ainr_product.h`、`AINR_PRODUCT_MODEL_ID` 已移除）。一個 `libainr.a`（與一個 `libdfn2_stream.a`）服務三個模型：lite 是 mask-only 模型，由 `DFN2GridSpec.mask_only = 1` 在執行期選定（`dfn2_grids.h` 的 lite 列），不是建置開關。`AINR_ERR_MODEL_ID` 只對 `AINR_MODEL_ID_NONE` 與未知值回。
 
 | ID 常數 | 值 | 模型 |
 |---|---:|---|
@@ -13,7 +13,7 @@
 | `AINR_MODEL_ID_LITE` | 2 | lite（mask-only），48 kHz 的 mask_lookahead 1 |
 | `AINR_MODEL_ID_FULL_L0` | 3 | full，所有 grid 的 mask_lookahead 0 |
 
-ID 數值在發布紀錄指定正式值之前是暫定。量化資料夾不是函式庫的選擇，由 sample 的 `SAMPLE_MODEL_DIR` 決定；sample 以 `SAMPLE_MODEL_ID`（數字，可用 `-D` 覆蓋）填 `cfg.model_id`。`make -C stream/ainr test-ainr-model-id`（`MASK_ONLY=0` 與 `1` 各跑一次）涵蓋模型選擇：NONE、未知值與另一個 variant 的 ID 全部回 `AINR_ERR_MODEL_ID`，本 variant 的每個模型解析自己的 grid。
+ID 數值在發布紀錄指定正式值之前是暫定。量化資料夾不是函式庫的選擇，由 sample 的 `SAMPLE_MODEL_DIR` 決定；sample 以 `SAMPLE_MODEL_ID`（數字，可用 `-D` 覆蓋）填 `cfg.model_id`。`make -C stream/ainr test-ainr-model-id` 涵蓋模型選擇：NONE 與未知值回 `AINR_ERR_MODEL_ID`，三個模型各自解析自己的 grid。
 
 ## Grid 表的模型欄位
 
@@ -42,8 +42,10 @@ N>1 在任何 mask lookahead 都可用：full 的 48 kHz／1024 有 N = 1、2 �
 ## 驗收入口
 
 ```sh
-make -C stream/ainr test                 # full：dfn2、freq、latency、blocks、freq-nonfinite、state-generation、pool-gates、atten-lim、model-id、graph-io、link-only
-make -C stream/ainr MASK_ONLY=1 test     # lite：同上，去掉 dfn2 與 freq
+make -C stream/ainr test                 # dfn2、freq、latency、blocks、freq-nonfinite、state-generation、pool-gates、atten-lim、model-id、graph-io、link-only
+make -C stream test                      # 單一 libai_audio.a：兩個標頭的每個模型 ID
 ```
+
+`make -C stream/ainr test` 是單一命令：各模型的測項對 full 與 lite（`-DAINR_TEST_MODEL_ID=AINR_MODEL_ID_LITE`）各跑一次，`test-ainr-graph-io` 跑三個 ID，`test-link-only-ainr` 連結同一個 archive 並跑 full 與 lite。
 
 這些測項以主機與替身加速器執行，不涉及正式 graph、SDK 或目標板。

@@ -46,7 +46,7 @@ check over the state itself: a null argument returns `-1`, and a non-finite
 element zeroes the two arrays and returns `-1` (`dfn2_model_io_validate_state()`
 also advances `dfn2_model_io_state_generation()`). A finite but partial or mixed
 accelerator write is not detectable. The exported metadata carries
-`state_layout_version`, kept numerically equal to `DFN2_MODEL_IO_LAYOUT_VERSION`
+`state_layout_version`, kept numerically equal to `DFN2_MODEL_IO_LAYOUT_VERSION_FULL`
 in that header, so an integrator can refuse a graph whose state layout no longer
 matches the struct it allocated. `inference.py calib --frames N` captures `N`
 streaming invocations with real non-zero state. `calibrate_norm_init.py` is a

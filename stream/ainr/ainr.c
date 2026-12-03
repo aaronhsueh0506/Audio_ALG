@@ -1,6 +1,7 @@
 /* ainr.h implementation: a block-level (hop_in samples per call) wrapper over dfn2_stream's hop entries (N == 1) and
- * packet entries (N > 1). cfg->model_id (AINR_MODEL_ID_*) picks the model; its grid comes from dfn2_grids.h, its graphs
- * from graph_io_dfn2.h; the ERB tables are the caller's, and the library reads no file. */
+ * packet entries (N > 1). cfg->model_id (AINR_MODEL_ID_*) picks the model, all in one archive; its grid comes from
+ * dfn2_grids.h (mask_only for the lite model), its graphs from graph_io_dfn2.h; the ERB tables are the caller's, and the
+ * library reads no file. */
 
 #include "ainr.h"
 
@@ -12,24 +13,6 @@
 #include "dfn2_stream.h"
 #include "graph_io_dfn2.h"
 #include "stream_mem.h"
-
-/* Every model_id this archive variant (full or mask-only, the DFN2 lib's compile-time switch) runs; a config naming the
- * other variant's model, AINR_MODEL_ID_NONE or an unknown value gets AINR_ERR_MODEL_ID from every entry. */
-#ifdef DFN2_MASK_ONLY
-static const int AINR_BUILD_VARIANT_MODEL_IDS[] = { AINR_MODEL_ID_LITE };
-#else
-static const int AINR_BUILD_VARIANT_MODEL_IDS[] = { AINR_MODEL_ID_FULL, AINR_MODEL_ID_FULL_L0 };
-#endif
-#define AINR_BUILD_VARIANT_MODEL_IDS_ROWS \
-    ((int)(sizeof(AINR_BUILD_VARIANT_MODEL_IDS) / sizeof(AINR_BUILD_VARIANT_MODEL_IDS[0])))
-
-static int ainr_model_id_in_build(int model_id)
-{
-    int i;
-    for (i = 0; i < AINR_BUILD_VARIANT_MODEL_IDS_ROWS; ++i)
-        if (AINR_BUILD_VARIANT_MODEL_IDS[i] == model_id) return 1;
-    return 0;
-}
 
 /* The recurrent state is never host-registered: the accelerator owns it, so StreamWork lists only the
  * per-hop tensors (erb and spec windows in; mask, coefs, alpha out). */
@@ -50,7 +33,7 @@ struct AinrFreqCtx { AinrCore core; };
 
 typedef enum AinrFamily { AINR_FAMILY_PCM = 0, AINR_FAMILY_FREQ } AinrFamily;
 
-/* cfg to the model's grid and N. Order: cfg->model_id is a model of this archive variant; a grid for (sr, fft);
+/* cfg to the model's grid and N. Order: cfg->model_id names a model; a grid for (sr, fft);
  * hop_in divisibility; N within DFN2_MODEL_MAX_FRAMES_PER_CALL. Which N has a graph is ainr_get_graph_info()'s. */
 static int ainr_resolve(const AinrConfig *cfg, DFN2Grid *grid, int *n_out)
 {
@@ -59,7 +42,7 @@ static int ainr_resolve(const AinrConfig *cfg, DFN2Grid *grid, int *n_out)
     int model_hop, n;
 
     if (!cfg || !grid || !n_out) return AINR_ERR_NULL;
-    if (!ainr_model_id_in_build(cfg->model_id)) return AINR_ERR_MODEL_ID;
+    if (!dfn2_grids_has_model(cfg->model_id)) return AINR_ERR_MODEL_ID;   /* NONE or an unknown id: before the grid */
     row = dfn2_grids_find(cfg->model_id, cfg->sr, cfg->fft);
     if (!row) return AINR_ERR_GRID;
 
@@ -167,7 +150,8 @@ int ainr_get_graph_info(const AinrConfig *cfg, AinrGraphInfo *info)
     rc = ainr_resolve(cfg, &grid, &n);
     if (rc == AINR_OK) rc = ainr_mem_size_resolved(AINR_FAMILY_PCM, n, &grid, &req);   /* the sizing call's refusals */
     if (rc != AINR_OK) return rc;
-    row = graph_io_dfn2_lookup(GRAPH_IO_DFN2_PRODUCT, cfg->sr, cfg->fft, n, grid.mask_lookahead);
+    row = graph_io_dfn2_lookup(grid.mask_only ? GRAPH_IO_DFN2_LITE : GRAPH_IO_DFN2_FULL, cfg->sr, cfg->fft, n,
+                               grid.mask_lookahead);
     if (!row || graph_io_expand(&row->row, &g) != GRAPH_IO_OK) return AINR_ERR_NO_GRAPH;
     info->file = g.file;
     info->model_id = cfg->model_id;
@@ -286,6 +270,7 @@ static void ainr_fill_work(const DFN2Grid *grid, const DFN2PrepostInputs *in,
     StreamTensorIn *ti = work->inputs;
     StreamTensorOut *to = work->outputs;
 
+    memset(work, 0, sizeof(*work));   /* the entries past the counts are zero (the lite model's outputs[1], [2]) */
     ti[0].data = in->erb_window;
     ti[0].elements = in->erb_window_elements;
     ti[0].w = (unsigned int)grid->n_erb;
@@ -309,24 +294,24 @@ static void ainr_fill_work(const DFN2Grid *grid, const DFN2PrepostInputs *in,
     to[0].b = 1u;
     work->output_count = 1;
 
-#ifndef DFN2_MASK_ONLY
-    /* (B, T, df_bins, df_order * 2) of the exported graph, innermost first. */
-    to[1].data = out->coefs;
-    to[1].elements = out->coefs_elements;
-    to[1].w = (unsigned int)grid->df_order * 2u;
-    to[1].h = (unsigned int)grid->df_bins;
-    to[1].c = (unsigned int)grid->frames_per_call;
-    to[1].b = 1u;
+    if (!grid->mask_only) {   /* the full model's deep-filter heads */
+        /* (B, T, df_bins, df_order * 2) of the exported graph, innermost first. */
+        to[1].data = out->coefs;
+        to[1].elements = out->coefs_elements;
+        to[1].w = (unsigned int)grid->df_order * 2u;
+        to[1].h = (unsigned int)grid->df_bins;
+        to[1].c = (unsigned int)grid->frames_per_call;
+        to[1].b = 1u;
 
-    /* (B, T, 1) of the exported graph. */
-    to[2].data = out->alpha;
-    to[2].elements = out->alpha_elements;
-    to[2].w = 1u;
-    to[2].h = (unsigned int)grid->frames_per_call;
-    to[2].c = 1u;
-    to[2].b = 1u;
-    work->output_count = 3;
-#endif
+        /* (B, T, 1) of the exported graph. */
+        to[2].data = out->alpha;
+        to[2].elements = out->alpha_elements;
+        to[2].w = 1u;
+        to[2].h = (unsigned int)grid->frames_per_call;
+        to[2].c = 1u;
+        to[2].b = 1u;
+        work->output_count = 3;
+    }
 
     work->state_generation = generation;
 }
@@ -466,7 +451,7 @@ const char *ainr_status_text(int code)
     switch (code) {
     case AINR_OK: return "ok";
     case AINR_ERR_NULL: return "null argument";
-    case AINR_ERR_MODEL_ID: return "model_id is AINR_MODEL_ID_NONE, no model of this library, or not of this archive variant";
+    case AINR_ERR_MODEL_ID: return "model_id is AINR_MODEL_ID_NONE or no model of this library";
     case AINR_ERR_GRID: return "no grid of the model for (sr, fft)";
     case AINR_ERR_IN_HOP: return "hop_in is not a positive multiple of model_hop";
     case AINR_ERR_FRAMES_PER_CALL: return "frames per call (hop_in / model_hop) beyond the model's maximum";

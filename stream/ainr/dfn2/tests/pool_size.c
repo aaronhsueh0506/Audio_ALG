@@ -34,9 +34,9 @@ typedef struct Row {
     uint64_t pcm_hash_neon;               /* 0: same as pcm_hash */
 } Row;
 
-#ifdef DFN2_MASK_ONLY
+#if DFN2_TEST_MASK_ONLY
 static const Row ROWS[] = {
-    { 48000, 1024, 32, 1, 0, 1, 91408, 144112, 23888, 0xa46d74b9f5cac26eull, 0 },
+    { 48000, 1024, 32, 1, 0, 1, 91520, 144224, 24000, 0xa46d74b9f5cac26eull, 0 },
 };
 #else
 static const Row ROWS[] = {
@@ -59,14 +59,10 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n) {
 static void fake_heads(DFN2PrepostOutputs *out, int hop_idx) {
     size_t i;
     for (i = 0; i < out->erb_mask_elements; ++i) out->erb_mask[i] = 0.1f + 0.01f * (float)((i + (size_t)hop_idx) % 7);
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->coefs_elements; ++i) out->coefs[i] = 0.02f * (float)((i + (size_t)hop_idx) % 5) - 0.05f;
     for (i = 0; i < out->alpha_elements; ++i) out->alpha[i] = 0.3f;
-#endif
     for (i = 0; i < out->gru_hidden_elements; ++i) out->gru_hidden_next[i] = 0.0f;
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->df_convp_window_elements; ++i) out->df_convp_window_next[i] = 0.0f;
-#endif
 }
 
 static DFN2StreamConfig make_cfg(const Row *r, const float *fwd, const float *inv) {
@@ -78,13 +74,8 @@ static DFN2StreamConfig make_cfg(const Row *r, const float *fwd, const float *in
     spec.n_fft = r->fft;
     spec.n_erb = r->n_erb;
     spec.df_bins = 96;
-#ifdef DFN2_MASK_ONLY
-    spec.df_order = 0;
-#else
-    spec.df_order = 5;
-#endif
+    dfn2_test_spec_model(&spec, r->df_lookahead);
     spec.mask_lookahead = r->mask_lookahead;
-    spec.df_lookahead = r->df_lookahead;
     spec.frames_per_call = r->n;
     if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(1); }
     memset(&cfg, 0, sizeof(cfg));

@@ -22,13 +22,7 @@ static DFN2Grid make_grid(void) {
     spec.n_fft = 1024;
     spec.n_erb = 32;
     spec.df_bins = 96;
-#ifdef DFN2_MASK_ONLY
-    spec.df_order = 0;
-    spec.df_lookahead = 0;
-#else
-    spec.df_order = 5;
-    spec.df_lookahead = 1;
-#endif
+    dfn2_test_spec_model(&spec, 1);
     spec.mask_lookahead = 1;
     spec.frames_per_call = 1;
     if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(1); }
@@ -38,21 +32,17 @@ static DFN2Grid make_grid(void) {
 static int zero_accel(DFN2PrepostOutputs *out) {
     size_t i;
     for (i = 0; i < out->erb_mask_elements; ++i) out->erb_mask[i] = 0.3f;
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->coefs_elements; ++i) out->coefs[i] = 0.0f;
     for (i = 0; i < out->alpha_elements; ++i) out->alpha[i] = 0.0f;
-#endif
     for (i = 0; i < out->gru_hidden_elements; ++i) out->gru_hidden_next[i] = 0.0f;
-#ifndef DFN2_MASK_ONLY
     for (i = 0; i < out->df_convp_window_elements; ++i) out->df_convp_window_next[i] = 0.0f;
-#endif
     return 0;
 }
 
 /* The fb_*.bin of the grid (header n_bins_hdr / n_erb_hdr, bin-major tables) with `trailing` zero bytes appended and,
  * when at < elems, fwd[at] replaced by value; `keep` floats of the forward table only when keep < elems (truncated). */
-static void write_variant(const char *path, int n_bins_hdr, int n_erb_hdr, const float *fwd, const float *inv_bin,
-                          size_t elems, size_t trailing, size_t at, float value, size_t keep) {
+static void write_erb_file(const char *path, int n_bins_hdr, int n_erb_hdr, const float *fwd, const float *inv_bin,
+                           size_t elems, size_t trailing, size_t at, float value, size_t keep) {
     size_t i;
     int32_t hdr[2];
     FILE *fp = fopen(path, "wb");
@@ -111,8 +101,8 @@ static int check_defects(const DFN2Grid *g, const float *fwd, const float *inv_b
         }
         for (c = 0; c < sizeof(CASES) / sizeof(CASES[0]); ++c) {
             int got;
-            write_variant(path, g->n_bins, g->n_erb, fwd, inv_bin, elems, CASES[c].trailing, CASES[c].at,
-                          CASES[c].value, elems);
+            write_erb_file(path, g->n_bins, g->n_erb, fwd, inv_bin, elems, CASES[c].trailing, CASES[c].at,
+                           CASES[c].value, elems);
             got = load_and_init(g, kind, path, pool, (size_t)req.bytes, lf, li);
             if (got != CASES[c].expect) {
                 fprintf(stderr, "FAIL: %s context, %s: got %d, want %d\n", kind ? "freq_only" : "full",
@@ -178,7 +168,7 @@ int main(void) {
             inv_band_major[band * n_bins + bin] = inv_bin_major[bin * n_erb + band];
 
     /* The loaded tables are the written ones: forward as is, inverse transposed to band-major. */
-    write_variant(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
+    write_erb_file(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
     CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == 0, "loader refused the good file");
     CHECK(memcmp(lfwd, fwd, elems * sizeof(float)) == 0, "forward table differs from the file");
     CHECK(memcmp(linv, inv_band_major, elems * sizeof(float)) == 0, "inverse is not the band-major transpose");
@@ -211,16 +201,16 @@ int main(void) {
     free(pool_file);
 
     /* Loader refusals. */
-    write_variant(path, grid.n_bins, grid.n_erb + 1, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
+    write_erb_file(path, grid.n_bins, grid.n_erb + 1, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
     CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "other n_erb accepted");
-    write_variant(path, grid.n_bins + 1, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
+    write_erb_file(path, grid.n_bins + 1, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
     CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "other n_bins accepted");
-    write_variant(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
+    write_erb_file(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
     CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb + 1, lfwd, linv) == -1, "caller dims differ from the file's");
     printf("dimension mismatch correctly refused\n");
-    write_variant(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems / 2);
+    write_erb_file(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems / 2);
     CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "truncated forward table accepted");
-    write_variant(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
+    write_erb_file(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
     {   /* truncated inside the inverse table: drop the last float */
         FILE *fp = fopen(path, "rb+");
         long end;
@@ -249,7 +239,7 @@ int main(void) {
         void *pool = NULL;
         CHECK(bad_inv != NULL, "malloc");
         for (i = 0; i < elems; ++i) bad_inv[i] = (float)((i + 3) % 11) * 0.02f;
-        write_variant(path, grid.n_bins, grid.n_erb, fwd, bad_inv, elems, 0, (size_t)-1, 0.0f, elems);
+        write_erb_file(path, grid.n_bins, grid.n_erb, fwd, bad_inv, elems, 0, (size_t)-1, 0.0f, elems);
         memset(&cfg, 0, sizeof(cfg));
         cfg.grid = grid;
         CHECK(dfn2_stream_get_mem_size(&cfg, &req) == 0, "get_mem_size");

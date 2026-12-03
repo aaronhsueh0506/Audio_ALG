@@ -4,7 +4,7 @@ State layout version 8. Both state tensors are rank 4 with the same shape at
 the input and at the `*_out` output, bound to one address; the metadata records
 `state_binding = in_place_same_address`, `state_handoff` and `state_slicing`.
 Versions 4, 5, 6 and 7 are retired (`RETIRED_LAYOUT_VERSIONS`); the contract
-test asserts `DFN2_MODEL_IO_LAYOUT_VERSION` is not one of them.
+test asserts `DFN2_MODEL_IO_LAYOUT_VERSION_FULL` and `_MASK_ONLY` are not among them.
 
 | tensor | shape | meaning |
 | --- | --- | --- |

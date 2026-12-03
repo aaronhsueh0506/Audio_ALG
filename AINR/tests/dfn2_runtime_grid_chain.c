@@ -36,7 +36,7 @@
 
 static DFN2Grid grid;
 static float host_gru[DFN2_TEST_GRU_ROWS * DFN2_TEST_GRU_HIDDEN];
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
 static float host_convp[DFN2_TEST_CONVP_CHANNELS * DFN2_TEST_CONVP_WINDOW * MAX_BINS];
 #endif
 
@@ -94,7 +94,7 @@ static void write_heads(const DFN2PrepostOutputs *out, int kind)
     float s = kind_scale(kind);
     fill(out->erb_mask, out->erb_mask_elements, 0.5f * s);
     for (size_t i = 0; i < out->erb_mask_elements; ++i) out->erb_mask[i] += 0.5f * s;
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
     fill(out->coefs, out->coefs_elements, 0.1f * s);
     out->alpha[0] = 0.5f * s * (1.0f + uniform());
 #endif
@@ -108,7 +108,7 @@ static uint64_t run_chain(void)
     DFN2Prepost *p;
     Digest d;
     const size_t gru_n = DFN2_TEST_GRU_ELEMENTS;
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
     const size_t convp_n = (size_t)DFN2_TEST_CONVP_CHANNELS * DFN2_TEST_CONVP_WINDOW *
                            (size_t)grid.df_bins;
 #endif
@@ -122,7 +122,7 @@ static uint64_t run_chain(void)
     cfg.erb_inv = inv_a;
     cfg.gru_hidden = host_gru;
     cfg.gru_hidden_elements = gru_n;
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
     cfg.df_convp_history = host_convp;
     cfg.df_convp_history_elements = convp_n;
 #endif
@@ -158,7 +158,7 @@ static uint64_t run_chain(void)
             }
             for (size_t i = 0; i < gru_n; ++i)
                 if (host_gru[i] != 0.0f) { fprintf(stderr, "hop %d without a job: state not zero\n", h); exit(2); }
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
             for (size_t i = 0; i < convp_n; ++i)
                 if (host_convp[i] != 0.0f) { fprintf(stderr, "hop %d without a job: state not zero\n", h); exit(2); }
 #endif
@@ -166,14 +166,14 @@ static uint64_t run_chain(void)
             DFN2PrepostInputs in;
             DFN2PrepostOutputs out;
             float *gru;
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
             float *convp;
 #endif
             int rc, skipped = 0;
             if (dfn2_life_frame_open(p, &in, &out) != 0) exit(2);
             if (in.gru_hidden != host_gru || in.gru_hidden_elements != gru_n ||
                 out.gru_hidden_next != host_gru
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
                 || in.df_convp_window != host_convp || in.df_convp_window_elements != convp_n ||
                 out.df_convp_window_next != host_convp
 #endif
@@ -184,17 +184,17 @@ static uint64_t run_chain(void)
             hash_f32(&d.in, in.erb_window, in.erb_window_elements);
             hash_f32(&d.in, in.spec_window, in.spec_window_elements);
             hash_f32(&d.in, in.gru_hidden, in.gru_hidden_elements);
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
             hash_f32(&d.in, in.df_convp_window, in.df_convp_window_elements);
 #endif
             gru = out.gru_hidden_next;
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
             convp = out.df_convp_window_next;
 #endif
             if (kind != K_SKIP && kind != K_UNWRITTEN) {
                 write_heads(&out, kind);
                 fill(gru, out.gru_hidden_elements, kind_scale(kind));
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
                 fill(convp, out.df_convp_window_elements, kind_scale(kind));
                 if (kind == K_BAD_HEAD) out.coefs[(size_t)h % out.coefs_elements] = NAN;
 #else
@@ -202,7 +202,7 @@ static uint64_t run_chain(void)
 #endif
                 if (kind == K_BAD_HEAD_INF) out.erb_mask[h % grid.n_erb] = INFINITY;
                 if (is_bad_state(kind)) {
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
                     if (h % 2) poison(gru, out.gru_hidden_elements, poison_where(kind), h);
                     else poison(convp, out.df_convp_window_elements, poison_where(kind), h);
 #else
@@ -216,7 +216,7 @@ static uint64_t run_chain(void)
             hash_u32(&d.status, (uint32_t)skipped);
             hash_u32(&d.status, dfn2_prepost_state_generation(p));
             hash_f32(&d.state, gru, in.gru_hidden_elements);
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
             hash_f32(&d.state, convp, in.df_convp_window_elements);
 #endif
         }

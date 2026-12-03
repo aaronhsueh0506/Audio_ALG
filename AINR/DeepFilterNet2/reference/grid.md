@@ -15,6 +15,7 @@ The shipped model's spec is the `SHIPPED` initializer of the example under [Call
 |---|---|
 | `sample_rate`, `n_fft`, `n_erb`, `df_bins`, `df_order`, `mask_lookahead`, `df_lookahead` | `config.ini` `[signal]` (`sr`, `n_fft`) and `[model]` (the same names) |
 | `frames_per_call` | heads per accelerator call (`export_onnx.py --frames-per-call`, 1 for the shipped graph) |
+| `mask_only` | 0 for the full model, 1 for the mask-only model (`export_onnx.py --mask-only`; the graph's metadata variant is `mask_only`); carried as `DFN2Grid.mask_only` |
 
 The seven `config.ini` `[feature]` normaliser settings (`erb_norm_tau_sec`, `erb_norm_init_lo_db`, `erb_norm_init_hi_db`,
 `erb_norm_scale_db`, `spec_norm_tau_sec`, `spec_norm_init_lo`, `spec_norm_init_hi`) are **not** spec fields: they are identical for
@@ -41,10 +42,11 @@ grid, to confirm they equal the training values -- a checkpoint that genuinely n
 | `DFN2_GRID_ERR_SAMPLE_RATE` | `sample_rate > 0` |
 | `DFN2_GRID_ERR_N_FFT` | a size audiolib's framing builds (`ac_stft_get_mem_size()` is not 0: a power of two in [16, 8192]) with `n_bins <= 65535` (16-bit ERB spans) |
 | `DFN2_GRID_ERR_N_ERB` | a positive multiple of 4 (the ERB kernel runs bands in fours and the encoder halves the band axis twice; `train.py` asks for the same), every band at least two bins: `2 * n_erb <= n_bins` |
-| `DFN2_GRID_ERR_DF_BINS` | in [2, n_bins), up to n_bins with `-DDFN2_MASK_ONLY` (bins above the deep filter keep the masked spectrum) |
-| `DFN2_GRID_ERR_DF_ORDER` | in [1, `DFN2_GRID_DF_ORDER_MAX` = 16]; with `-DDFN2_MASK_ONLY` any value in [0, 16], stored as 0 |
+| `DFN2_GRID_ERR_MASK_ONLY` (-14) | `mask_only` is 0 or 1 (checked before the deep-filter fields, whose rules depend on it) |
+| `DFN2_GRID_ERR_DF_BINS` | in [2, n_bins), up to n_bins with `mask_only` 1 (bins above the deep filter keep the masked spectrum) |
+| `DFN2_GRID_ERR_DF_ORDER` | in [1, `DFN2_GRID_DF_ORDER_MAX` = 16]; with `mask_only` 1 any value in [0, 16], stored as 0 |
 | `DFN2_GRID_ERR_MASK_LOOKAHEAD` | in [0, `DFN2_GRID_MASK_LOOKAHEAD_MAX` = 2] |
-| `DFN2_GRID_ERR_DF_LOOKAHEAD` | in [0, `df_order` - 1]; 0 with `-DDFN2_MASK_ONLY` |
+| `DFN2_GRID_ERR_DF_LOOKAHEAD` | in [0, `df_order` - 1]; 0 with `mask_only` 1 |
 | `DFN2_GRID_ERR_FRAMES_PER_CALL` | in [1, `DFN2_MODEL_MAX_FRAMES_PER_CALL` = 64] |
 | `DFN2_GRID_ERR_NORM_ALPHA` | the fixed-tau EMA alpha (`dfn2_norm_alpha()` at `DFN2_ERB_NORM_TAU_SEC` / `DFN2_SPEC_NORM_TAU_SEC` and this grid's sample rate and hop) strictly between 0 and 1 as float32: a sample rate that rounds either alpha to 0 or 1 is refused. Since the seven normaliser settings are fixed constants now, a sample-rate sweep is the only way left to hit this |
 | `DFN2_GRID_ERR_INCONSISTENT` | (`dfn2_grid_validate()`) a derived field differs from what `dfn2_grid_make()` derives, or an alpha is not in (0, 1) |
@@ -65,19 +67,20 @@ they merged into the single `DFN2_GRID_ERR_NORM_ALPHA` = -12). Every library ent
 On the 48 kHz grid a deeper ring grows the full pool: 92,016 bytes at 2/3 (ring 6) and 104,048 at 2/4 (ring 7); `frames_per_call` 4 (pair 0/0, the lib holds
 the four frames of heads) gives 94,576. The recurrent state the shipped graph needs is 1,280 + 30,720 floats (`h_gru` and `df_convp_history`), the application's.
 
-**What stays compile time**: `-DDFN2_MASK_ONLY` (every translation unit; the variant of the state and of the accelerator boundary
-structs) and `DFN2_FEATURE_VERSION`. The graph geometry (GRU rows and width, encoder channels, pathway window) is not in the
+**What stays compile time**: `DFN2_FEATURE_VERSION`. The full / mask-only choice is not one: it is the spec's `mask_only`, read at run time, and
+`-DDFN2_MASK_ONLY` is refused by `dfn2_grid.h` with `#error`. The graph geometry (GRU rows and width, encoder channels, pathway window) is not in the
 library: it is what the application registers or the board's accelerator holds, and the descriptor's six interior fields are
 zero from `dfn2_model_io_descriptor_default()` and never read.
 
-**Link symbol and pool identity.**
+**One build, both models, and pool identity.**
 
-- `dfn2_process.c` defines one symbol and the other units reference it through `DFN2_REQUIRE_VARIANT_LINK()`:
-  `dfn2_variant_full` or `dfn2_variant_mask_only`. Objects built with a different variant (`-DDFN2_MASK_ONLY` on some units only)
-  do not link; the grid and the pair are not in it. Under a `.c` -> `.o` rule objects of other flags share names: keep one object
-  directory per flag set (`make -C AINR lib` does), or clean between builds.
-- `DFN2_PREPOST_CARVE_VERSION` is 13. The pool hash (`build_flags_hash`, FNV-1a-32) folds the whole grid: sample rate, n_fft, hop,
-  n_bins, n_erb, df_bins, `df_order`, both lookaheads, history, ring, `frames_per_call`, `input_frames`, plus the variant, the
+- There is no variant link symbol: one set of objects (one archive) serves both models, objects built with any flags mix freely, and no
+  per-variant object directory is needed. The layout version follows the grid: `dfn2_model_io_layout_version(grid)` returns 8 for the full
+  model (`DFN2_MODEL_IO_LAYOUT_VERSION_FULL`) and 9 for the mask-only model (`DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY`), the version of the
+  graphs the two models export.
+- `DFN2_PREPOST_CARVE_VERSION` is 14 (`DFN2_STREAM_LAYOUT_VERSION` 8; `mask_only` was added to `DFN2GridSpec` / `DFN2Grid`, so every caller is
+  rebuilt). The pool hash (`build_flags_hash`, FNV-1a-32) folds the whole grid: sample rate, n_fft, hop,
+  n_bins, n_erb, df_bins, `df_order`, both lookaheads, history, ring, `frames_per_call`, `input_frames`, `mask_only`, the
   layout and carve versions, the feature version, the two alphas and `dfn2_stft_scale(n_fft)` / `dfn2_stft_unscale(n_fft)`. The
   seven normaliser settings are no longer in the hash at all (they are fixed constants, identical for every grid). A
   `DFN2PrepostMemReq` recorded by another grid or build is refused by `dfn2_prepost_init_ex`; query the size again.
@@ -101,9 +104,9 @@ ones. Defaults are 48000 and 1024.
 
 | sample | how the grid is chosen |
 |---|---|
-| `alg_ai3_dfn.c` | `--sample-rate <Hz>` and `--fft-size <n>`: the stream's rate is the model's rate. A token that begins `--sample` or `--fft` and is not one of these (`--sample-rate=16000`, `--samplerate`) prints the usage and exits 2 instead of running the default grid. The lite model is the same file built against the lite archive (`make -C stream/ainr MASK_ONLY=1`, which defines `DFN2_MASK_ONLY` inside the library) with `-DSAMPLE_MODEL_ID=2` (`cfg.model_id = AINR_MODEL_ID_LITE`): same flags and rule, with the mask-only table (`df_order` 0 and `df_lookahead` 0 in every row; 48000 / 1024 is 1 / 0). The full model and the mask-only model are two builds, each in an object directory of its own |
+| `alg_ai3_dfn.c` | `--sample-rate <Hz>` and `--fft-size <n>`: the stream's rate is the model's rate. A token that begins `--sample` or `--fft` and is not one of these (`--sample-rate=16000`, `--samplerate`) prints the usage and exits 2 instead of running the default grid. The lite model is the same file linked against the same archive with `-DSAMPLE_MODEL_ID=2` (`cfg.model_id = AINR_MODEL_ID_LITE`): same flags and rule, with the mask-only table (`mask_only` 1, `df_order` 0 and `df_lookahead` 0 in every row; 48000 / 1024 is 1 / 0). No lite archive, no lite build, no separate object directory |
 | `alg_ai3_aec_dfn.c` | `--ai-sample-rate <Hz>` and `--ai-fft-size <n>` choose the model grid; `--sr` stays the host rate (when absent it follows the model's rate). The configuration `{sr, fft, fft / 2}` goes to `ainr_get_mem_size_freq()` / `ainr_init_freq()`. Host rate equal to the model's: the AEC's spectra go straight into `ainr_*_freq`. Any other rate goes through `AinrBridge` (`stream/ainr/bridge`), which serves the 48000 / 1024 model and a host at 8000 or 16000, and is otherwise refused with a message before the NPU is set up (exit 1). A pair the catalog does not have (32000 / 512, for one) is refused with the accepted list (exit 2). A misspelt token that begins `--ai` exits 2. The graph file is `AinrGraphInfo.file` under the sample's `SAMPLE_MODEL_DIR`; the sample has no `--quant8` / `--quant16_8` (the quantization is bound by the product build) |
-| `uvc_ai_nr_stream.c` | The host is fixed at 16 kHz / fft 256 / hop 128 and the sample runs its own `AcStft` / `AcIstft`. `--ai-sample-rate <Hz>` and `--ai-fft-size <n>` choose the model grid (hop = fft / 2, N = 1; defaults 48000 and 1024); the configuration goes to `ainr_get_mem_size_freq()` / `ainr_init_freq()`. 48000 / 1024 runs through `AinrBridge` (`stream/ainr/bridge`), 16000 / 256 directly on the host spectra (full build only); any other pair is refused with the accepted list before any SDK call (exit 2). Output delay through the bridge is its added delay (with L = `AinrGraphInfo.queue_frames`) plus one host hop, directly (`queue_frames` + 1) host hops; for the catalog's default full model that is 800 samples (50.0 ms) through the bridge (629, 39.3 ms, in the lite build) and 128 samples (8.0 ms) directly. The sample prints the value it computes at start. The graph file (`dfn2/nvt_model_48k_n1.bin` or `dfn2/nvt_model_16k_n1.bin`) and the ERB matrix file (`fb_48000_32.bin` or `fb_16000_24.bin`) are those of the chosen grid |
+| `uvc_ai_nr_stream.c` | The host is fixed at 16 kHz / fft 256 / hop 128 and the sample runs its own `AcStft` / `AcIstft`. `--ai-sample-rate <Hz>` and `--ai-fft-size <n>` choose the model grid (hop = fft / 2, N = 1; defaults 48000 and 1024); the configuration goes to `ainr_get_mem_size_freq()` / `ainr_init_freq()`. 48000 / 1024 runs through `AinrBridge` (`stream/ainr/bridge`), 16000 / 256 directly on the host spectra (full model only); any other pair is refused with the accepted list before any SDK call (exit 2). Output delay through the bridge is its added delay (with L = `AinrGraphInfo.queue_frames`) plus one host hop, directly (`queue_frames` + 1) host hops; for the catalog's default full model that is 800 samples (50.0 ms) through the bridge (629, 39.3 ms, for the lite model) and 128 samples (8.0 ms) directly. The sample prints the value it computes at start. The graph file (`dfn2/nvt_model_48k_n1.bin` or `dfn2/nvt_model_16k_n1.bin`) and the ERB matrix file (`fb_48000_32.bin` or `fb_16000_24.bin`) are those of the chosen grid |
 | `uvc_audio_live2a.c` | 48 kHz only, no flags: the fixed `{48000, 1024, 512}` goes to `ainr_*_freq`; the pipeline's 16 kHz spectra reach the model through `AinrBridge` (`stream/ainr/bridge`) |
 
 The samples take the port shapes and the recurrent-state shapes from `AinrGraphInfo.ports` (the core library knows none):
@@ -145,8 +148,8 @@ mains hold no build-time grid: the `DFN2Grid` travels in `DfnHopPoolPlan.stream_
 this README (`(1,1,3,32)` and so on) are the shipped grid's. Tests: `../tests/test_dfn2_grid.py` (every refusal and status code, the
 derived fields, `make` agreeing with `validate` over a sweep of sample rates, `dfn2_norm_alpha` against `train.py` bit for bit, the
 overflow-free `n_erb` check under UBSan, C against Python from one binary on every grid), `../tests/test_dfn2_runtime_grid.py` (the
-whole chain on every grid and pair, pool identity against an independent Python mirror of the layout, no grid in the library, the
-variant link symbol), `../tests/test_dfn2_prepost_c.py`, `../tests/test_c_prepost.c`,
+whole chain on every grid and pair, pool identity of both models against an independent Python mirror of the layout, no grid in
+the library), `../tests/test_dfn_lookahead_link.py` (one build links and runs both models), `../tests/test_dfn2_prepost_c.py`, `../tests/test_c_prepost.c`,
 `../tests/test_nn_chains.c`.
 
 [返回本主題](../README.md)

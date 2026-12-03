@@ -6,10 +6,10 @@ outputs named ``<input>_out``; state k is input ``signal_in + k`` and output ``h
 The board samples bind by position, so this order is the contract. stream/ainr hands each block's signals and heads
 in StreamWork and reports every port of the graph (ainr_get_graph_info) from its table, stream/ainr/graph_io_dfn2.h. Random-weight graphs are exported full and mask-only at N = 1 and N = 8 for the order check (the
 ONNX names are read here, on the exporter side only), and at the registered catalog grids (16 kHz / 256, 48 kHz /
-1024) for the work-view check against ``make -C stream/ainr [MASK_ONLY=1] work-dumper``, which runs a real
-preprocess for each registered row; the rows of the mask_lookahead 0 model (32 kHz / 512 at N 1 and 4, 48 kHz / 1024
-at N 1 and 2, 16 kHz / 256 at N 1 and 8) come from a dumper bound to that model
-(``EXTRA_CFLAGS=-DAINR_TEST_MODEL_ID=AINR_MODEL_ID_FULL_L0``). The library accepts any N up to 64 at a grid it knows; which N has a graph
+1024) for the work-view check against ``make -C stream/ainr work-dumper``, which runs a real preprocess for each
+registered row, built once per model (``EXTRA_CFLAGS=-DAINR_TEST_MODEL_ID=<AINR_MODEL_ID_*>``): the full model, the lite
+one and the mask_lookahead 0 model (32 kHz / 512 at N 1 and 4, 48 kHz / 1024 at N 1 and 2, 16 kHz / 256 at N 1 and 8),
+all from the one archive. The library accepts any N up to 64 at a grid it knows; which N has a graph
 is its table, so an N without a row is accepted by the dumper (rc 0), absent from the graph-io dumper's rows and
 AINR_ERR_NO_GRAPH (-11) in the graph info, and N = 65 is the library's refusal (-6). Set AINR_PIN_DUMPERS to
 ``<full dumper><pathsep><lite dumper>[<pathsep><mask_lookahead 0 dumper>]`` to compare other builds (the mutation
@@ -113,14 +113,11 @@ def work_dumpers():
     if shutil.which('make') is None or shutil.which('cc') is None:
         pytest.skip('no make / C compiler available')
     paths = {}
-    for lite in (False, True):
-        out = subprocess.run(['make', '-s', '-C', str(STREAM_AINR), 'MASK_ONLY=%d' % lite, 'work-dumper'],
+    for key, model in ((False, 'AINR_MODEL_ID_FULL'), (True, 'AINR_MODEL_ID_LITE'), ('l0', 'AINR_MODEL_ID_FULL_L0')):
+        out = subprocess.run(['make', '-s', '-C', str(STREAM_AINR), 'work-dumper',
+                              'EXTRA_CFLAGS=-DAINR_TEST_MODEL_ID=%s' % model],
                              check=True, capture_output=True, text=True)
-        paths[lite] = out.stdout.strip().splitlines()[-1]
-    out = subprocess.run(['make', '-s', '-C', str(STREAM_AINR), 'work-dumper',
-                          'EXTRA_CFLAGS=-DAINR_TEST_MODEL_ID=AINR_MODEL_ID_FULL_L0'],
-                         check=True, capture_output=True, text=True)
-    paths['l0'] = out.stdout.strip().splitlines()[-1]
+        paths[key] = out.stdout.strip().splitlines()[-1]
     return paths
 
 

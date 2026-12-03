@@ -206,8 +206,8 @@ static int run_case(int sr, int fft, int n_erb, int n, uint64_t pcm_bytes, uint6
 
 int main(void) {
     int rc = 0;
-#ifdef DFN2_MASK_ONLY
-    rc |= run_case(48000, 1024, 32, 1, 91504, 32192, "poolgates[lite 48k/1024 N=1]");
+#if AINR_TEST_MODEL_ID == AINR_MODEL_ID_LITE
+    rc |= run_case(48000, 1024, 32, 1, 91616, 32304, "poolgates[lite 48k/1024 N=1]");
 #else
     rc |= run_case(16000, 256, 24, 1, 63248, 47712, "poolgates[full 16k/256 N=1]");
     rc |= run_case(16000, 256, 24, 8, 104064, 102976, "poolgates[full 16k/256 N=8]");

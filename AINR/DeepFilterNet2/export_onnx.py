@@ -101,8 +101,8 @@ INPUT_FRAMES = 3
 # (DFN2_MODEL_MAX_FRAMES_PER_CALL in dfn2_model_io.h).
 MAX_FRAMES_PER_CALL = 64
 
-# Kept numerically equal to DFN2_MODEL_IO_LAYOUT_VERSION in dfn2_model_io.h,
-# which declares the caller-owned state struct this graph consumes and emits.
+# Kept numerically equal to DFN2_MODEL_IO_LAYOUT_VERSION_FULL in dfn2_model_io.h
+# (dfn2_model_io_layout_version() of a full grid), which declares the caller-owned state struct this graph consumes and emits.
 # tests/test_dfn2_contract.py pins the two together. Tensor names are part of
 # this contract: runtimes bind by name.
 STATE_LAYOUT_VERSION = 8
@@ -143,8 +143,9 @@ STATE_BINDING = 'in_place_same_address'
 # --mask-only: stage 1 alone (ERB mask, no deep filter). The graph keeps the
 # encoder and the ERB decoder and drops the deep-filter decoder with its two
 # GRU rows and the pathway window, so its state is h_gru with the encoder and
-# ERB rows only. The C host builds it with -DDFN2_MASK_ONLY, which selects this
-# layout number in dfn2_model_io.h (tests/test_dfn2_contract.py pins the two).
+# ERB rows only. The C host selects it with DFN2GridSpec.mask_only = 1 and
+# dfn2_model_io_layout_version() reports this layout number
+# (tests/test_dfn2_contract.py pins the two).
 MASK_ONLY_STATE_LAYOUT_VERSION = 9
 MASK_ONLY_HEAD_OUTPUT_NAMES = HEAD_OUTPUT_NAMES[:1]
 MASK_ONLY_STATE_NAMES = (GRU_STATE_NAME,)
@@ -864,8 +865,8 @@ def main():
                         help='export stage 1 alone: the graph emits erb_mask '
                              'and h_gru_out only (no deep-filter decoder, '
                              'no df_convp_history). Same checkpoint; the C '
-                             'host consumes it when built with '
-                             '-DDFN2_MASK_ONLY (dfn2_model_io.h)')
+                             'host runs it with DFN2GridSpec.mask_only = 1 '
+                             '(dfn2_grid.h)')
     args = parser.parse_args()
     if not 1 <= args.frames_per_call <= MAX_FRAMES_PER_CALL:
         parser.error('--frames-per-call must be in [1, %d]'

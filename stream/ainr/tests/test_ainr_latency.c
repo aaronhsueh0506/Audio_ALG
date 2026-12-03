@@ -7,8 +7,8 @@
  *   PCM family   ainr_preprocess/ainr_postprocess, internal ISTFT.
  *   _freq        an upstream AcStft feeds E == P; an external AcIstft (ACCUMULATE, scale 1) synthesises.
  *
- * Covers full (16 kHz/256 N=1 and N=8, 48 kHz/1024 N=1) or lite (48 kHz/1024 N=1) depending on the
- * archive variant. */
+ * Covers full (16 kHz/256 N=1 and N=8, 48 kHz/1024 N=1) or lite (48 kHz/1024 N=1) depending on
+ * AINR_TEST_MODEL_ID. */
 
 #include <math.h>
 #include <stdint.h>
@@ -149,7 +149,7 @@ static int run_case(int sr, int fft, int n_erb, int n, int want_queue, int want_
 
 int main(void) {
     int rc = 0;
-#ifdef DFN2_MASK_ONLY
+#if AINR_TEST_MODEL_ID == AINR_MODEL_ID_LITE
     rc |= run_case(48000, 1024, 32, 1, 1, 1024, "latency[lite 48k/1024 N=1]");
 #else
     rc |= run_case(16000, 256, 24, 1, 0, 128, "latency[full 16k/256 N=1]");

@@ -110,9 +110,10 @@ make -C AINR/RNNoise-ERB test   # ERB table, feature contract, features, framing
       default, and the application owns the (sample rate, FFT size) table): `tests/test_dfn2_grid.py` (every refusal in check
       order, `make` agreeing with `validate`, the `n_erb` overflow cases under UBSan, `dfn2_norm_alpha()` equal to
       `make_norm_alpha` of `train.py`) and `tests/test_dfn2_runtime_grid.py` (the whole chain on every grid and pair, pool bytes
-      and hash equal to an independent Python layout mirror, a foreign pool refused, the variant link symbol) pass;
+      and hash equal to an independent Python layout mirror for both models, a foreign pool refused) and `tests/test_dfn_lookahead_link.py`
+      (one build links and runs the full and the mask-only model) pass;
       `tests/test_dfn2_lookahead_pairs.py` builds the C suites on the 48, 32 and 16 kHz test grids for the shipped pair and 2/4;
-      a pool or `MemReq` recorded under another carve version (`DFN2_PREPOST_CARVE_VERSION` = 13) is refused. DeepFilterNet3
+      a pool or `MemReq` recorded under another carve version (`DFN2_PREPOST_CARVE_VERSION` = 14) is refused. DeepFilterNet3
       is the same (`DFN3GridSpec` -> `dfn3_grid_make()`; its pair refusals are in `tests/test_dfn3_stream_c.py`).
 - [ ] DeepFilterNet2 frames per call (`export_onnx.py --frames-per-call N`, N in 1..64; the C side takes it as
       `DFN2GridSpec.frames_per_call`): N = 1 is the one-frame graph byte for byte; for N > 1 the chunked stream equals

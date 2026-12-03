@@ -5,7 +5,6 @@
 
 int dfn2_cxx_consumer(const DFN2Grid *grid, DFN2State *st, void *block, size_t bytes, float *f, long long *idx) {
     int rc = 0;
-    DFN2_REQUIRE_VARIANT_LINK();
     rc += (int)dfn2_state_mem_size(grid);
     rc += dfn2_state_init(st, block, bytes, grid);
     dfn2_state_reset(st);

@@ -10,6 +10,22 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#include "dfn2_grid.h"
+
+/* The model of the tests' grids: 1 is the mask-only model (the Makefile builds every test once per value). */
+#ifndef DFN2_TEST_MASK_ONLY
+#define DFN2_TEST_MASK_ONLY 0
+#endif
+
+/* The model fields of a test spec: the full model's deep filter (df_order 5 with `df_lookahead`) or the mask-only
+ * model's (none). */
+static inline void dfn2_test_spec_model(DFN2GridSpec *spec, int df_lookahead)
+{
+    spec->mask_only = DFN2_TEST_MASK_ONLY;
+    spec->df_order = DFN2_TEST_MASK_ONLY ? 0 : 5;
+    spec->df_lookahead = DFN2_TEST_MASK_ONLY ? 0 : df_lookahead;
+}
+
 /* A scratch file name under /tmp: the file is created here with O_EXCL (mode 0600), so a symlink or
  * file planted under a guessed name is refused, never followed; the caller rewrites it and unlinks it. Exits on failure. */
 static inline void erb_fixture_scratch_path(char *out, size_t cap, const char *tag)

@@ -235,8 +235,7 @@ link-only-aiaec: $(LINK_ONLY_AIAEC_BIN)
 
 test: test-aiaec-catalog test-aiaec-block test-aiaec-freq test-aiaec-nonfinite test-aiaec-model-id test-aiaec-packet test-aiaec-graph-io link-only-aiaec
 
-# audit-no-stdio: $(LIB) has no undefined stdio reference; recipe in lib/deps.mk (MASK_ONLY does not exist here).
-audit-no-stdio: MASK_ONLY := n/a
+# audit-no-stdio: $(LIB) has no undefined stdio reference; recipe in lib/deps.mk.
 audit-no-stdio: $(LIB)
 	$(AUDIT_NO_STDIO_RECIPE)
 

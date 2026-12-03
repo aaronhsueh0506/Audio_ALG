@@ -29,13 +29,13 @@
 
 <h2 id="section-2">API 用法</h2>
 <ol>
-<li>應用端依模型的 <code>config.ini</code>（<code>[signal] sr／n_fft</code>、<code>[model] n_erb／df_bins／df_order／mask_lookahead／df_lookahead</code>）填 <code>DFN2GridSpec</code>（八個欄位；<code>[feature]</code> 的正規化器是 <code>dfn2_grid.h</code> 的固定常數），呼叫 <code>dfn2_grid_make()</code>；回傳 <code>DFN2_GRID_OK</code>（grid 已寫入）或第一個失敗的檢查（grid 不動）。<code>dfn2_grid_status_text()</code> 給 log 用的短字串。</li>
+<li>應用端依模型的 <code>config.ini</code>（<code>[signal] sr／n_fft</code>、<code>[model] n_erb／df_bins／df_order／mask_lookahead／df_lookahead</code>）填 <code>DFN2GridSpec</code>（九個欄位，最後一個 <code>mask_only</code> 在執行期選模型：0 為完整模型、1 為 mask-only 模型，同一個 build 兩者都跑；<code>[feature]</code> 的正規化器是 <code>dfn2_grid.h</code> 的固定常數），呼叫 <code>dfn2_grid_make()</code>；回傳 <code>DFN2_GRID_OK</code>（grid 已寫入）或第一個失敗的檢查（grid 不動）。<code>dfn2_grid_status_text()</code> 給 log 用的短字串。</li>
 <li>把 <code>&amp;grid</code> 交給 <code>dfn2_state_mem_size()</code>／<code>dfn2_state_init()</code>、<code>dfn2_model_io_mem_size()</code>／<code>dfn2_model_io_init()</code>、<code>dfn2_model_io_descriptor_default()</code>／<code>_validate()</code>、<code>dfn2_prepost_config_defaults()</code>；<code>DFN2PrepostConfig</code> 按值持有一份，<code>dfn2_prepost_grid(p)</code> 回傳實例的那份。</li>
 <li>每個收 grid 的入口先跑 <code>dfn2_grid_validate()</code>，無效的 grid 回 -1（size 函式回 0）；手改過的衍生欄位（hop、ring、scale、alpha）也會被擋（<code>DFN2_GRID_ERR_INCONSISTENT</code>）。</li>
 </ol>
 <pre>DFN2GridSpec spec = {                 /* config.ini 的值(出貨 48 kHz 模型) */
     .sample_rate = 48000, .n_fft = 1024, .n_erb = 32, .df_bins = 96, .df_order = 5,
-    .mask_lookahead = 1, .df_lookahead = 1, .frames_per_call = 1 };
+    .mask_lookahead = 1, .df_lookahead = 1, .frames_per_call = 1, .mask_only = 0 };
 DFN2Grid grid;
 int status = dfn2_grid_make(&amp;grid, &amp;spec);
 if (status != DFN2_GRID_OK) { fprintf(stderr, "%s\n", dfn2_grid_status_text(status)); return -1; }
@@ -68,13 +68,14 @@ DFN2Grid grid
 </pre>
 
 <h2 id="section-4">給定量與推導量</h2>
-<p><code>DFN2GridSpec</code> 的 8 個欄位是訓練好的模型所固定的（<code>dfn2_grid.h</code>）；其餘由公式推導，兩組正規化器的常數固定在標頭：</p>
+<p><code>DFN2GridSpec</code> 的 9 個欄位是訓練好的模型所固定的（<code>dfn2_grid.h</code>）；其餘由公式推導，兩組正規化器的常數固定在標頭：</p>
 <div class="tbl"><table>
 <tr><th>給定欄位</th><th>出貨值</th><th>來源（<code>config.ini</code>）</th></tr>
 <tr><td><code>sample_rate</code>、<code>n_fft</code></td><td>48000、1024</td><td>[signal]</td></tr>
 <tr><td><code>n_erb</code>、<code>df_bins</code>、<code>df_order</code></td><td>32、96、5</td><td>[model]</td></tr>
 <tr><td><code>mask_lookahead</code>、<code>df_lookahead</code></td><td>1、1</td><td>[model]；pair 規則見 <a href="core.html#memory">DeepFilterNet2 頻域與模型契約</a></td></tr>
 <tr><td><code>frames_per_call</code></td><td>1</td><td>匯出的 graph（<code>--frames-per-call</code>）</td></tr>
+<tr><td><code>mask_only</code></td><td>0（出貨的完整模型）；1 為 mask-only 模型</td><td>匯出的 graph（<code>export_onnx.py --mask-only</code>，metadata <code>variant: mask_only</code>）</td></tr>
 </table></div>
 <div class="tbl"><table>
 <tr><th>固定常數（<code>dfn2_grid.h</code>）</th><th>值</th><th>來源（<code>config.ini</code>）</th></tr>
@@ -87,7 +88,7 @@ DFN2Grid grid
 <tr><td><code>input_frames</code></td><td><code>frames_per_call</code> + <code>DFN2_MODEL_INPUT_FRAMES</code>（3）− 1 = N + 2</td></tr>
 <tr><td><code>dfn2_stft_scale(n_fft)</code>、<code>dfn2_stft_unscale(n_fft)</code>（不是欄位，<code>dfn2_grid.h</code> 的 inline 函式）</td><td>float32 的 1／√n_fft 與 √n_fft（<code>torch.stft(normalized=True)</code> 的尺度與其反向；float32 的除法與開根號是正確捨入，各編譯器結果相同）。<code>train.py</code> 的 <code>analysis_scale()</code> = 2·hop／win²·√n_fft，win = n_fft、hop = n_fft／2 時恰為同一值，它作用在餵給正規化器的拷貝；應用端的 <code>AcStft</code>／<code>AcIstft</code> 以這兩個值做 <code>spec_scale</code>／<code>ispec_scale</code></td></tr>
 <tr><td><code>erb_norm_alpha</code>、<code>spec_norm_alpha</code></td><td><code>dfn2_norm_alpha(sample_rate, hop, tau_sec)</code> = <code>train.py</code> 的 <code>make_norm_alpha</code>：exp(−(hop／sr)／tau) 取到小數第三位（若進位到 1.0 就多一位）。tau = 1.0 s 時，hop 512 @ 48 kHz 得 0.989（<code>0x3f7d2f1b</code>）；hop 128 @ 16 kHz 與 hop 256 @ 32 kHz 的 hop／sr 都是 8 ms，得 0.992（<code>0x3f7df3b6</code>）。alpha 是推導值、不能給；tau 是標頭的固定常數，需要不同 tau 的新 checkpoint 是新版標頭，不是執行期參數；alpha 須在 (0, 1)</td></tr>
-<tr><td><code>df_history</code>、<code>ring</code></td><td><code>df_order</code> − df_lookahead − 1 個過去 tap；ring 深度 max(<code>df_order</code>, mask + df + 1)，mask-only 為 mask + 1</td></tr>
+<tr><td><code>df_history</code>、<code>ring</code></td><td><code>df_order</code> − df_lookahead − 1 個過去 tap；ring 深度 max(<code>df_order</code>, mask + df + 1)，<code>mask_only</code> 為 1 時是 mask + 1</td></tr>
 </table></div>
 
 <h2 id="section-5">合法性規則與狀態碼</h2>
@@ -98,12 +99,13 @@ DFN2Grid grid
 <tr><td><code>DFN2_GRID_ERR_SAMPLE_RATE</code>（-2）</td><td>sample_rate &gt; 0</td></tr>
 <tr><td><code>DFN2_GRID_ERR_N_FFT</code>（-3）</td><td>audiolib 組幀建得出的大小（<code>ac_stft_get_mem_size()</code> 不為 0：2 的次方、[16, 8192]），且 n_bins ≤ 65535（ERB 範圍表是 16 位元）</td></tr>
 <tr><td><code>DFN2_GRID_ERR_N_ERB</code>（-4）</td><td>正且為 4 的倍數（ERB kernel 四個 band 一組、encoder 的 band 軸兩次 stride-2 只需要 %4；<code>train.py</code> 的 <code>validate_signal_config</code> 也只要求 %4），且每個 band 至少兩個 bin：2 × n_erb ≤ n_bins（檢查不會溢位：<code>n_erb</code> = 1&lt;&lt;30、0x7ffffffc 乾淨地回這個狀態碼，UBSan 下也是）</td></tr>
-<tr><td><code>DFN2_GRID_ERR_DF_BINS</code>（-5）</td><td>[2, n_bins)；<code>-DDFN2_MASK_ONLY</code> 可到 n_bins（高於 deep filter 的 bin 保留 masked 頻譜，所以完整版至少留一個；df_bins = 1 會讓正規化器起點的 linspace 除以零）</td></tr>
-<tr><td><code>DFN2_GRID_ERR_DF_ORDER</code>（-10）</td><td>[1, <code>DFN2_GRID_DF_ORDER_MAX</code> = 16]；mask-only 接受 [0, 16]，存成 0</td></tr>
+<tr><td><code>DFN2_GRID_ERR_MASK_ONLY</code>（-14）</td><td><code>mask_only</code> 為 0 或 1</td></tr>
+<tr><td><code>DFN2_GRID_ERR_DF_BINS</code>（-5）</td><td>[2, n_bins)；<code>mask_only</code> 為 1 時可到 n_bins（高於 deep filter 的 bin 保留 masked 頻譜，所以完整版至少留一個；df_bins = 1 會讓正規化器起點的 linspace 除以零）</td></tr>
+<tr><td><code>DFN2_GRID_ERR_DF_ORDER</code>（-10）</td><td>[1, <code>DFN2_GRID_DF_ORDER_MAX</code> = 16]；<code>mask_only</code> 為 1 時接受 [0, 16]，存成 0</td></tr>
 <tr><td><code>DFN2_GRID_ERR_MASK_LOOKAHEAD</code>（-6）</td><td>[0, <code>DFN2_GRID_MASK_LOOKAHEAD_MAX</code> = 2]</td></tr>
-<tr><td><code>DFN2_GRID_ERR_DF_LOOKAHEAD</code>（-7）</td><td>[0, <code>df_order</code> − 1]；mask-only 必須為 0（沒有 deep filter 可以 look ahead）</td></tr>
+<tr><td><code>DFN2_GRID_ERR_DF_LOOKAHEAD</code>（-7）</td><td>[0, <code>df_order</code> − 1]；<code>mask_only</code> 為 1 時必須為 0（沒有 deep filter 可以 look ahead）</td></tr>
 <tr><td><code>DFN2_GRID_ERR_FRAMES_PER_CALL</code>（-11）</td><td>[1, <code>DFN2_MODEL_MAX_FRAMES_PER_CALL</code> = 64]</td></tr>
-<tr><td><code>DFN2_GRID_ERR_NORM_ALPHA</code>（-12）</td><td>固定 tau 在此取樣率與 hop 給出的 alpha（float32）嚴格在 0 與 1 之間：取整後到 0 或 1 的被拒絕，所以 <code>dfn2_grid_make()</code> 接受的 grid，<code>dfn2_grid_validate()</code> 一定接受（-8 與 -13 未指派，不重用）</td></tr>
+<tr><td><code>DFN2_GRID_ERR_NORM_ALPHA</code>（-12）</td><td>固定 tau 在此取樣率與 hop 給出的 alpha（float32）嚴格在 0 與 1 之間：取整後到 0 或 1 的被拒絕，所以 <code>dfn2_grid_make()</code> 接受的 grid，<code>dfn2_grid_validate()</code> 一定接受（-8 與 -13 未指派，不重用；<code>mask_only</code> 的 -14 見上表）</td></tr>
 <tr><td><code>DFN2_GRID_ERR_INCONSISTENT</code>（-9）</td><td>（<code>dfn2_grid_validate()</code>）衍生欄位與 <code>dfn2_grid_make()</code> 推導的不同</td></tr>
 </table></div>
 <p class="note">本機以 <code>dfn2_grid_status_text()</code> 驗證：n_erb 30 回 <code>DFN2_GRID_ERR_N_ERB</code>；n_erb 36、df_bins 100、n_fft 2048、2／4 這組 pair（ring 7）、frames_per_call 64 都接受；df_order 17 回 <code>_DF_ORDER</code>、frames_per_call 65 回 <code>_FRAMES_PER_CALL</code>。</p>
@@ -122,9 +124,9 @@ DFN2Grid grid
 
 <h2 id="section-7">連結符號與 pool 身分</h2>
 <ul>
-<li><b>連結符號只有 variant</b>：<code>dfn2_process.c</code> 定義 <code>dfn2_variant_full</code> 或 <code>dfn2_variant_mask_only</code>，<code>dfn2_model_io.c</code>、<code>dfn2_prepost.c</code> 與任何執行 <code>DFN2_REQUIRE_VARIANT_LINK()</code> 的應用單元引用它。一部分單元帶 <code>-DDFN2_MASK_ONLY</code> 的物件連結失敗；<b>grid、pair 與 frames_per_call 都不在符號裡</b>——一個 build 服務所有 grid，grid 或 pair 不符由執行期的 descriptor、pool hash 與 grid 檢查拒絕。</li>
-<li>在 <code>.c</code> → <code>.o</code> 規則下，不同旗標（mask-only）編出的物件同名：每組旗標用自己的物件資料夾，或在切換之間清除；殘留的舊物件會以 <code>dfn2_variant_*</code> 未定義而連結失敗。<code>make -C AINR lib</code> 本來就一組旗標一個資料夾。dfn 與 dfn-lite 兩個板端 sample 也是如此。</li>
-<li><b>pool 身分</b>：<code>DFN2_PREPOST_CARVE_VERSION = 13</code>；<code>build_flags_hash</code>（FNV-1a-32）對<b>每一個</b> grid 都折入整個 grid：sr、n_fft、hop、n_bins、n_erb、df_bins、<code>df_order</code>、兩個 lookahead、df_history、ring、<code>frames_per_call</code>、<code>input_frames</code>、mask-only 旗標（variant）、model_io layout 與 carve 版號、graph 的輸入 frame 數、feature 版本，加上兩個正規化 alpha（<code>erb_norm_alpha</code>、<code>spec_norm_alpha</code>，由取樣率與 hop 推算；固定的 tau／初始值／scale 常數在 <code>dfn2_grid.h</code>，不是 grid 欄位）與兩個 STFT scale（<code>dfn2_stft_scale()</code>／<code>dfn2_stft_unscale()</code>，由 <code>n_fft</code> 推算，同樣不是 grid 欄位）。<b>別的 build 或別的 grid 查到的 pool 大小與 <code>DFN2PrepostMemReq</code> 會被 <code>dfn2_prepost_init_ex()</code> 拒絕</b>，請重新查詢。state 登錄不在 hash 裡，它不改變 pool 的任何位元組。</li>
+<li><b>沒有連結符號帶 build 選擇</b>：完整與 mask-only 兩個模型由 <code>DFN2GridSpec.mask_only</code> 在執行期選，一組物件、一個封存檔服務兩者；用任何旗標編出的物件可以混用，不需要每組旗標一個物件資料夾。<code>-DDFN2_MASK_ONLY</code> 已不是 build 開關，<code>dfn2_grid.h</code> 以 <code>#error</code> 拒絕。<b>grid、pair 與 frames_per_call 也都不在符號裡</b>——一個 build 服務所有 grid，grid 或 pair 不符由執行期的 descriptor、pool hash 與 grid 檢查拒絕。</li>
+<li><b>layout 版號是 grid 的函式</b>：<code>dfn2_model_io_layout_version(grid)</code> 對完整模型回 8（<code>DFN2_MODEL_IO_LAYOUT_VERSION_FULL</code>），對 mask-only 模型回 9（<code>DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY</code>）；graph 的 layout 契約不變（完整 graph 8、mask-only graph 9）。</li>
+<li><b>pool 身分</b>：<code>DFN2_PREPOST_CARVE_VERSION = 14</code>（<code>DFN2_STREAM_LAYOUT_VERSION</code> 為 8；<code>DFN2GridSpec</code>／<code>DFN2Grid</code> 加了 <code>mask_only</code> 欄位，每個呼叫端都要重編；兩個模型的輸出與之前逐位元相同）；<code>build_flags_hash</code>（FNV-1a-32）對<b>每一個</b> grid 都折入整個 grid：sr、n_fft、hop、n_bins、n_erb、df_bins、<code>df_order</code>、兩個 lookahead、df_history、ring、<code>frames_per_call</code>、<code>input_frames</code>、<code>mask_only</code> 旗標、model_io layout 與 carve 版號、graph 的輸入 frame 數、feature 版本，加上兩個正規化 alpha（<code>erb_norm_alpha</code>、<code>spec_norm_alpha</code>，由取樣率與 hop 推算；固定的 tau／初始值／scale 常數在 <code>dfn2_grid.h</code>，不是 grid 欄位）與兩個 STFT scale（<code>dfn2_stft_scale()</code>／<code>dfn2_stft_unscale()</code>，由 <code>n_fft</code> 推算，同樣不是 grid 欄位）。<b>別的 build 或別的 grid 查到的 pool 大小與 <code>DFN2PrepostMemReq</code> 會被 <code>dfn2_prepost_init_ex()</code> 拒絕</b>，請重新查詢。state 登錄不在 hash 裡，它不改變 pool 的任何位元組。</li>
 </ul>
 
 <h2 id="section-8">延遲與 warm-up（每個 grid）</h2>
@@ -146,7 +148,7 @@ DFN2Grid grid
 </table></div>
 <div class="tbl"><table>
 <tr><th>程式</th><th>怎麼選模型 grid</th></tr>
-<tr><td><code>alg_ai3_dfn.c</code>（<code>cfg.model_id = SAMPLE_MODEL_ID</code>：1 或 3 為 full，2 為 lite）</td><td><code>--sample-rate</code>、<code>--fft-size</code>、<code>--hop-in</code>（預設 48000／1024／<code>fft / 2</code>）；組態交給 <code>ainr_get_mem_size()</code>／<code>ainr_init()</code>，表外的 grid 或沒有 graph 的組態（<code>AINR_ERR_NO_GRAPH</code>）以訊息被拒，結束碼 1；不認得的選項結束碼 2。lite 不是另一支程式：同一支檔案連結 lite 封存檔（<code>make -C stream/ainr MASK_ONLY=1</code>，函式庫內定義 <code>DFN2_MASK_ONLY</code>），以 <code>-DSAMPLE_MODEL_ID=2</code> 編譯（<code>AINR_MODEL_ID_LITE</code>），選項與規則相同，只有 48000／1024／512 一列；完整模型與 mask-only 是<b>兩個 build</b>，兩種 build 的物件資料夾分開</td></tr>
+<tr><td><code>alg_ai3_dfn.c</code>（<code>cfg.model_id = SAMPLE_MODEL_ID</code>：1 或 3 為 full，2 為 lite）</td><td><code>--sample-rate</code>、<code>--fft-size</code>、<code>--hop-in</code>（預設 48000／1024／<code>fft / 2</code>）；組態交給 <code>ainr_get_mem_size()</code>／<code>ainr_init()</code>，表外的 grid 或沒有 graph 的組態（<code>AINR_ERR_NO_GRAPH</code>）以訊息被拒，結束碼 1；不認得的選項結束碼 2。lite 不是另一支程式：同一支檔案連結同一個封存檔，以 <code>-DSAMPLE_MODEL_ID=2</code> 編譯（<code>cfg.model_id = AINR_MODEL_ID_LITE</code>，mask-only 模型），選項與規則相同，只有 48000／1024／512 一列；沒有 lite 專用的封存檔、build 或物件資料夾</td></tr>
 <tr><td><code>alg_ai3_aec_dfn.c</code></td><td><code>--ai-sample-rate</code>、<code>--ai-fft-size</code> 選模型 grid；<code>--sr</code> 仍是 host 的取樣率（沒給時跟模型的取樣率）。組態 <code>{sr, fft, fft / 2}</code> 交給 <code>ainr_get_mem_size_freq()</code>／<code>ainr_init_freq()</code>。host 取樣率等於模型的：AEC 的頻譜直接進 <code>ainr_*_freq</code>；否則走 <code>AinrBridge</code>，它只服務 48000／1024 的模型與 8000／16000 的 host，其他組合在動 NPU 之前就以訊息拒絕（結束碼 1）。<code>cfg.model_id</code> 所選模型的 grid 表沒有的組合（例如 full 的 32000／512）列出可用的 grid 後被拒、結束碼 2。以 <code>--ai</code> 開頭卻不是這兩個旗標的字串結束碼 2。graph 檔取 <code>ainr_get_graph_info()</code> 的 <code>gi.file</code>（<code>SAMPLE_MODEL_DIR</code> 之下），沒有 <code>--quant8</code>／<code>--quant16_8</code></td></tr>
 <tr><td><code>uvc_ai_nr_stream.c</code></td><td>host 固定 16 kHz／256／hop 128，sample 自己持有 <code>AcStft</code>／<code>AcIstft</code>。<code>--ai-sample-rate</code>、<code>--ai-fft-size</code> 選模型 grid（hop＝fft／2，N=1；預設 48000／1024），組態交給 <code>ainr_get_mem_size_freq()</code>／<code>ainr_init_freq()</code>。48000／1024 經 <code>AinrBridge</code>（<code>stream/ainr/bridge</code>），16000／256 直接用 host 頻譜（只有 full）；其他組態在任何 SDK 呼叫之前列出可用的 grid 後被拒、結束碼 2。輸出延遲：經 bridge 是 <a href="bridge.html#section-4">bridge 增加的延遲</a>（L＝<code>AinrGraphInfo.queue_frames</code>）加一個 host hop，直接是（<code>queue_frames</code>＋1）個 host hop；預設的 full 模型為經 bridge 800 個 sample（50.0 ms；lite 629 個、39.3 ms）、直接 128 個 sample（8.0 ms）。sample 啟動時印出實際算出的值。graph 檔（<code>dfn2/nvt_model_48k_n1.bin</code> 或 <code>dfn2/nvt_model_16k_n1.bin</code>）與 ERB 矩陣檔（<code>fb_48000_32.bin</code> 或 <code>fb_16000_24.bin</code>）是所選 grid 的那一組</td></tr>
 <tr><td><code>uvc_audio_live2a.c</code></td><td>只有 48 kHz、沒有旗標：固定 <code>{48000, 1024, 512}</code>，經 <code>ainr_*_freq</code>（E／P 頻譜）進模型；pipeline 的 16 kHz 頻譜由函式庫的 <code>AinrBridge</code> 轉到 48 kHz，啟動時同樣查模型設定的列</td></tr>

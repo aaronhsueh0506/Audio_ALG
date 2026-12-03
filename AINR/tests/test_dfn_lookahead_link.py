@@ -9,17 +9,15 @@ selects it and no link-time or compile-time check can see it. What guards it:
   other; a pool sized for another pair is refused by ``dfn2_prepost_init_ex`` (the pool hash
   folds the whole grid), a model-I/O descriptor of another pair by ``dfn2_life_model_run_frame``,
   and a grid whose pair fields were edited by hand by every entry point that takes one.
-* Link time (DeepFilterNet2 only). The state layout of the full and the mask-only model differ,
-  so the units reference one symbol, ``dfn2_variant_{full|mask_only}``, and ``dfn2_process.c``
-  defines it: objects of the other variant do not link, objects built under another pair flag
-  are the same objects and do.
+* One build (DeepFilterNet2). The full and the mask-only model are the same objects: the grid's
+  ``mask_only`` field picks the model at run time, so no unit carries a variant or pair symbol,
+  and objects built under any test flag link with any other and run both models.
 * The pair that ``tests/dfn2_test_grid.h`` and ``pipelines/dfn/tests/dfn_test_grid.h`` (the test
   programs' own grid headers: the library and the pipelines read neither) use when no flag is
   given is config.ini's, so the build with no override is the shipped model's.
 """
 
 import configparser
-import itertools
 import re
 import subprocess
 import sys
@@ -39,35 +37,14 @@ _GC_LINK = '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections
 # DeepFilterNet2: the pair is a run-time grid field
 # ---------------------------------------------------------------------------
 
-def _dfn2_symbol(flags):
-    """The variant symbol a DFN2 build with ``flags`` must define (dfn2_process.h
-    names it)."""
-    return 'dfn2_variant_%s' % ('mask_only' if '-DDFN2_MASK_ONLY' in flags else 'full')
-
-
-# Builds the link test mixes: the variant of the shipped build, two other
-# lookahead pairs (the library never reads the macros, so they are the same
-# objects), and the mask-only model.
-_DFN2_VARIANTS = {
-    'base': [],
-    'pair_2_0': dfn_pairs.defines(DFN2, (2, 0)),
-    'pair_0_0': dfn_pairs.defines(DFN2, (0, 0)),
-    'mask_only': ['-DDFN2_MASK_ONLY'],
-}
-
 _DFN2_MAIN = r'''
 #include "dfn2_prepost.h"
 
-#ifdef DFN2_MASK_ONLY
-#define MAIN_DF_LOOKAHEAD 0
-#else
-#define MAIN_DF_LOOKAHEAD 1
-#endif
-
-int main(void) {
+/* Both models from the same objects: the grid's mask_only picks one at run time. */
+static int one_model(int mask_only) {
     DFN2GridSpec spec = {
         .sample_rate = 16000, .n_fft = 256, .n_erb = 24, .df_bins = 96, .df_order = 5,
-        .mask_lookahead = 1, .df_lookahead = MAIN_DF_LOOKAHEAD, .frames_per_call = 1,
+        .mask_lookahead = 1, .df_lookahead = mask_only ? 0 : 1, .frames_per_call = 1, .mask_only = mask_only,
     };
     DFN2Grid grid;
     DFN2PrepostConfig config;
@@ -78,7 +55,8 @@ int main(void) {
     static const float fwd[129 * 24];
     static const float inv[24 * 129];
     static _Alignas(16) float block[4096];
-    if (dfn2_grid_make(&grid, &spec) != 0) return 1;
+    if (dfn2_grid_make(&grid, &spec) != 0 || grid.mask_only != mask_only) return 1;
+    if (dfn2_model_io_layout_version(&grid) != (mask_only ? 9u : 8u)) return 1;
     if (dfn2_model_io_mem_size(&grid) > sizeof block) return 1;
     if (dfn2_model_io_init(&io, block, sizeof block, &grid, NULL, 0, NULL, 0) != 0) return 1;
     (void)dfn2_model_io_push_features(&io, erb, spec_feat);
@@ -87,103 +65,62 @@ int main(void) {
     config.erb_inv = inv;
     return dfn2_prepost_get_mem_size(&config, &request) == 0 ? 0 : 1;
 }
+
+int main(void) { return one_model(0) || one_model(1); }
 '''
 
 
 @pytest.fixture(scope='module')
 def dfn2_objects(tmp_path_factory):
-    """Every DFN2 unit compiled for each build above, with sections split so a
-    garbage-collecting link is exercised."""
+    """The three DFN2 units and the main above, compiled once with sections split so a
+    garbage-collecting link is exercised. No flag reaches the units: the model and the lookahead
+    pair are run-time grid fields."""
     reason = dfn_pairs.require_toolchain()
     if reason:
         pytest.skip(reason)
-    work = tmp_path_factory.mktemp('dfn2_variant_link')
+    work = tmp_path_factory.mktemp('dfn2_build_link')
     main = work / 'main2.c'
     main.write_text(_DFN2_MAIN)
     built = {}
-    for variant, flags in _DFN2_VARIANTS.items():
-        for kind in _KINDS + ('main',):
-            source = main if kind == 'main' else dfn_pairs.source_path(
-                DFN2, kind)
-            target = work / ('%s_%s.o' % (kind, variant))
-            subprocess.run(
-                ['cc', *dfn_pairs.house_cflags(), '-ffunction-sections',
-                 '-fdata-sections', *flags, '-c', str(source), '-o',
-                 str(target)],
-                check=True, capture_output=True)
-            built[(variant, kind)] = target
+    for kind in _KINDS + ('main',):
+        source = main if kind == 'main' else dfn_pairs.source_path(DFN2, kind)
+        target = work / ('%s.o' % kind)
+        subprocess.run(
+            ['cc', *dfn_pairs.house_cflags(), '-ffunction-sections', '-fdata-sections', '-c',
+             str(source), '-o', str(target)],
+            check=True, capture_output=True)
+        built[kind] = target
     return work, built
 
 
-def _link_dfn2(work, built, assignment, tag, gc):
-    """Link main + the three units built for ``assignment`` (one build each);
-    main is the one of the matched build, or the shipped one in a mix."""
-    main = assignment[0] if len(set(assignment)) == 1 else 'base'
-    exe = work / ('link_%s' % tag)
-    command = ['cc', str(built[(main, 'main')]),
-               *[str(built[(variant, kind)])
-                 for kind, variant in zip(_KINDS, assignment)],
+@pytest.mark.parametrize('gc', [False, True], ids=['plain', 'gc_sections'])
+def test_dfn2_one_build_runs_both_models(dfn2_objects, gc):
+    """One set of objects links (plain and with a garbage-collecting link) and runs the full and
+    the mask-only model: the model is the grid's ``mask_only`` field, read at run time, and so is
+    the lookahead pair (refused at run time, below)."""
+    work, built = dfn2_objects
+    exe = work / ('link_%s' % ('gc' if gc else 'plain'))
+    command = ['cc', str(built['main']), *[str(built[kind]) for kind in _KINDS],
                dfn_pairs.audio_common_lib(), '-lm', '-o', str(exe)]
     if gc:
         command[1:1] = [_GC_LINK]
-    return subprocess.run(command, capture_output=True, text=True), exe
+    done = subprocess.run(command, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert subprocess.run([str(exe)]).returncode == 0
 
 
-@pytest.mark.parametrize('gc', [False, True], ids=['plain', 'gc_sections'])
-def test_dfn2_units_built_for_another_variant_do_not_link(dfn2_objects, gc):
-    """Mask-only against full is a link property: any mix of units of different
-    symbols fails and names the symbol the odd unit wants; a matched set links
-    and runs. The lookahead pair is not one: units built under another pair flag
-    carry the same symbol, so they link with the shipped ones (the pair is
-    refused at run time, below)."""
+def test_no_dfn2_unit_carries_a_variant_or_pair_symbol(dfn2_objects):
+    """``nm``: no unit defines or wants a ``dfn2_variant_*`` symbol and no symbol names the
+    lookahead pair -- the model and the pair are run-time grid fields."""
     work, built = dfn2_objects
-    symbols = {name: _dfn2_symbol(flags)
-               for name, flags in _DFN2_VARIANTS.items()}
-    assert symbols['pair_2_0'] == symbols['pair_0_0'] == symbols['base']
-    assert len({symbols[name] for name in ('base', 'mask_only')}) == 2
-    for other in _DFN2_VARIANTS:
-        if other == 'base':
-            continue
-        for assignment in itertools.product(('base', other), repeat=3):
-            tag = '%s_%s%s' % (other, ''.join(
-                'a' if name == 'base' else 'b' for name in assignment),
-                '_gc' if gc else '')
-            done, exe = _link_dfn2(work, built, assignment, tag, gc)
-            wanted = [symbols[name] for name in assignment]
-            if len(set(wanted)) == 1:
-                assert done.returncode == 0, (other, assignment, done.stderr)
-                assert subprocess.run([str(exe)]).returncode == 0, assignment
-            else:
-                assert done.returncode != 0, (other, assignment)
-                # model_io and prepost want the symbol of their build; the
-                # linker names every one that process does not define.
-                for kind, symbol in zip(_KINDS[1:], wanted[1:]):
-                    if symbol != wanted[0]:
-                        assert symbol in done.stderr, (kind, assignment,
-                                                       done.stderr)
-
-
-def test_every_dfn2_unit_that_depends_on_the_variant_references_its_symbol(
-        dfn2_objects):
-    """What makes the mix fail: process defines the variant symbol of its build,
-    model_io and prepost leave the symbol of theirs undefined (``nm``). The
-    lookahead pair is in no symbol."""
-    work, built = dfn2_objects
-    for variant, flags in _DFN2_VARIANTS.items():
-        symbol = _dfn2_symbol(flags)
-        for kind in _KINDS:
-            listing = subprocess.run(
-                ['nm', str(built[(variant, kind)])],
-                capture_output=True, text=True, check=True).stdout
-            defined = re.findall(r'\s[TDRSsrdb]\s_?(dfn2_variant_\w+)$',
-                                 listing, re.M)
-            undefined = re.findall(r'\sU\s_?(dfn2_variant_\w+)$', listing,
-                                   re.M)
-            assert defined == ([symbol] if kind == 'process' else []), (
-                variant, kind, defined)
-            assert undefined == ([] if kind == 'process' else [symbol]), (
-                variant, kind, undefined)
-            assert 'lookahead_mask' not in listing, (variant, kind)
+    defines = {'process': 'dfn2_grid_make', 'model_io': 'dfn2_model_io_init',
+               'prepost': 'dfn2_prepost_get_mem_size'}
+    for kind in _KINDS:
+        listing = subprocess.run(['nm', str(built[kind])], capture_output=True, text=True,
+                                 check=True).stdout
+        assert defines[kind] in listing, (kind, listing)   # the listing is the unit's own
+        assert 'dfn2_variant_' not in listing, kind
+        assert 'lookahead_mask' not in listing, kind
 
 
 @pytest.fixture(scope='module')
@@ -264,11 +201,12 @@ def test_dfn3_grid_make_accepts_exactly_the_pairs_the_model_accepts(tmp_path, st
 
 
 def test_dfn2_mask_only_grid_has_no_deep_filter_lookahead(probe):
-    """With ``-DDFN2_MASK_ONLY`` there is no deep filter to look ahead for: a
+    """With a mask-only grid (``DFN2GridSpec.mask_only``, the probe's ``-DDFN2_TEST_MASK_ONLY=1``)
+    there is no deep filter to look ahead for: a
     nonzero df_lookahead is ERR_DF_LOOKAHEAD and the ring is the noisy ring
     ``mask + 1``, whatever the mask lookahead."""
     codes = dfn_pairs.dfn2_status_codes()
-    result = dfn_pairs.run_dfn2_grid_probe(probe('c11', ['-DDFN2_MASK_ONLY']))
+    result = dfn_pairs.run_dfn2_grid_probe(probe('c11', [dfn_pairs.MASK_ONLY_FLAG]))
     for pair, (status, ring, valid, untouched, text) in result.items():
         assert untouched, pair
         assert status == _expected_status(codes, pair, True), (pair, text)
@@ -318,11 +256,15 @@ static DFN2State state_scratch;
 static DFN2ModelIOState io_scratch;
 static int infer_calls;
 
+#ifndef DFN2_TEST_MASK_ONLY
+#define DFN2_TEST_MASK_ONLY 0   /* the full model; the mask-only build passes -DDFN2_TEST_MASK_ONLY=1 */
+#endif
+
 static DFN2GridSpec spec_for(int mask, int df)
 {
     DFN2GridSpec spec = {
         .sample_rate = SR, .n_fft = N_FFT, .n_erb = N_ERB, .df_bins = DF_BINS, .df_order = @ORDER@,
-        .mask_lookahead = mask, .df_lookahead = df, .frames_per_call = 1,
+        .mask_lookahead = mask, .df_lookahead = df, .frames_per_call = 1, .mask_only = DFN2_TEST_MASK_ONLY,
     };
     return spec;
 }
@@ -335,7 +277,7 @@ static int infer(void *user, const DFN2PrepostInputs *in,
     (void)in;
     ++infer_calls;
     for (i = 0; i < out->erb_mask_elements; ++i) out->erb_mask[i] = 1.0f;
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
     for (i = 0; i < out->coefs_elements; ++i) out->coefs[i] = 0.0f;
     for (i = 0; i < out->alpha_elements; ++i) out->alpha[i] = 0.0f;
 #endif
@@ -526,11 +468,11 @@ int main(void)
 }
 '''
 
-# The accepted set by build, from the rule the grid states: mask 0..2, df 0..4
+# The accepted set by model, from the rule the grid states: mask 0..2, df 0..4
 # (0 when mask-only).
 _GUARD_BUILDS = {
     'full': ([], False),
-    'mask_only': (['-DDFN2_MASK_ONLY'], True),
+    'mask_only': ([dfn_pairs.MASK_ONLY_FLAG], True),
 }
 
 
@@ -660,8 +602,8 @@ def test_dfn2_grid_with_hand_edited_pair_fields_is_refused(
                     ('config', 'state', 'io', 'descriptor')] == [-1] * 4, row
 
 
-# The pipelines' header runs the full variant only (mask-only is not driven through the
-# pipelines), so it is checked once; the AINR one in both.
+# The pipeline examples run the full model only, so their header is checked once; the AINR one
+# for both models.
 @pytest.mark.parametrize('header,mask_only', [
     pytest.param('AINR/tests/dfn2_test_grid.h', False, id='test_grid_header-full'),
     pytest.param('AINR/tests/dfn2_test_grid.h', True, id='test_grid_header-mask_only'),
@@ -684,7 +626,7 @@ def test_dfn2_grid_header_defaults_are_the_pair_of_config_ini(
          '-I', str(dfn_pairs.c_dir(DFN2)),
          '-I', str(dfn_pairs.AUDIO_COMMON / 'include'),
          '-I', str(dfn_pairs.AUDIO_COMMON),
-         *(['-DDFN2_MASK_ONLY'] if mask_only else []),
+         *([dfn_pairs.MASK_ONLY_FLAG] if mask_only else []),
          str(dfn_pairs.AINR.parent / header)],
         check=True, capture_output=True, text=True).stdout
     macros = dict(re.findall(r'^#define\s+(DFN2_\w+)\s+(\d+)\s*$', out, re.M))

@@ -40,24 +40,20 @@ static void heads(const DFN2HopIO *io, const DFN2Grid *g, int kind) {
     for (i = 0; i < (size_t)n; ++i) {
         const float w = io->inputs.erb_window[i * (size_t)ne] * 0.01f;
         for (k = 0; k < (size_t)ne; ++k) io->outputs.erb_mask[i * (size_t)ne + k] = 0.5f + 0.25f * sinf(w + 0.1f * (float)k);
-#ifndef DFN2_MASK_ONLY
         {
             const size_t per = io->outputs.coefs_elements / (size_t)n;
             for (k = 0; k < per; ++k) io->outputs.coefs[i * per + k] = 0.02f * cosf(w + 0.3f * (float)k);
-            io->outputs.alpha[i] = 0.5f;
+            if (io->outputs.alpha_elements) io->outputs.alpha[i] = 0.5f;
         }
-#endif
     }
     if (kind == 2) io->outputs.erb_mask[(size_t)(n - 1) * (size_t)ne + 1] = (float)NAN;
     if (kind == 3) io->outputs.erb_mask[(size_t)(n - 1) * (size_t)ne + 1] = 2.0e6f;
-#ifndef DFN2_MASK_ONLY
     {
         const size_t per = io->outputs.coefs_elements / (size_t)n;
         if (kind == 4) io->outputs.coefs[(size_t)(n - 1) * per + 7] = (float)NAN;
         if (kind == 5) io->outputs.coefs[(size_t)(n - 1) * per + 7] = -3.0e6f;
         if (kind == 6) io->outputs.alpha[n - 1] = (float)NAN;
     }
-#endif
 }
 
 static int open_ctx(Ctx *c, const Row *r, const float *fwd, const float *inv) {
@@ -66,11 +62,9 @@ static int open_ctx(Ctx *c, const Row *r, const float *fwd, const float *inv) {
     DFN2StreamMemReq req;
     memset(&spec, 0, sizeof spec);
     spec.sample_rate = r->sr; spec.n_fft = r->fft; spec.n_erb = r->n_erb; spec.df_bins = 96;
-#ifdef DFN2_MASK_ONLY
-    spec.df_order = 0;
+    dfn2_test_spec_model(&spec, r->D);
+#if DFN2_TEST_MASK_ONLY
     if (r->D) return 1;
-#else
-    spec.df_order = 5; spec.df_lookahead = r->D;
 #endif
     spec.mask_lookahead = r->L; spec.frames_per_call = r->N;
     if (dfn2_grid_make(&c->g, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid\n"); exit(2); }
@@ -152,7 +146,7 @@ static void gates(const Row *r, const float *fwd, const float *inv) {
  * equals the twin's (the state is zeroed by the restart, not by the twin: the next hop is compared on output only). */
 static void refusals(const Row *r, const float *fwd, const float *inv) {
     static const int kinds[] = { 1, 2, 3
-#ifndef DFN2_MASK_ONLY
+#if !DFN2_TEST_MASK_ONLY
         , 4, 5, 6
 #endif
     };

@@ -38,13 +38,7 @@ static DFN2Grid make_grid(int sr, int fft, int n_erb) {
     spec.n_erb = n_erb;
     spec.df_bins = 96;
     spec.mask_lookahead = 1;
-#ifdef DFN2_MASK_ONLY
-    spec.df_order = 0;
-    spec.df_lookahead = 0;
-#else
-    spec.df_order = 5;
-    spec.df_lookahead = 1;
-#endif
+    dfn2_test_spec_model(&spec, 1);
     spec.frames_per_call = 1;
     if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(2); }
     return grid;

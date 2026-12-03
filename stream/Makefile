@@ -1,5 +1,5 @@
 # The customer archive of the AI products, one archive for every model: aiaec.o (the AIAEC entries over both AEC
-# models), ainr.o (the AINR entries over the NR models) and the model streams and cores they call, assembled from the
+# models), ainr.o (the AINR entries over the three NR models) and the model streams and cores they call, assembled from the
 # sub-makes' archives (libaiaec.a, libdeepvqe_stream.a, libulcnet_stream.a, libainr.a, libdfn2_stream.a; every member
 # name is distinct). ainr_bridge, aiaec_front and audiolib stay their own archives. `make -C stream` builds it
 # (`print-lib-path` prints it, `print-sources` the sources an SDK makefile compiles for the same archive); `make -C
@@ -29,11 +29,6 @@ override EXTRA_CFLAGS += -fPIC
 endif
 override CFLAGS += -ffp-contract=off -fno-math-errno $(EXTRA_CFLAGS)
 LIB_NAME ?= libai_audio.a
-# The merged archive takes the parts' default DFN2 variant; MASK_ONLY is not a knob here (it would reach the ainr
-# sub-makes through MAKEFLAGS and merge the lite objects under the full archive's path).
-ifneq ($(origin MASK_ONLY),undefined)
-$(error MASK_ONLY is not a knob of the merged archive)
-endif
 
 include ../lib/deps.mk
 $(eval $(call RESOLVE_COMMON_LIB))
@@ -105,10 +100,9 @@ test-link: lib
 	else echo "test-link: PASS (whole archive links; the shared-object probe needs PIC=1 on this host)"; fi
 
 # Every model id of both headers through get_mem_size, get_graph_info, init, one block and postprocess; NONE and an
-# unknown id refused by both libraries. The argument 0: the lite model is still a separate archive variant of the ainr
-# part (MASK_ONLY), so this archive must refuse its id.
+# unknown id refused by both libraries.
 test-models: test-link
-	"$(OBJ_DIR)/test_ai_audio" 0
+	"$(OBJ_DIR)/test_ai_audio"
 
 # The members are exactly the parts' sources; the customer entries are exported; no debug checker, no stdio.
 audit-symbols: lib

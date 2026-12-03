@@ -19,9 +19,6 @@
 #endif
 #define DF_COMMON_HAVE_NEON SK_HAVE_NEON
 
-/* The variant symbol the other objects reference (dfn2_process.h). */
-const unsigned char DFN2_VARIANT_SYMBOL = 0;
-
 /* ERB and complex features of one spectrum. erb_fwd: caller-loaded matrix, raw float32,
  * bin-major [n_bins][n_bands]. */
 #if defined(__GNUC__) && !defined(__clang__)
@@ -115,7 +112,6 @@ static inline void df_common_atten_lim(const float *noisy_re,
     sk_ema_f32(enh_im, noisy_im, mix, lim, bins);
 }
 
-#ifndef DFN2_MASK_ONLY
 /* One frame of the deep filter on bins [0, df_bins): each bin sums `taps` complex taps over the
  * source rows (one per tap, oldest first), then mixes with the unfiltered `mix` frame by alpha.
  * out_* must not alias a source row or the coefficients. */
@@ -130,7 +126,6 @@ static inline void df_common_deep_filter(
     sk_ema_f32(out_re, mix_re, alpha, beta, df_bins);
     sk_ema_f32(out_im, mix_im, alpha, beta, df_bins);
 }
-#endif
 
 /* Nonzero span of each of `lines` matrix lines: line i holds
  * m[i*line_step + j*elem_step] for j < len; the span is the first nonzero j to one
@@ -210,25 +205,25 @@ int dfn2_grid_make(DFN2Grid* grid, const DFN2GridSpec* spec)
     if (spec->n_erb <= 0 || spec->n_erb % 4 != 0 ||
         spec->n_erb > n_bins / 2)   /* 2 * n_erb <= n_bins */
         return DFN2_GRID_ERR_N_ERB;
-#ifdef DFN2_MASK_ONLY
-    if (spec->df_bins < 2 || spec->df_bins > n_bins) return DFN2_GRID_ERR_DF_BINS;
-    if (spec->df_order < 0 || spec->df_order > DFN2_GRID_DF_ORDER_MAX)
-        return DFN2_GRID_ERR_DF_ORDER;
-    df_order = 0;   /* no deep filter to size */
-#else
-    if (spec->df_bins < 2 || spec->df_bins >= n_bins) return DFN2_GRID_ERR_DF_BINS;
-    if (spec->df_order < 1 || spec->df_order > DFN2_GRID_DF_ORDER_MAX)
-        return DFN2_GRID_ERR_DF_ORDER;
-    df_order = spec->df_order;
-#endif
+    if (spec->mask_only != 0 && spec->mask_only != 1) return DFN2_GRID_ERR_MASK_ONLY;
+    if (spec->mask_only) {
+        if (spec->df_bins < 2 || spec->df_bins > n_bins) return DFN2_GRID_ERR_DF_BINS;
+        if (spec->df_order < 0 || spec->df_order > DFN2_GRID_DF_ORDER_MAX)
+            return DFN2_GRID_ERR_DF_ORDER;
+        df_order = 0;   /* no deep filter to size */
+    } else {
+        if (spec->df_bins < 2 || spec->df_bins >= n_bins) return DFN2_GRID_ERR_DF_BINS;
+        if (spec->df_order < 1 || spec->df_order > DFN2_GRID_DF_ORDER_MAX)
+            return DFN2_GRID_ERR_DF_ORDER;
+        df_order = spec->df_order;
+    }
     if (spec->mask_lookahead < 0 || spec->mask_lookahead > DFN2_GRID_MASK_LOOKAHEAD_MAX)
         return DFN2_GRID_ERR_MASK_LOOKAHEAD;
-#ifdef DFN2_MASK_ONLY
-    if (spec->df_lookahead != 0) return DFN2_GRID_ERR_DF_LOOKAHEAD;
-#else
-    if (spec->df_lookahead < 0 || spec->df_lookahead > df_order - 1)
+    if (spec->mask_only) {
+        if (spec->df_lookahead != 0) return DFN2_GRID_ERR_DF_LOOKAHEAD;
+    } else if (spec->df_lookahead < 0 || spec->df_lookahead > df_order - 1) {
         return DFN2_GRID_ERR_DF_LOOKAHEAD;
-#endif
+    }
     if (spec->frames_per_call < 1 ||
         spec->frames_per_call > DFN2_MODEL_MAX_FRAMES_PER_CALL)
         return DFN2_GRID_ERR_FRAMES_PER_CALL;
@@ -245,14 +240,15 @@ int dfn2_grid_make(DFN2Grid* grid, const DFN2GridSpec* spec)
     g.df_lookahead = spec->df_lookahead;
     g.frames_per_call = spec->frames_per_call;
     g.input_frames = DFN2_MODEL_INPUT_FRAMES - 1 + spec->frames_per_call;
+    g.mask_only = spec->mask_only;
     noisy_ring = spec->mask_lookahead + spec->df_lookahead + 1;
-#ifdef DFN2_MASK_ONLY
-    g.df_history = 0;
-    g.ring = noisy_ring;   /* only the noisy ring is kept */
-#else
-    g.df_history = df_order - spec->df_lookahead - 1;
-    g.ring = df_order > noisy_ring ? df_order : noisy_ring;
-#endif
+    if (spec->mask_only) {
+        g.df_history = 0;
+        g.ring = noisy_ring;   /* only the noisy ring is kept */
+    } else {
+        g.df_history = df_order - spec->df_lookahead - 1;
+        g.ring = df_order > noisy_ring ? df_order : noisy_ring;
+    }
 
     /* Both alphas come from the fixed, checkpoint-level taus (dfn2_grid.h) -- only the sample
      * rate and hop (already validated above) can push either one to 0 or 1. */
@@ -279,6 +275,7 @@ int dfn2_grid_validate(const DFN2Grid* grid)
     spec.mask_lookahead = grid->mask_lookahead;
     spec.df_lookahead = grid->df_lookahead;
     spec.frames_per_call = grid->frames_per_call;
+    spec.mask_only = grid->mask_only;
     status = dfn2_grid_make(&want, &spec);
     if (status != DFN2_GRID_OK) return status;
     if (grid->hop != want.hop || grid->n_bins != want.n_bins ||
@@ -305,6 +302,7 @@ const char* dfn2_grid_status_text(int status)
     case DFN2_GRID_ERR_DF_LOOKAHEAD:    return "df_lookahead must be in [0, df_order - 1] (0 when mask-only)";
     case DFN2_GRID_ERR_FRAMES_PER_CALL: return "frames_per_call must be in [1, 64]";
     case DFN2_GRID_ERR_NORM_ALPHA:       return "a normaliser's fixed-tau ema alpha is not strictly in (0, 1) at this sample rate";
+    case DFN2_GRID_ERR_MASK_ONLY:       return "mask_only must be 0 or 1";
     case DFN2_GRID_ERR_INCONSISTENT:    return "derived grid fields do not match the given ones";
     default:                            return "unknown status";
     }
@@ -336,16 +334,16 @@ static int state_layout(DFN2State* st, unsigned char* base, const DFN2Grid* g,
     } while (0)
     STATE_CARVE(erb_norm_state, n_erb, float);
     STATE_CARVE(spec_norm_state, (size_t)g->df_bins, float);
-#ifndef DFN2_MASK_ONLY
-    STATE_CARVE(masked_re, ring_bins, float);
-    STATE_CARVE(masked_im, ring_bins, float);
-    STATE_CARVE(coef_ring, (size_t)g->ring * (size_t)g->df_bins *
-                               (size_t)g->df_order * 2u, float);
-    STATE_CARVE(alpha_ring, (size_t)g->ring, float);
-    STATE_CARVE(df_zero_row, (size_t)g->df_bins, float);
-    STATE_CARVE(src_re, (size_t)g->df_order, const float*);
-    STATE_CARVE(src_im, (size_t)g->df_order, const float*);
-#endif
+    if (!g->mask_only) {   /* the deep filter's rings; the mask-only model keeps the noisy ring alone */
+        STATE_CARVE(masked_re, ring_bins, float);
+        STATE_CARVE(masked_im, ring_bins, float);
+        STATE_CARVE(coef_ring, (size_t)g->ring * (size_t)g->df_bins *
+                                   (size_t)g->df_order * 2u, float);
+        STATE_CARVE(alpha_ring, (size_t)g->ring, float);
+        STATE_CARVE(df_zero_row, (size_t)g->df_bins, float);
+        STATE_CARVE(src_re, (size_t)g->df_order, const float*);
+        STATE_CARVE(src_im, (size_t)g->df_order, const float*);
+    }
     STATE_CARVE(noisy_ring_re, ring_bins, float);
     STATE_CARVE(noisy_ring_im, ring_bins, float);
     STATE_CARVE(scratch_power, n_bins, float);
@@ -458,10 +456,8 @@ void dfn2_state_reset(DFN2State* st)
     if (!state_ready(st)) return;
     memset(st->block, 0, st->block_bytes);
     st->stream_frame_index = 0;
-#ifndef DFN2_MASK_ONLY
     st->df_ring_idx = 0;
     st->df_ring_count = 0;
-#endif
     state_begin(st);
 }
 
@@ -494,8 +490,7 @@ void dfn2_apply_atten_lim(int n_bins,
                         n_bins, atten_lim_db);
 }
 
-#ifdef DFN2_MASK_ONLY
-/* Stage 1: out = in * (mask expanded over the full band). */
+/* Stage 1 (the mask-only model): out = in * (mask expanded over the full band). */
 static void df_mask_spectrum(DFN2State *st, const float *erb_mask,
                              const float *in_re, const float *in_im,
                              float *out_re, float *out_im) {
@@ -506,26 +501,20 @@ static void df_mask_spectrum(DFN2State *st, const float *erb_mask,
     skn_mul_f32(out_re, in_re, st->scratch_bin_gain, (size_t)n_bins);
     skn_mul_f32(out_im, in_im, st->scratch_bin_gain, (size_t)n_bins);
 }
-#endif
 
 int dfn2_enhance_spectrum(DFN2State* st,
                  const float* spec_re, const float* spec_im,
                  const float* erb_mask, const float* coefs, float alpha,
                  float* out_re, float* out_im)
 {
-#ifdef DFN2_MASK_ONLY
-    (void)coefs;
-    (void)alpha;
-    if (!state_ready(st) || !spec_re || !spec_im || !erb_mask || !out_re ||
-        !out_im)
-        return 0;
-    df_mask_spectrum(st, erb_mask, spec_re, spec_im, out_re, out_im);
-    return 1;
-#else
     int slot;
     int target;
-    if (!state_ready(st) || !spec_re || !spec_im || !erb_mask || !coefs ||
-        !out_re || !out_im || !isfinite(alpha)) return 0;
+    if (!state_ready(st) || !spec_re || !spec_im || !erb_mask || !out_re || !out_im) return 0;
+    if (st->grid.mask_only) {
+        df_mask_spectrum(st, erb_mask, spec_re, spec_im, out_re, out_im);
+        return 1;
+    }
+    if (!coefs || !isfinite(alpha)) return 0;
     const int n_bins = st->grid.n_bins;
     const int df_bins = st->grid.df_bins;
     const int df_order = st->grid.df_order;
@@ -575,7 +564,6 @@ int dfn2_enhance_spectrum(DFN2State* st,
         }
     }
     return 1;
-#endif
 }
 
 int dfn2_enhance_spectrum_stream(DFN2State* st,
@@ -602,33 +590,31 @@ int dfn2_enhance_spectrum_stream(DFN2State* st,
     const int ring = st->grid.ring;
     const int mask_lookahead = st->grid.mask_lookahead;
     const size_t row = (size_t)n_bins;
-#ifdef DFN2_MASK_ONLY
-    (void)coefs;
-    (void)alpha;
-    current = st->stream_frame_index;
-    if (current < mask_lookahead) {
-        if (heads_valid) return -1;
-    } else if (!heads_valid || !erb_mask || !isfinite(atten_lim_db)) {
-        return -1;
-    }
-    ++st->stream_frame_index;
-    current_slot = (int)(current % ring);
-    memcpy(st->noisy_ring_re + (size_t)current_slot * row, current_spec_re,
-           row * sizeof(float));
-    memcpy(st->noisy_ring_im + (size_t)current_slot * row, current_spec_im,
-           row * sizeof(float));
-    if (current < mask_lookahead) return 0;
+    if (st->grid.mask_only) {
+        current = st->stream_frame_index;
+        if (current < mask_lookahead) {
+            if (heads_valid) return -1;
+        } else if (!heads_valid || !erb_mask || !isfinite(atten_lim_db)) {
+            return -1;
+        }
+        ++st->stream_frame_index;
+        current_slot = (int)(current % ring);
+        memcpy(st->noisy_ring_re + (size_t)current_slot * row, current_spec_re,
+               row * sizeof(float));
+        memcpy(st->noisy_ring_im + (size_t)current_slot * row, current_spec_im,
+               row * sizeof(float));
+        if (current < mask_lookahead) return 0;
 
-    head_frame = current - mask_lookahead;
-    head_slot = (int)(head_frame % ring);
-    df_mask_spectrum(st, erb_mask, st->noisy_ring_re + (size_t)head_slot * row,
-                     st->noisy_ring_im + (size_t)head_slot * row, out_re, out_im);
-    dfn2_apply_atten_lim(n_bins, st->noisy_ring_re + (size_t)head_slot * row,
-                         st->noisy_ring_im + (size_t)head_slot * row,
-                         out_re, out_im, atten_lim_db);
-    if (output_frame_index) *output_frame_index = head_frame;
-    return 1;
-#else
+        head_frame = current - mask_lookahead;
+        head_slot = (int)(head_frame % ring);
+        df_mask_spectrum(st, erb_mask, st->noisy_ring_re + (size_t)head_slot * row,
+                         st->noisy_ring_im + (size_t)head_slot * row, out_re, out_im);
+        dfn2_apply_atten_lim(n_bins, st->noisy_ring_re + (size_t)head_slot * row,
+                             st->noisy_ring_im + (size_t)head_slot * row,
+                             out_re, out_im, atten_lim_db);
+        if (output_frame_index) *output_frame_index = head_frame;
+        return 1;
+    }
     long long target_frame;
     int target_slot;
     const int df_bins = st->grid.df_bins;
@@ -706,5 +692,4 @@ int dfn2_enhance_spectrum_stream(DFN2State* st,
                          out_re, out_im, atten_lim_db);
     if (output_frame_index) *output_frame_index = target_frame;
     return 1;
-#endif
 }

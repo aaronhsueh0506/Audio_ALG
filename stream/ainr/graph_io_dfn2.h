@@ -9,12 +9,7 @@
 
 #include "graph_io.h"
 
-/* The table key of this build's variant: lite under -DDFN2_MASK_ONLY (the library's own switch), full otherwise. */
-#ifdef DFN2_MASK_ONLY
-#define GRAPH_IO_DFN2_PRODUCT GRAPH_IO_DFN2_LITE
-#else
-#define GRAPH_IO_DFN2_PRODUCT GRAPH_IO_DFN2_FULL
-#endif
+/* The table keys: GRAPH_IO_DFN2_FULL for the full models, GRAPH_IO_DFN2_LITE for the mask-only one (DFN2Grid.mask_only). */
 
 /* Layout versions: DFN2_MODEL_IO_LAYOUT_VERSION_FULL / _MASK_ONLY of dfn2_model_io.h. */
 #define GRAPH_IO_DFN2_LAYOUT_FULL      8
