@@ -3,6 +3,11 @@
 `Audio_ALG/pipelines`（含它建置的 `AINR`、`AIAEC` C 程式）的重要改動記錄在此，格式依
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。README 只寫現況，改動經過寫在這裡。
 
+## [Unreleased] — 2026-12-03 — Customer headers ship without `stream_run.h`
+
+- **Release headers.** `make -C stream/common headers` (part of `make -C stream/common`) writes the customer header set to one directory, printed by `print-include-dir`: `ainr.h`, `aiaec.h` and `stream_check.h` carry the text of `stream/common/stream_run.h` in place of its `#include` (`stream/common/release_header.sh`; the include guard stays, so they share a translation unit), and `ainr_erb_file.h`, `ainr_bridge.h` and `aiaec_front.h` are copied. A release ships that directory and no `stream_run.h`; a sample needs that one include root (audiolib roots still for `ainr_bridge.h`). In the source tree `stream_run.h` stays the one definition. `check-public-headers` compiles the released set from that directory alone (and the source tree's set with its roots) and checks that each inlined header preprocesses like its source.
+- **Board sample paths:** the Align-ULCNet output is `/mnt/sd/audio/output/ai3_aiaec_hybrid/` and the AINR input `/mnt/sd/audio/input/AINR/` (the 2026-12-02 table below is updated).
+
 ## [Unreleased] — 2026-12-02 — AINR / AIAEC: the product reports the graph it runs
 
 ABI change for `stream/ainr/ainr.h`, `stream/aiaec/aiaec.h` and `stream/common`; rebuild every sample.
@@ -21,10 +26,10 @@ ABI change for `stream/ainr/ainr.h`, `stream/aiaec/aiaec.h` and `stream/common`;
   | `alg_ai3_aec_dfn.c` flag | `--dfn-atten-lim` | `--atten-lim` |
   | ERB table directory | `SAMPLE_ERB_DIR`, `/mnt/sd/dfn2_blobs` | `SAMPLE_TABLE_DIR`, `/mnt/sd/audio_model/tables` |
   | DeepVQE-S output | `/mnt/sd/audio/output/DeepVQE-S/` | `/mnt/sd/audio/output/ai3_aiaec/` |
-  | Align-ULCNet output | `/mnt/sd/audio/output/AlignULCNet/` | `/mnt/sd/audio/output/ai3_aiaec_front/` |
+  | Align-ULCNet output | `/mnt/sd/audio/output/AlignULCNet/` | `/mnt/sd/audio/output/ai3_aiaec_hybrid/` |
   | DFN2 output (full, lite) | `/mnt/sd/audio/output/DFN2/`, `.../DFN2_LITE/` | `/mnt/sd/audio/output/ai3_ainr_m<model_id>/` (`gi.model_id`: 1 full, 2 lite, 3 full with `mask_lookahead` 0) |
   | AEC + DFN2 output | `.../AEC_DFN/output_aecdfn_<level>.pcm` | `.../aec_ainr/output_aecainr_<level>.pcm` |
-  | DFN2 input | `/mnt/sd/audio/input/DFN2/` | `/mnt/sd/audio/input/ainr/` |
+  | DFN2 input | `/mnt/sd/audio/input/DFN2/` | `/mnt/sd/audio/input/AINR/` |
 
 ## [Unreleased] — 2026-12-01 — AIAEC: the capture can leave out each recording's ends
 

@@ -1,5 +1,5 @@
 /* SDK-free check of an opened graph and of a block's work against the StreamWiring a product reports
- * (ainr_get_graph_info / aiaec_get_graph_info). Optional, for the board samples: link stream_check.c. No stdio:
+ * (ainr_get_graph_info / aiaec_get_graph_info). Optional, for the board samples: link libstream_check.a. No stdio:
  * messages are assembled by hand (no printf-family reference). */
 
 #ifndef STREAM_COMMON_CHECK_H

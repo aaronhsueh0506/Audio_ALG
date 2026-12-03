@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### 2026-12-03: released headers without `stream_run.h`
+
+- `make -C stream/common headers` writes the customer headers to one directory (`print-include-dir`); its `ainr.h` and `stream_check.h` carry the text of `stream/common/stream_run.h`, so a release ships no `stream_run.h` and needs one include root (plus the audiolib roots for `ainr_bridge.h`).
+- The board sample reads its input from `/mnt/sd/audio/input/AINR/`.
+
 ### 2026-12-02: `ainr_get_graph_info()`, no `AinrInfo`
 
 - `ainr_get_graph_info(const AinrConfig *, AinrGraphInfo *)` reports, before init and from the same configuration, the graph the product runs: `file` (relative to the sample's model directory), `model_id`, `frames` (N), `ports` (`StreamWiring`, a `peer` per state port), `erb_file`, `n_bins`, `n_erb` and `queue_frames`. A valid configuration without a graph returns `AINR_ERR_NO_GRAPH` (-11); other refusals are those of `ainr_get_mem_size()`, in its order, and `info` is zeroed.

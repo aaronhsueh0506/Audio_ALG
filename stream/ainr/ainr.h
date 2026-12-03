@@ -14,7 +14,7 @@
  *         ainr_postprocess(ctx, run_status, pcm_out);   // hop_in valid samples, BYPASS block included
  *     the output trails the input by gi.queue_frames + 1 model hops
  *
- * Run status and state generation: STREAM_RUN_* in stream_run.h. The accelerator's state is zero when the generation
+ * Run status and state generation: see STREAM_RUN_*. The accelerator's state is zero when the generation
  * is seeded after init. The status of a BYPASS block is not read.
  *
  * A block whose run did not succeed still calls ainr_postprocess() with its run status. A config without a graph is
@@ -24,7 +24,7 @@
  * (state_generation included), its output is silence. At N > 1 every block is one SUBMIT job whose graph reads N + 2
  * feature frames (the block's N and the two before) and returns N heads, for frames the mask lookahead earlier. The
  * output has the latency of N == 1; with a mask lookahead the first block's first heads are before the stream start
- * (silence), so the accelerator's state has seen that many more frames than at N == 1. StreamWork (stream_run.h) has the same size in every archive variant: a client linked to the wrong
+ * (silence), so the accelerator's state has seen that many more frames than at N == 1. StreamWork has the same size in every archive variant: a client linked to the wrong
  * variant sees another input_count/output_count, not an overrun. A context is used from one thread at a time. */
 
 #ifndef AINR_H

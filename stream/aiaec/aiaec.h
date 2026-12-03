@@ -11,7 +11,7 @@
  *         aiaec_postprocess(ctx, run_status, pcm_out);   // once per successful preprocess, failed run or BYPASS included
  *     the output trails the input by one model hop (fft / 2 samples), every model, every N.
  *
- * Run status and state generation: STREAM_RUN_* in stream_run.h. The status of a BYPASS block is not read.
+ * Run status and state generation: see STREAM_RUN_*. The status of a BYPASS block is not read.
  * STREAM_RUN_NOT_STARTED leaves the generation alone, except for a residual-input packet with an event frame: the
  * restart the graph never applied advances it once.
  *

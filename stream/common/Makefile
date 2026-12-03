@@ -3,9 +3,9 @@
 # hash, saturate, input range check), the graph table machinery graph_io.h (row expansion with state peers, lookup; included by ainr.c /
 # aiaec.c), the SDK-free debug checker stream_check.{h,c} (opened ports, block work; its own archive
 # libstream_check.a, linked by a sample only with SAMPLE_CHECK, never part of a product library).
-# Standalone: `make -C stream/common` builds libstream_check.a (`print-lib-path` prints it); `make -C stream/common
-# test` builds and runs the four unit tests, the C99 / C++ compile of stream_run.h, the customer header set check and
-# the no-stdio audit.
+# Standalone: `make -C stream/common` builds libstream_check.a (`print-lib-path` prints it) and the customer headers
+# as released (`print-include-dir`: stream_run.h inlined, not shipped); `make -C stream/common test` builds and runs
+# the four unit tests, the C99 / C++ compile of stream_run.h, the customer header set check and the no-stdio audit.
 CC ?= cc
 CXX ?= c++
 AR ?= ar
@@ -26,16 +26,36 @@ CFG_SIG := $(shell printf '%s' "$(CFG_SIG_PAYLOAD)" | cksum | cut -d' ' -f1)
 OBJ_DIR := $(BUILD_DIR)/lib-$(CFG_SIG)
 COMMON_HEADERS := $(wildcard $(COMMON_DIR)/include/*.h $(COMMON_DIR)/utility/*.h)
 
-.PHONY: all lib print-lib-path _cfg_guard test test-stream-check test-stream-mem test-graph-io test-stream-run check-stream-run check-public-headers audit-no-stdio clean
+.PHONY: all lib headers print-lib-path print-include-dir _cfg_guard test test-stream-check test-stream-mem test-graph-io test-stream-run check-stream-run check-public-headers audit-no-stdio clean
 
 CHECK_LIB := $(OBJ_DIR)/libstream_check.a
 
-all: lib
+all: lib headers
 
 lib: $(CHECK_LIB)
 
 print-lib-path:
 	@echo "$(abspath $(CHECK_LIB))"
+
+# Customer headers as released, in one directory: the three that include stream_run.h get its text in place of the
+# #include (release_header.sh), the others are copied. Rewritten on every call: built in a private directory, each file
+# renamed into place, then any other file removed (a concurrent run never sees a header of the set missing).
+INCLUDE_DIR := $(BUILD_DIR)/release_include
+RUN_INLINED := ../ainr/ainr.h ../aiaec/aiaec.h stream_check.h
+RUN_FREE    := ../ainr/ainr_erb_file.h ../ainr/bridge/ainr_bridge.h ../aiaec/front/aiaec_front.h
+
+headers:
+	@set -e; t="$(INCLUDE_DIR).tmp$$$$"; mkdir -p "$$t" "$(INCLUDE_DIR)"; \
+	for h in $(RUN_INLINED); do \
+	  sh release_header.sh "$$h" stream_run.h > "$$t/$${h##*/}" || { rm -f "$$t"/*; rmdir "$$t"; exit 1; }; done; \
+	cp $(RUN_FREE) "$$t/"; \
+	for f in "$$t"/*; do mv -f "$$f" "$(INCLUDE_DIR)/"; done; rmdir "$$t"; \
+	for f in "$(INCLUDE_DIR)"/*; do \
+	  case " $(notdir $(RUN_INLINED) $(RUN_FREE)) " in *" $${f##*/} "*) ;; *) rm -f "$$f" ;; esac; done; \
+	echo "headers: $(INCLUDE_DIR)"
+
+print-include-dir:
+	@echo "$(abspath $(INCLUDE_DIR))"
 
 $(BUILD_DIR):
 	@mkdir -p "$(BUILD_DIR)"
@@ -85,10 +105,12 @@ check-stream-run: stream_run.h tests/stream_run_c99_probe.c tests/stream_run_cxx
 	"$(BUILD_DIR)/stream_run_cxx_probe"
 	@echo "check-stream-run: PASS"
 
-# The customer header set compiles as C99 -Wpedantic and as C++11 with only the documented include roots, and
-# every function it declares keeps C linkage (tests/check_public_headers.sh).
-check-public-headers: tests/check_public_headers.sh | $(BUILD_DIR)
-	sh tests/check_public_headers.sh "$(CC)" "$(CXX)" "$(COMMON_DIR)" "$(BUILD_DIR)/public_headers"
+# The released customer headers compile as C99 -Wpedantic and as C++11 from their one directory (audiolib roots only
+# for ainr_bridge.h), each inlined header preprocesses like its source, and every function keeps C linkage
+# (tests/check_public_headers.sh).
+check-public-headers: headers tests/check_public_headers.sh | $(BUILD_DIR)
+	sh tests/check_public_headers.sh "$(CC)" "$(CXX)" "$(COMMON_DIR)" "$(BUILD_DIR)/public_headers" "$(INCLUDE_DIR)" \
+	  $(RUN_INLINED)
 
 # libstream_check.a must not reference any printf-family symbol; the positive control proves the scan
 # would see one.

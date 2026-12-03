@@ -239,19 +239,22 @@ The product path of DFN2, DeepVQE-S and Align-ULCNet (`ainr.h` / `aiaec.h`) uses
 | `stream/ainr/ainr_erb_file.h` | sample-side loader of the ERB matrix file `AinrGraphInfo.erb_file` (`fb_<sr>_<n_erb>.bin`, `ainr_erb_file_load()`, header-only; the library reads no file) |
 | `stream/aiaec/aiaec.h` | DeepVQE-S and Align-ULCNet product; `aiaec_get_graph_info()` reports the graph, ports and input kind |
 | `stream/aiaec/front/aiaec_front.h` | Align-ULCNet standalone sample (links `libaiaec_front.a` and the AEC library) |
-| `stream/common/stream_run.h` | `StreamMemReq`, `StreamPortShape` and `StreamWiring` (the reported graph), `StreamWork` (the block's tensors, action and state generation) and the run status values `STREAM_RUN_OK`, `STREAM_RUN_NOT_STARTED`, `STREAM_RUN_FAILED` (included by `ainr.h` / `aiaec.h`; header-only, SDK-free) |
+| `stream/common/stream_run.h` (not shipped) | `StreamMemReq`, `StreamPortShape` and `StreamWiring` (the reported graph), `StreamWork` (the block's tensors, action and state generation) and the run status values `STREAM_RUN_OK`, `STREAM_RUN_NOT_STARTED`, `STREAM_RUN_FAILED` (header-only, SDK-free); in the source tree `ainr.h`, `aiaec.h` and `stream_check.h` include it, their released form carries its text |
 | `stream/common/stream_check.h` (optional) | debug checker: `stream_check_ports(&gi.ports, ...)` and `stream_check_work(&gi.ports, &work)`, in its own archive `libstream_check.a` (`make -C stream/common`, `print-lib-path`); the board samples link it only with `SAMPLE_CHECK`, and no product library carries it |
 
 `graph_io.h`, `graph_io_*.h` and `stream_mem.h` are library-internal and not part of the set: the graph tables are compiled into the libraries and reached through `ainr_get_graph_info()` / `aiaec_get_graph_info()`.
 
-Include roots: the directory of each header used and `stream/common`; audiolib roots (`common/`, `common/include`
+Release form: `make -C stream/common headers` (part of `make -C stream/common`) writes the set to one directory (`make -s -C stream/common print-include-dir`). `ainr.h`, `aiaec.h` and `stream_check.h` there have the text of `stream_run.h` in place of its `#include` (`stream/common/release_header.sh`; its include guard stays, so they share a translation unit), the others are copied. Ship that directory: no `stream_run.h`.
+
+Include roots: the release directory (from the source tree: the directory of each header used and `stream/common`); audiolib roots (`common/`, `common/include`
 for `fft_wrapper.h`) are needed only for `ainr_bridge.h`. An application on a frequency-domain core also includes the
 `lib/ainr/**` / `lib/aiaec/**` headers its model page names. No library reads a file: the sample opens the graph
 file (`SAMPLE_MODEL_DIR "/" gi.file`, `gi` from `ainr_get_graph_info()` / `aiaec_get_graph_info()`) and, for AINR, loads `gi.erb_file` with `gi.n_bins` / `gi.n_erb` and passes the ERB tables and `n_erb` to `AinrConfig`.
 The DFN2, DeepVQE-S and Align-ULCNet library sources include no stream header; `stream/common` is on the include path of the stream `.c` files (which include `stream_run.h` and `stream_mem.h`).
 
-- [ ] Every header of the set compiles in one C99 translation unit with `-Wpedantic -Werror`
-      and as C++11, given only the include roots above, and keeps C linkage:
+- [ ] The released set compiles in one C99 translation unit with `-Wpedantic -Werror` and as C++11 from
+      the release directory alone (audiolib roots for `ainr_bridge.h`), the source tree's set compiles with the
+      roots above, each inlined header preprocesses like its source, and every function keeps C linkage:
       `make -C stream/common check-public-headers` (part of `make -C stream/common test`).
 
 [返回本主題](README.md)
