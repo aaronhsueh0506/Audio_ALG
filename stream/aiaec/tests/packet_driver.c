@@ -1,6 +1,6 @@
 /* Binary stdin/stdout driver around the Align-ULCNet _freq family (aiaec_*_freq), for
  * AIAEC/tests/test_aiaec_packet_ort.py: the host runs the accelerator (ONNX Runtime) between a PRE and a POST
- * request. Align-ULCNet product at 16 kHz. Native-endian int32 / float32;
+ * request. The hybrid model (Align-ULCNet) at 16 kHz. Native-endian int32 / float32;
  * bins = fft / 2 + 1 of the slot.
  *
  *   OPEN  cmd=1, n, fft                       -> rc, state_generation, slot
@@ -18,11 +18,6 @@
 #include <string.h>
 
 #include "aiaec.h"
-#include "aiaec_product.h"
-
-#if AIAEC_PRODUCT_MODEL_ID != AIAEC_MODEL_ID_ALIGN_ULCNET
-#error "packet_driver.c is the Align-ULCNet product's driver"
-#endif
 
 #define MAX_SLOTS 4
 #define MAX_N 64
@@ -54,6 +49,7 @@ int main(void) {
             if (rd(&n, sizeof(n)) != 0 || rd(&fft, sizeof(fft)) != 0) return 2;
             if (fft < 2 || fft > 4096) fft = 0;   /* refused by the catalog */
             cfg.sr = 16000; cfg.fft = fft; cfg.hop_in = (n >= 1 && n <= MAX_N) ? fft / 2 * n : fft / 2;
+            cfg.model_id = AIAEC_MODEL_ID_HYBRID;
             rc = aiaec_get_mem_size_freq(&cfg, &rq);
             if (rc != AIAEC_OK || g_slots >= MAX_SLOTS || n < 1 || n > MAX_N) { wri(rc ? rc : -99); wri(0); wri(-1); fflush(stdout); continue; }
             if (posix_memalign(&g_slot[g_slots].pool, 16, (size_t)rq.bytes) != 0) return 2;

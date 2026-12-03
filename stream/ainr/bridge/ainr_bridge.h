@@ -1,5 +1,5 @@
 /* Sample-rate bridge between a host whose own grid is 8 or 16 kHz and a model that runs on the
- * 48 kHz / 1024 / hop 512 grid (DFN2). The bridge holds no model: the caller runs it between
+ * 48 kHz / 1024 / hop 512 grid. The bridge holds no model: the caller runs it between
  * "take the model-rate spectra" and "put the enhanced spectrum back". AEC, RES, BF and comfort noise
  * stay on the host grid. Per host hop:
  *   E, P (host spectra) -> iFFT + sqrt-Hann WOLA -> e[n], p[n] (host)
@@ -36,7 +36,7 @@
  *     }
  *     ainr_bridge_finish(b, out_hop);                      // one host hop out
  * Layer: stream/ (it frames with audiolib's AcStft / AcIstft, which lib/ model cores never do). It
- * embeds no model, so the library DFN2 core or dfn2_stream_*_freq plugs in alike.
+ * embeds no model, so the library core or its stream _freq entries plug in alike.
  * Memory: static pool with the 32-byte descriptor; no heap after init, no stdio. */
 
 #ifndef AINR_BRIDGE_H

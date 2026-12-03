@@ -63,7 +63,7 @@ static void run_pass(const Scene *sc, int n, Pass *p) {
     int err = 0, b, k, had_hop = 0, prev_solid = 0;
 
     memset(p, 0, sizeof(*p));
-    cfg.sr = BLK_SR; cfg.fft = BLK_FFT; cfg.hop_in = hop_in;
+    cfg.sr = BLK_SR; cfg.fft = BLK_FFT; cfg.hop_in = hop_in; cfg.model_id = AIAEC_MODEL_ID_HYBRID;
     CHECK(aiaec_get_mem_size(&cfg, &req) == AIAEC_OK, "N=%d block mem size", n);
     if (posix_memalign(&bpool, req.alignment, (size_t)req.bytes) != 0) abort();
     err = aiaec_init(&cfg, bpool, (size_t)req.bytes, &ctx);

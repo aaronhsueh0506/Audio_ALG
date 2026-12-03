@@ -192,6 +192,7 @@ static int traces_equal(const Trace *x, const Trace *y) {
 
 static int run_case(int sr, int fft, int n_erb, int n, const char *label) {
     AinrConfig cfg = {0};
+    cfg.model_id = AINR_TEST_MODEL_ID;
     int n_bins = fft / 2 + 1, hop = fft / 2, bad = 0, j;
     Trace clean, omit, got;
     size_t cap = (size_t)BLOCKS * (size_t)n * (size_t)n_bins * 8u;
@@ -233,6 +234,7 @@ static int run_case(int sr, int fft, int n_erb, int n, const char *label) {
  * (1/16, 1/32), so a bin of 2^63 * sqrt(fft) lands on exactly 2^63 at model scale. */
 static int run_boundary(int sr, int fft, int n_erb, const char *label) {
     AinrConfig cfg = {0};
+    cfg.model_id = AINR_TEST_MODEL_ID;
     StreamMemReq req;
     AinrFreqCtx *ctx = NULL;
     StreamWork io;

@@ -34,7 +34,7 @@ static void pair_init(Pair *p, int fft, int n) {
     size_t fbytes;
     int err = 0;
     memset(p, 0, sizeof(*p));
-    p->cfg.sr = 16000; p->cfg.fft = fft; p->cfg.hop_in = fft / 2 * n;
+    p->cfg.sr = 16000; p->cfg.fft = fft; p->cfg.hop_in = fft / 2 * n; p->cfg.model_id = AIAEC_MODEL_ID_HYBRID;
     CHECK(aiaec_get_mem_size(&p->cfg, &req) == AIAEC_OK, "N=%d block mem size", n);
     if (posix_memalign(&p->bpool, req.alignment, (size_t)req.bytes) != 0) abort();
     err = aiaec_init(&p->cfg, p->bpool, (size_t)req.bytes, &p->ctx);
@@ -140,7 +140,7 @@ static void run_gates(const Scene *sc) {
     static int16_t pa[HOP], pb[HOP];
     Pair A, B, C;
     StreamWork wa, wb, wz;
-    AiaecConfig cfg512 = { 16000, 512, 256 };   /* same N = 1, another grid: only the sample count differs */
+    AiaecConfig cfg512 = { 16000, 512, 256, AIAEC_MODEL_ID_HYBRID };   /* same N = 1, another grid: only the sample count differs */
     StreamMemReq req512;
     AiaecCtx *ctx512 = NULL;
     void *pool512 = NULL;

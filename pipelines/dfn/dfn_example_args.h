@@ -20,9 +20,9 @@
 #include "dfn_unit_partition.h"
 
 /* The grids the skeletons offer are the rows of DFN2_GRIDS (stream/ainr/dfn2_grids.h) of the model
- * AINR_MODEL_ID_DFN2_FULL: 16000/256 and 48000/1024. Hop, bins, the scales and the feature normaliser
+ * AINR_MODEL_ID_FULL: 16000/256 and 48000/1024. Hop, bins, the scales and the feature normaliser
  * of a row are fixed by dfn2_grid.h / dfn2_grid_make(). */
-#define DFN_EXAMPLE_MODEL_ID AINR_MODEL_ID_DFN2_FULL
+#define DFN_EXAMPLE_MODEL_ID AINR_MODEL_ID_FULL
 #define DFN_EXAMPLE_DEFAULT_MODEL_RATE 48000
 #define DFN_EXAMPLE_DEFAULT_MODEL_FFT  1024
 

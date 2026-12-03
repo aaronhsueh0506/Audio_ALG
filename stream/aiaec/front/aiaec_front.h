@@ -1,10 +1,10 @@
-/* Product front end for Align-ULCNet: the linear AEC and delay policy that turn the microphone and far end into what
- * aiaec_preprocess() takes (the AEC's float residual, the raw far of the same hop, one alignment event per model hop).
- * Its own unit, libaiaec_front.a: libaiaec.a has no AEC dependency, this one links the AEC library. A standalone sample
- * sets the same {sr, fft, hop_in} as for aiaec_init() and nothing else; the delay policy is internal (BALANCED, online
- * matched-filter estimate, 5 filters).
+/* Front end of the hybrid model (AIAEC_MODEL_ID_HYBRID): the linear AEC and delay policy that turn the microphone and
+ * far end into what aiaec_preprocess() takes (the AEC's float residual, the raw far of the same hop, one alignment event
+ * per model hop). Its own unit, libaiaec_front.a: libaiaec.a has no AEC dependency, this one links the AEC library. A
+ * standalone sample sets the same {sr, fft, hop_in, AIAEC_MODEL_ID_HYBRID} as for aiaec_init() and nothing else; the
+ * delay policy is internal (BALANCED, online matched-filter estimate, 5 filters).
  *
- *     AiaecConfig cfg = { sr, fft, hop_in };
+ *     AiaecConfig cfg = { sr, fft, hop_in, AIAEC_MODEL_ID_HYBRID };
  *     bytes = aiaec_front_get_mem_size(&cfg);                     // 0: refused
  *     f = aiaec_front_init(pool, bytes, &cfg, &err);              // pool: AIAEC_FRONT_ALIGNMENT
  *     per block: aiaec_front_preprocess(f, ctx, mic, far, &work); // the linear AEC, then the block pre
@@ -51,7 +51,8 @@ typedef struct AiaecFront AiaecFront;
 /* Pool bytes, 0 for a refused grid (reason from aiaec_front_init). */
 size_t aiaec_front_get_mem_size(const AiaecConfig *grid);
 
-/* grid: the AiaecConfig given to aiaec_init(). Statuses: AIAEC_ERR_NULL / _GRID / _IN_HOP / _POOL, AIAEC_FRONT_ERR_AEC. */
+/* grid: the AiaecConfig given to aiaec_init(). Statuses: AIAEC_ERR_NULL / _MODEL_ID (NONE or unknown) / _INPUT_KIND (a
+ * model that takes no residual) / _GRID / _IN_HOP / _POOL, AIAEC_FRONT_ERR_AEC. */
 AiaecFront *aiaec_front_init(void *pool, size_t pool_bytes, const AiaecConfig *grid, int *err);
 
 /* One block, mic and far int16 of grid.hop_in samples each: the linear AEC over the model hops, the events, then

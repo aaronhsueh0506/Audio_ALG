@@ -96,6 +96,7 @@ static void audio_synthesise(Audio *a, int n, const float *re, const float *im, 
 static int run_family_consistency(int sr, int fft, int n_erb, int hops,
                                    int bypass_hop, const char *label) {
     AinrConfig cfg = {0};
+    cfg.model_id = AINR_TEST_MODEL_ID;
     StreamMemReq req_pcm, req_freq;
     void *pool_pcm, *pool_freq;
     AinrCtx *ctx_pcm;
@@ -195,7 +196,7 @@ static int run_family_consistency(int sr, int fft, int n_erb, int hops,
  * delivers a full N-frame output of real (non-silent) spectra, not an error or a short block. */
 static int test_core_ordering_and_bypass(void) {
     const int n = T2_N, hop = T2_FFT / 2, n_bins = T2_FFT / 2 + 1;
-    AinrConfig cfg = { T2_SR, T2_FFT, T2_N * (T2_FFT / 2), NULL, NULL, 0 };
+    AinrConfig cfg = { T2_SR, T2_FFT, T2_N * (T2_FFT / 2), NULL, NULL, 0, AINR_TEST_MODEL_ID };
     StreamMemReq req;
     AinrFreqCtx *ctx;
     StreamWork io;
@@ -266,7 +267,7 @@ static int test_core_ordering_and_bypass(void) {
  * (the N-frame scaling scratch and the block staging that the N=1 coverage never reaches). */
 static int test_freq_core_matches_pcm_core(void) {
     const int n = T2_N, hop = T2_FFT / 2, n_bins = T2_FFT / 2 + 1;
-    AinrConfig cfg = { T2_SR, T2_FFT, T2_N * (T2_FFT / 2), NULL, NULL, 0 };
+    AinrConfig cfg = { T2_SR, T2_FFT, T2_N * (T2_FFT / 2), NULL, NULL, 0, AINR_TEST_MODEL_ID };
     StreamMemReq req_p, req_f;
     AinrCtx *ctx_p;
     AinrFreqCtx *ctx_f;

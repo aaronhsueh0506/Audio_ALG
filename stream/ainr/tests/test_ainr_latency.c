@@ -57,6 +57,7 @@ static int check_pulse(const float *out, size_t n, size_t idx, const char *label
  * not derived from the library's own formula. */
 static int run_case(int sr, int fft, int n_erb, int n, int want_queue, int want_latency, const char *label) {
     AinrConfig cfg = {0};
+    cfg.model_id = AINR_TEST_MODEL_ID;
     StreamMemReq req;
     AinrGraphInfo gi;
     int hop = fft / 2, n_bins = fft / 2 + 1, hop_in = n * hop;

@@ -49,7 +49,7 @@ static AiaecFront *make_front(const Case *c, void **pool) {
     size_t bytes;
     int err = -99;
     AiaecFront *f;
-    g.sr = c->sr; g.fft = c->fft; g.hop_in = c->fft / 2 * c->n_frames;
+    g.sr = c->sr; g.fft = c->fft; g.hop_in = c->fft / 2 * c->n_frames; g.model_id = AIAEC_MODEL_ID_HYBRID;
     aiaec_front_config_defaults(&fc, &g);
     fc.delay_mode = c->mode;
     fc.delay_num_filters = c->filters;

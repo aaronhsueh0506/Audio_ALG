@@ -1,7 +1,7 @@
 /* Align-ULCNet packet graph (frames_per_call N = 4 at 16k/512, layout 19) through the real public API, with a
  * deterministic host stand-in for the accelerator that implements the graph's semantics: a frame whose frame_reset
  * is 1.0 resets the model state to zero before the frame and bypasses it (identity mask, state stays zero), any
- * other frame steps the state. Align-ULCNet product only.
+ * other frame steps the state. The hybrid model (Align-ULCNet) only.
  *
  *   spectra   the _freq family at N=4 equals the _freq family at N=1 applying the same events, bit for bit, for
  *             event streams: none, frame 1, frame 3, the last frame, two in one packet, adjacent, one in every packet, every
@@ -33,17 +33,12 @@
 
 #include "aiaec.h"
 #include "aiaec_test_fixture.h"
-#include "aiaec_product.h"
 #include "audio_stft.h"
 #include "graph_io.h"
 #include "graph_io_alignulcnet.h"
 #include "stream_mem.h"
 #include "stream_run.h"
 #include "ulcnet_prepost.h"
-
-#if AIAEC_PRODUCT_MODEL_ID != AIAEC_MODEL_ID_ALIGN_ULCNET
-#error "test_aiaec_packet.c is the Align-ULCNet product's test"
-#endif
 
 #define FFT 512
 #define HOP 256
@@ -60,7 +55,7 @@ static int g_fail = 0;
 
 static AiaecConfig cfg_n(int n) {
     AiaecConfig cfg;
-    cfg.sr = 16000; cfg.fft = FFT; cfg.hop_in = HOP * n;
+    cfg.sr = 16000; cfg.fft = FFT; cfg.hop_in = HOP * n; cfg.model_id = AIAEC_MODEL_ID_HYBRID;
     return cfg;
 }
 

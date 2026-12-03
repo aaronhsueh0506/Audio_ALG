@@ -1,5 +1,5 @@
-/* Non-finite input to the AIAEC product entries, for the model the build binds (aiaec_product.h); compiled once per
- * product.
+/* Non-finite input to the AIAEC entries, for one model (-DAIAEC_TEST_MODEL_ID, the id its configs carry); compiled once
+ * per model.
  *
  *   limit    +-FLT_MAX in every plane of the _freq family (both models), and +-2^112 (AIAEC_PCM_LIMIT_BITS) in the
  *            Align-ULCNet residual and far of the PCM family, with each sign, an alternating sign, sign patterns that
@@ -27,12 +27,11 @@
 
 #include "aiaec.h"
 #include "aiaec_test_fixture.h"
-#include "aiaec_product.h"
 
-#define PRODUCT_DV (AIAEC_PRODUCT_MODEL_ID == AIAEC_MODEL_ID_DEEPVQE_S)
-#define PRODUCT_AL (AIAEC_PRODUCT_MODEL_ID == AIAEC_MODEL_ID_ALIGN_ULCNET)
+#define MODEL_E2E (AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_E2E)
+#define MODEL_HYBRID (AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_HYBRID)
 
-#if !PRODUCT_DV
+#if !MODEL_E2E
 #include "ulcnet_stream.h"
 #endif
 
@@ -58,7 +57,7 @@ typedef struct Inst {
 } Inst;
 
 static size_t plane_len(const Inst *x) { return (size_t)x->n * (size_t)x->nb; }
-static int plane_count(const Inst *x) { return x->freq ? 4 : (PRODUCT_AL ? 2 : 0); }
+static int plane_count(const Inst *x) { return x->freq ? 4 : (MODEL_HYBRID ? 2 : 0); }
 static size_t this_plane_len(const Inst *x, int p) { return x->freq ? plane_len(x) : (size_t)x->hop_in * (p >= 0); }
 
 static int inst_open(Inst *x, int sr, int fft, int n, int freq) {
@@ -67,7 +66,7 @@ static int inst_open(Inst *x, int sr, int fft, int n, int freq) {
     int rc;
     memset(x, 0, sizeof(*x));
     x->freq = freq; x->sr = sr; x->fft = fft; x->n = n; x->hop = fft / 2; x->nb = fft / 2 + 1; x->hop_in = x->hop * n;
-    cfg.sr = sr; cfg.fft = fft; cfg.hop_in = x->hop_in;
+    cfg.sr = sr; cfg.fft = fft; cfg.hop_in = x->hop_in; cfg.model_id = AIAEC_TEST_MODEL_ID;
     rc = freq ? aiaec_get_mem_size_freq(&cfg, &req) : aiaec_get_mem_size(&cfg, &req);
     if (rc != AIAEC_OK) { FAIL("get_mem_size fft=%d n=%d rc=%d", fft, n, rc); return -1; }
     x->pool = alloc_aligned((size_t)req.bytes);
@@ -104,7 +103,7 @@ static int inst_pre(Inst *x, StreamWork *w) {
         AiaecFreqInput fin;
         memset(&fin, 0, sizeof(fin));
         fin.frames = x->n;
-        if (PRODUCT_DV) {
+        if (MODEL_E2E) {
             fin.kind = AIAEC_INPUT_MIC_FAR;
             fin.u.mic_far.mic_re = x->plane[0]; fin.u.mic_far.mic_im = x->plane[1];
             fin.u.mic_far.far_re = x->plane[2]; fin.u.mic_far.far_im = x->plane[3];
@@ -119,7 +118,7 @@ static int inst_pre(Inst *x, StreamWork *w) {
         AiaecInput in;
         memset(&in, 0, sizeof(in));
         in.samples = x->hop_in;
-        if (PRODUCT_DV) {
+        if (MODEL_E2E) {
             in.kind = AIAEC_INPUT_MIC_FAR;
             in.u.mic_far.mic_in = x->mic16; in.u.mic_far.far_in = x->far16;
         } else {
@@ -143,7 +142,7 @@ static void run_accel(const StreamWork *w, int n) {
     float *d = w->outputs[0].data;
     size_t i, b, f;
     if (w->action != STREAM_WORK_SUBMIT) return;
-    if (PRODUCT_DV) {
+    if (MODEL_E2E) {
         const size_t tapn = 9, bins = w->outputs[0].elements / (tapn * 2u * (size_t)n);
         memset(d, 0, w->outputs[0].elements * sizeof(float));
         for (f = 0; f < (size_t)n; ++f)
@@ -214,7 +213,7 @@ static int section_limit(void) {
     int g, fam, pat, only, cases = 0, bad = 0;
     for (g = 0; g < N_GRIDS; ++g) {
         for (fam = 0; fam < 2; ++fam) {
-            if (PRODUCT_DV && !fam) continue;   /* DeepVQE-S PCM input is int16: it cannot be non-finite */
+            if (MODEL_E2E && !fam) continue;   /* DeepVQE-S PCM input is int16: it cannot be non-finite */
             for (pat = PAT_POS_ALL; pat <= PAT_COS_NYQ; ++pat) {
                 const int n_only = (pat == PAT_ONE_POS || pat == PAT_ONE_NEG) ? 4 : 1;
                 for (only = 0; only < n_only; ++only) {
@@ -251,7 +250,7 @@ static int section_limit(void) {
     return bad;
 }
 
-#if PRODUCT_DV
+#if MODEL_E2E
 /* ---------------------------------------------------------------------------------------------
  * overflow
  * ------------------------------------------------------------------------------------------- */
@@ -382,7 +381,7 @@ static int section_refusal(void) {
             int planes, n_bad;
             float BAD[6];
             char label[96];
-            if (PRODUCT_DV && !fam) continue;
+            if (MODEL_E2E && !fam) continue;
             if (inst_open(&x, GRIDS[g].sr, GRIDS[g].fft, GRIDS[g].n, fam) != 0) return 1;
             planes = plane_count(&x);
             BAD[0] = NAN; BAD[1] = INFINITY; BAD[2] = -INFINITY;
@@ -419,13 +418,13 @@ static int section_order(void) {
     static Out out;
     Inst x;
     StreamWork w;
-    const int fam = PRODUCT_AL ? 0 : 1;
+    const int fam = MODEL_HYBRID ? 0 : 1;
     int bad = 0;
 
     if (inst_open(&x, 16000, 256, 1, fam) != 0) return 1;
     fill_clean(&x, 0);
     x.plane[0][0] = NAN;
-    if (PRODUCT_AL && !fam) {
+    if (MODEL_HYBRID && !fam) {
         AiaecInput in;
         memset(&in, 0, sizeof(in));
         in.kind = AIAEC_INPUT_RESIDUAL_FAR; in.samples = x.hop_in;
@@ -453,7 +452,7 @@ static int section_order(void) {
         AiaecFreqInput fin;
         memset(&fin, 0, sizeof(fin));
         fin.frames = x.n;
-        if (PRODUCT_DV) {
+        if (MODEL_E2E) {
             fin.kind = AIAEC_INPUT_MIC_FAR;
             fin.u.mic_far.mic_re = x.plane[0]; fin.u.mic_far.mic_im = x.plane[1];
             fin.u.mic_far.far_re = x.plane[2]; fin.u.mic_far.far_im = x.plane[3];
@@ -463,14 +462,14 @@ static int section_order(void) {
             fin.u.residual_far.far_re = x.plane[2]; fin.u.residual_far.far_im = x.plane[3];
             fin.u.residual_far.events = x.ev; fin.u.residual_far.event_count = x.n;
         }
-        fin.kind = PRODUCT_DV ? AIAEC_INPUT_RESIDUAL_FAR : AIAEC_INPUT_MIC_FAR;
+        fin.kind = MODEL_E2E ? AIAEC_INPUT_RESIDUAL_FAR : AIAEC_INPUT_MIC_FAR;
         CHECK(aiaec_preprocess_freq(x.fc, &fin, &w) == AIAEC_ERR_INPUT_KIND, "order: wrong kind with a NaN plane is not INPUT_KIND");
-        fin.kind = PRODUCT_DV ? AIAEC_INPUT_MIC_FAR : AIAEC_INPUT_RESIDUAL_FAR; fin.frames = x.n + 1;
+        fin.kind = MODEL_E2E ? AIAEC_INPUT_MIC_FAR : AIAEC_INPUT_RESIDUAL_FAR; fin.frames = x.n + 1;
         CHECK(aiaec_preprocess_freq(x.fc, &fin, &w) == AIAEC_ERR_INPUT_SIZE, "order: wrong frames with a NaN plane is not INPUT_SIZE");
         fin.frames = x.n;
-        if (PRODUCT_DV) fin.u.mic_far.far_im = NULL; else fin.u.residual_far.far_im = NULL;
+        if (MODEL_E2E) fin.u.mic_far.far_im = NULL; else fin.u.residual_far.far_im = NULL;
         CHECK(aiaec_preprocess_freq(x.fc, &fin, &w) == AIAEC_ERR_NULL, "order: a NULL plane with a NaN plane is not ERR_NULL");
-        if (PRODUCT_DV) fin.u.mic_far.far_im = x.plane[3]; else fin.u.residual_far.far_im = x.plane[3];
+        if (MODEL_E2E) fin.u.mic_far.far_im = x.plane[3]; else fin.u.residual_far.far_im = x.plane[3];
         CHECK(aiaec_preprocess_freq(x.fc, &fin, &w) == AIAEC_ERR_NONFINITE_INPUT, "order: the NaN plane alone is not refused");
         x.plane[0][0] = 0.1f;
         CHECK(aiaec_preprocess_freq(x.fc, &fin, &w) == AIAEC_OK, "order: clean preprocess");
@@ -488,7 +487,7 @@ static int section_order(void) {
 }
 
 int main(void) {
-#if !PRODUCT_DV
+#if !MODEL_E2E
     if (AIAEC_PCM_LIMIT_BITS != ULCNET_STREAM_PCM_LIMIT_BITS) {
         printf("FAIL: AIAEC_PCM_LIMIT_BITS %08x != ULCNET_STREAM_PCM_LIMIT_BITS %08x\n",
                (unsigned)AIAEC_PCM_LIMIT_BITS, (unsigned)ULCNET_STREAM_PCM_LIMIT_BITS);
@@ -496,11 +495,11 @@ int main(void) {
     }
 #endif
     g_fail |= section_limit();
-#if PRODUCT_DV
+#if MODEL_E2E
     g_fail |= section_overflow();
 #endif
     g_fail |= section_refusal();
     g_fail |= section_order();
-    printf("test_aiaec_nonfinite[%s]: %s\n", PRODUCT_DV ? "deepvqe_s" : "align_ulcnet", g_fail ? "FAIL" : "PASS");
+    printf("test_aiaec_nonfinite[%s]: %s\n", MODEL_E2E ? "deepvqe_s" : "align_ulcnet", g_fail ? "FAIL" : "PASS");
     return g_fail;
 }

@@ -1,9 +1,8 @@
 /* ainr.h implementation: a block-level (hop_in samples per call) wrapper over dfn2_stream's hop entries (N == 1) and
- * packet entries (N > 1). The bound model's grid comes from dfn2_grids.h, its graphs from graph_io_dfn2.h; the ERB
- * tables are the caller's, and the library reads no file. */
+ * packet entries (N > 1). cfg->model_id (AINR_MODEL_ID_*) picks the model; its grid comes from dfn2_grids.h, its graphs
+ * from graph_io_dfn2.h; the ERB tables are the caller's, and the library reads no file. */
 
 #include "ainr.h"
-#include "ainr_product.h"
 
 #include <math.h>
 #include <string.h>
@@ -14,12 +13,12 @@
 #include "graph_io_dfn2.h"
 #include "stream_mem.h"
 
-/* Every model_id this archive variant (full or mask-only) can be bound to. AINR_PRODUCT_MODEL_ID must be one of them; a
- * product bound to the other variant's ID gets AINR_ERR_MODEL_ID from every resolve. */
+/* Every model_id this archive variant (full or mask-only, the DFN2 lib's compile-time switch) runs; a config naming the
+ * other variant's model, AINR_MODEL_ID_NONE or an unknown value gets AINR_ERR_MODEL_ID from every entry. */
 #ifdef DFN2_MASK_ONLY
-static const int AINR_BUILD_VARIANT_MODEL_IDS[] = { AINR_MODEL_ID_DFN2_LITE };
+static const int AINR_BUILD_VARIANT_MODEL_IDS[] = { AINR_MODEL_ID_LITE };
 #else
-static const int AINR_BUILD_VARIANT_MODEL_IDS[] = { AINR_MODEL_ID_DFN2_FULL, AINR_MODEL_ID_DFN2_FULL_L0 };
+static const int AINR_BUILD_VARIANT_MODEL_IDS[] = { AINR_MODEL_ID_FULL, AINR_MODEL_ID_FULL_L0 };
 #endif
 #define AINR_BUILD_VARIANT_MODEL_IDS_ROWS \
     ((int)(sizeof(AINR_BUILD_VARIANT_MODEL_IDS) / sizeof(AINR_BUILD_VARIANT_MODEL_IDS[0])))
@@ -31,9 +30,6 @@ static int ainr_model_id_in_build(int model_id)
         if (AINR_BUILD_VARIANT_MODEL_IDS[i] == model_id) return 1;
     return 0;
 }
-
-/* The one model this product ships (ainr_product.h). Never a caller input. */
-#define AINR_BOUND_MODEL_ID ((int)(AINR_PRODUCT_MODEL_ID))
 
 /* The recurrent state is never host-registered: the accelerator owns it, so StreamWork lists only the
  * per-hop tensors (erb and spec windows in; mask, coefs, alpha out). */
@@ -54,7 +50,7 @@ struct AinrFreqCtx { AinrCore core; };
 
 typedef enum AinrFamily { AINR_FAMILY_PCM = 0, AINR_FAMILY_FREQ } AinrFamily;
 
-/* cfg to the bound model's grid and N. Order: the bound model belongs to this archive variant; a grid for (sr, fft);
+/* cfg to the model's grid and N. Order: cfg->model_id is a model of this archive variant; a grid for (sr, fft);
  * hop_in divisibility; N within DFN2_MODEL_MAX_FRAMES_PER_CALL. Which N has a graph is ainr_get_graph_info()'s. */
 static int ainr_resolve(const AinrConfig *cfg, DFN2Grid *grid, int *n_out)
 {
@@ -63,8 +59,8 @@ static int ainr_resolve(const AinrConfig *cfg, DFN2Grid *grid, int *n_out)
     int model_hop, n;
 
     if (!cfg || !grid || !n_out) return AINR_ERR_NULL;
-    if (!ainr_model_id_in_build(AINR_BOUND_MODEL_ID)) return AINR_ERR_MODEL_ID;
-    row = dfn2_grids_find(AINR_BOUND_MODEL_ID, cfg->sr, cfg->fft);
+    if (!ainr_model_id_in_build(cfg->model_id)) return AINR_ERR_MODEL_ID;
+    row = dfn2_grids_find(cfg->model_id, cfg->sr, cfg->fft);
     if (!row) return AINR_ERR_GRID;
 
     model_hop = cfg->fft / 2;
@@ -174,7 +170,7 @@ int ainr_get_graph_info(const AinrConfig *cfg, AinrGraphInfo *info)
     row = graph_io_dfn2_lookup(GRAPH_IO_DFN2_PRODUCT, cfg->sr, cfg->fft, n, grid.mask_lookahead);
     if (!row || graph_io_expand(&row->row, &g) != GRAPH_IO_OK) return AINR_ERR_NO_GRAPH;
     info->file = g.file;
-    info->model_id = AINR_BOUND_MODEL_ID;
+    info->model_id = cfg->model_id;
     info->frames = n;
     info->ports = g.wiring;
     info->erb_file = row->erb_file;
@@ -470,8 +466,8 @@ const char *ainr_status_text(int code)
     switch (code) {
     case AINR_OK: return "ok";
     case AINR_ERR_NULL: return "null argument";
-    case AINR_ERR_MODEL_ID: return "the product's bound model does not belong to this archive variant";
-    case AINR_ERR_GRID: return "no grid of the bound model for (sr, fft)";
+    case AINR_ERR_MODEL_ID: return "model_id is AINR_MODEL_ID_NONE, no model of this library, or not of this archive variant";
+    case AINR_ERR_GRID: return "no grid of the model for (sr, fft)";
     case AINR_ERR_IN_HOP: return "hop_in is not a positive multiple of model_hop";
     case AINR_ERR_FRAMES_PER_CALL: return "frames per call (hop_in / model_hop) beyond the model's maximum";
     case AINR_ERR_POOL: return "pool too small or misaligned";

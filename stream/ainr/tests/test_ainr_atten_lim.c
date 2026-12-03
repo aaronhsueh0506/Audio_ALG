@@ -56,7 +56,7 @@ static int run_case(int sr, int fft, int n_erb, int n, const char *label) {
 
     ErbTables erb = erb_tables_synthetic(n_bins, n_erb);
     memset(&cfg, 0, sizeof(cfg));
-    cfg.sr = sr; cfg.fft = fft; cfg.hop_in = n * (fft / 2);
+    cfg.sr = sr; cfg.fft = fft; cfg.hop_in = n * (fft / 2); cfg.model_id = AINR_TEST_MODEL_ID;
 
     /* Behaviour: default (catalog, disabled) vs 20 dB, same input; the value survives a reset. */
     ctx = make_pcm(&cfg, &erb);

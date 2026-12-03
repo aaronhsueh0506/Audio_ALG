@@ -1,6 +1,6 @@
 /* Host coverage for aiaec_preprocess() / aiaec_postprocess() through the real public API,
- * end to end, for the model the build binds (aiaec_product.h). The Makefile compiles this file once
- * per product (-DAIAEC_PRODUCT_MODEL_ID=...); the catalog's refusals are in test_aiaec_catalog.c.
+ * end to end, for one model. The Makefile compiles this file once per model (-DAIAEC_TEST_MODEL_ID=..., the id the
+ * configs carry); the catalog's refusals are in test_aiaec_catalog.c.
  *
  *   DeepVQE-S (N=1 at 16k/256, N=1 and N=4 at 16k/512, N=1 and N=2 at 48k/1024): the block path against the deepvqe_stream
  *     packet entries driven directly, bit-exact PCM and identical accelerator-side tensors;
@@ -17,13 +17,12 @@
 #include <string.h>
 
 #include "aiaec.h"
-#include "aiaec_product.h"
 #include "deepvqe_stream.h"
 #include "ulcnet_stream.h"
 #include "tests/s16_oracle.h"
 
-#define PRODUCT_DV (AIAEC_PRODUCT_MODEL_ID == AIAEC_MODEL_ID_DEEPVQE_S)
-#define PRODUCT_AL (AIAEC_PRODUCT_MODEL_ID == AIAEC_MODEL_ID_ALIGN_ULCNET)
+#define MODEL_E2E (AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_E2E)
+#define MODEL_HYBRID (AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_HYBRID)
 
 static int g_fail = 0;
 #define FAIL(...) do { fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); g_fail = 1; } while (0)
@@ -32,7 +31,7 @@ static int g_fail = 0;
 static AiaecConfig make_cfg_sr(int sr, int fft, int n) {
     AiaecConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.sr = sr; cfg.fft = fft; cfg.hop_in = (fft / 2) * n;
+    cfg.sr = sr; cfg.fft = fft; cfg.hop_in = (fft / 2) * n; cfg.model_id = AIAEC_TEST_MODEL_ID;
     return cfg;
 }
 
@@ -72,7 +71,7 @@ static int pcm16_close(const int16_t *a, const int16_t *b, size_t n) {
 
 /* Deterministic fakes keyed by a global hop/call counter, for same-N, same-sequence A/B comparisons
  * (two contexts fed bit-identical inputs and outputs in the same order must agree bit for bit). */
-#if PRODUCT_DV
+#if MODEL_E2E
 static void fake_taps(long long ghop, float *dst, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i)
@@ -80,7 +79,7 @@ static void fake_taps(long long ghop, float *dst, size_t n) {
 }
 #endif
 
-#if PRODUCT_AL
+#if MODEL_HYBRID
 static void fake_mask(long long ghop, float *dst, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i)
@@ -88,7 +87,7 @@ static void fake_mask(long long ghop, float *dst, size_t n) {
 }
 #endif
 
-#if PRODUCT_DV
+#if MODEL_E2E
 /* A pure function of the input mic/far spectra, frame by frame: required wherever two drivers run
  * different frames_per_call (frame f of an N=4 batch and the N=1 hop with the same content must
  * produce the same taps). mic/far are [2][N][bins]: real plane, then imaginary plane. */
@@ -418,9 +417,9 @@ static int section_trim(int sr, int n, int fft) {
     free(mic_in); free(far_zero); free(pcm_out); free(pool);
     return 0;
 }
-#endif /* PRODUCT_DV */
+#endif /* MODEL_E2E */
 
-#if PRODUCT_AL
+#if MODEL_HYBRID
 static void al_input(AiaecInput *in, const float *residual, const float *far, const AiaecAlignEvent *ev, int samples, int n_events) {
     memset(in, 0, sizeof(*in));
     in->kind = AIAEC_INPUT_RESIDUAL_FAR;
@@ -619,9 +618,9 @@ static int section_trim_align(void) {
     free(residual); free(far_zero); free(pcm_out); free(expect_pcm); free(pool);
     return 0;
 }
-#endif /* PRODUCT_AL */
+#endif /* MODEL_HYBRID */
 
-/* Fills a valid input for the product's model; samples = cfg hop_in, zeros. */
+/* Fills a valid input for the model under test; samples = cfg hop_in, zeros. */
 typedef struct Feed {
     int16_t mic[1024], far16[1024];
     float resid[1024], farf[1024];
@@ -631,7 +630,7 @@ typedef struct Feed {
 static void feed_input(const Feed *f, int samples, int n, AiaecInput *in) {
     memset(in, 0, sizeof(*in));
     in->samples = samples;
-#if PRODUCT_DV
+#if MODEL_E2E
     (void)n;
     in->kind = AIAEC_INPUT_MIC_FAR;
     in->u.mic_far.mic_in = f->mic;
@@ -647,7 +646,7 @@ static void feed_input(const Feed *f, int samples, int n, AiaecInput *in) {
 
 static void fake_head(StreamWork *w) {
     if (w->action != STREAM_WORK_SUBMIT) return;
-#if PRODUCT_DV
+#if MODEL_E2E
     fake_taps(0, w->outputs[0].data, w->outputs[0].elements);
 #else
     fake_mask(0, w->outputs[0].data, w->outputs[0].elements);
@@ -668,15 +667,15 @@ static int section_work_views(void) {
     if (!ctx) return 1;
     feed_input(&feed, 128, 1, &input);
     CHECK(aiaec_preprocess(ctx, &input, &live) == AIAEC_OK && live.action == STREAM_WORK_SUBMIT, "views: live preprocess");
-    CHECK(live.input_count == (PRODUCT_DV ? 2 : 4) && live.output_count == 1, "views: counts %d/%d", live.input_count, live.output_count);
+    CHECK(live.input_count == (MODEL_E2E ? 2 : 4) && live.output_count == 1, "views: counts %d/%d", live.input_count, live.output_count);
     for (k = 0; k < live.input_count; ++k) {
-        const unsigned c = PRODUCT_DV ? 2u : 1u;
+        const unsigned c = MODEL_E2E ? 2u : 1u;
         CHECK(live.inputs[k].data != NULL && live.inputs[k].b == 1u && live.inputs[k].c == c && live.inputs[k].h == 1u &&
               live.inputs[k].w == 129u && live.inputs[k].elements == (size_t)c * 129u, "views: inputs[%d] shape", k);
     }
     CHECK(live.outputs[0].data != NULL && live.outputs[0].b == 1u && live.outputs[0].elements ==
-          (PRODUCT_DV ? 129u * 18u : 2u * 129u), "views: outputs[0] shape");
-    CHECK(PRODUCT_DV ? (live.outputs[0].c == 1u && live.outputs[0].h == 129u && live.outputs[0].w == 18u)
+          (MODEL_E2E ? 129u * 18u : 2u * 129u), "views: outputs[0] shape");
+    CHECK(MODEL_E2E ? (live.outputs[0].c == 1u && live.outputs[0].h == 129u && live.outputs[0].w == 18u)
                      : (live.outputs[0].c == 2u && live.outputs[0].h == 1u && live.outputs[0].w == 129u),
           "views: outputs[0] axes");
     fake_head(&live);
@@ -704,7 +703,7 @@ static int section_mismatch(void) {
 
     /* wrong kind: the other model's input */
     feed_input(&feed, 128, 1, &input);
-    input.kind = PRODUCT_DV ? AIAEC_INPUT_RESIDUAL_FAR : AIAEC_INPUT_MIC_FAR;
+    input.kind = MODEL_E2E ? AIAEC_INPUT_RESIDUAL_FAR : AIAEC_INPUT_MIC_FAR;
     rc = aiaec_preprocess(ctx, &input, &work);
     CHECK(rc == AIAEC_ERR_INPUT_KIND, "mismatch: wrong kind rc=%d", rc);
     CHECK(aiaec_state_generation(ctx) == gen_before, "mismatch: state advanced after a rejected kind");
@@ -715,7 +714,7 @@ static int section_mismatch(void) {
     CHECK(rc == AIAEC_ERR_INPUT_SIZE, "mismatch: wrong samples rc=%d", rc);
     CHECK(aiaec_state_generation(ctx) == gen_before, "mismatch: state advanced after a bad sample count");
 
-#if PRODUCT_AL
+#if MODEL_HYBRID
     feed_input(&feed, 128, 0, &input);
     rc = aiaec_preprocess(ctx, &input, &work);
     CHECK(rc == AIAEC_ERR_INPUT_SIZE, "mismatch: event_count=0 rc=%d", rc);
@@ -795,7 +794,7 @@ static int section_pool(void) {
 }
 
 int main(void) {
-#if PRODUCT_DV
+#if MODEL_E2E
     g_fail |= section_deepvqe_block_vs_stream(16000, 1, 256);
     g_fail |= section_deepvqe_block_vs_stream(16000, 1, 512);
     g_fail |= section_deepvqe_block_vs_stream(16000, 4, 512);
@@ -810,7 +809,7 @@ int main(void) {
     g_fail |= section_trim(48000, 1, 1024);
     g_fail |= section_trim(48000, 2, 1024);
 #endif
-#if PRODUCT_AL
+#if MODEL_HYBRID
     g_fail |= section_align_block();
     g_fail |= section_bypass_ignores_run_status();
     g_fail |= section_trim_align();
@@ -819,6 +818,6 @@ int main(void) {
     g_fail |= section_mismatch();
     g_fail |= section_pool();
 
-    printf("test_aiaec_block[%s]: %s\n", PRODUCT_DV ? "deepvqe_s" : "align_ulcnet", g_fail ? "FAIL" : "PASS");
+    printf("test_aiaec_block[%s]: %s\n", MODEL_E2E ? "deepvqe_s" : "align_ulcnet", g_fail ? "FAIL" : "PASS");
     return g_fail;
 }

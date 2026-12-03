@@ -194,6 +194,7 @@ static int run_family(Fam f, const AinrConfig *cfg, const ErbTables *erb, int n_
 
 static int run_case(int sr, int fft, int n_erb, int n, uint64_t pcm_bytes, uint64_t freq_bytes, const char *label) {
     AinrConfig cfg = {0};
+    cfg.model_id = AINR_TEST_MODEL_ID;
     ErbTables erb = erb_tables_synthetic(fft / 2 + 1, n_erb);
     int f, rc = 0;
     cfg.sr = sr; cfg.fft = fft; cfg.hop_in = n * (fft / 2);

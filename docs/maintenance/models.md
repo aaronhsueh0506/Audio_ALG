@@ -234,15 +234,15 @@ The product path of DFN2, DeepVQE-S and Align-ULCNet (`ainr.h` / `aiaec.h`) uses
 
 | Header | For |
 |---|---|
-| `stream/ainr/ainr.h` | DFN2 product (PCM, PCM -> spectrum, spectrum -> spectrum); `ainr_get_graph_info()` reports the graph, ports, ERB file and `queue_frames` |
+| `stream/ainr/ainr.h` | DFN2 product (PCM, PCM -> spectrum, spectrum -> spectrum); `cfg.model_id` picks the model (`AINR_MODEL_ID_FULL` 1, `AINR_MODEL_ID_LITE` 2, `AINR_MODEL_ID_FULL_L0` 3; NONE / unknown are `AINR_ERR_MODEL_ID`); `ainr_get_graph_info()` reports the graph, ports, ERB file and `queue_frames` |
 | `stream/ainr/bridge/ainr_bridge.h` | DFN2 on an 8 / 16 kHz host (the 48 kHz model behind a rate bridge) |
 | `stream/ainr/ainr_erb_file.h` | sample-side loader of the ERB matrix file `AinrGraphInfo.erb_file` (`fb_<sr>_<n_erb>.bin`, `ainr_erb_file_load()`, header-only; the library reads no file) |
-| `stream/aiaec/aiaec.h` | DeepVQE-S and Align-ULCNet product; `aiaec_get_graph_info()` reports the graph, ports and input kind |
-| `stream/aiaec/front/aiaec_front.h` | Align-ULCNet standalone sample (links `libaiaec_front.a` and the AEC library) |
+| `stream/aiaec/aiaec.h` | DeepVQE-S and Align-ULCNet product, one archive; `cfg.model_id` picks the model (`AIAEC_MODEL_ID_E2E` 1 = DeepVQE-S, `AIAEC_MODEL_ID_HYBRID` 10 = Align-ULCNet; NONE / unknown are `AIAEC_ERR_MODEL_ID`; the header carries no model name); `aiaec_get_graph_info()` reports the graph, ports and input kind |
+| `stream/aiaec/front/aiaec_front.h` | the hybrid model's standalone sample (links `libaiaec_front.a` and the AEC library; the end-to-end model is `AIAEC_ERR_INPUT_KIND`, NONE or an unknown id `AIAEC_ERR_MODEL_ID`) |
 | `stream/common/stream_run.h` (library-internal, not shipped) | `StreamMemReq`, `StreamPortShape` and `StreamWiring` (the reported graph), `StreamWork` (the block's tensors, action and state generation) and the run status values `STREAM_RUN_OK`, `STREAM_RUN_NOT_STARTED`, `STREAM_RUN_FAILED` (header-only, SDK-free). `ainr.h` and `aiaec.h` carry its guarded block verbatim, so each is self-contained and both compile in one unit: edit `stream_run.h`, then paste the block into both (`check-public-headers` pins the copies). The model streams, `stream_mem.h`, `graph_io.h` and `stream_check.h` include it |
 | `stream/common/stream_check.h` (debug, with the `stream/common` root) | debug checker: `stream_check_ports(&gi.ports, ...)` and `stream_check_work(&gi.ports, &work)`, in its own archive `libstream_check.a` (`make -C stream/common`, `print-lib-path`); the board samples link it only with `SAMPLE_CHECK`, and no product library carries it |
 
-`graph_io.h`, `graph_io_*.h` and `stream_mem.h` are library-internal and not part of the set: the graph tables are compiled into the libraries and reached through `ainr_get_graph_info()` / `aiaec_get_graph_info()`.
+`graph_io.h`, `graph_io_*.h` and `stream_mem.h` are library-internal and not part of the set: the graph tables are compiled into the libraries and reached through `ainr_get_graph_info()` / `aiaec_get_graph_info()`. There is no product header and no build-time model binding: `make -C stream` merges the five stream archives into one customer archive (`libai_audio.a`, `print-lib-path`, `print-sources`), and `make -C stream test` force-loads it with audiolib into one program and a shared object, walks every model id (`stream/tests/test_ai_audio.c`) and audits members and exports; `ainr_bridge`, `aiaec_front` and audiolib stay separate archives.
 
 Include roots: a product's header directory alone (`stream/ainr` or `stream/aiaec`; `stream/ainr/bridge` and `stream/aiaec/front` for their companions; `stream/common` only for `stream_check.h`); audiolib roots (`common/`, `common/include`
 for `fft_wrapper.h`) are needed only for `ainr_bridge.h`. An application on a frequency-domain core also includes the
@@ -254,5 +254,7 @@ The DFN2, DeepVQE-S and Align-ULCNet library sources include no stream header; `
       the run-contract block of `ainr.h` and `aiaec.h` equals `stream_run.h`'s; the whole set with `stream_check.h`
       is one translation unit and keeps C linkage:
       `make -C stream/common check-public-headers` (part of `make -C stream/common test`).
+- [ ] One archive serves every model id of both headers, force-loaded with audiolib and as a shared object:
+      `make -C stream test`.
 
 [返回本主題](README.md)

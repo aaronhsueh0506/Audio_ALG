@@ -1,4 +1,4 @@
-/* The product API at N > 1 against N == 1, mask_lookahead 0 model (id 3), one stateful
+/* The ainr.h API at N > 1 against N == 1, the mask_lookahead 0 model (AINR_MODEL_ID_FULL_L0, the configs' id), one stateful
  * stand-in accelerator: PCM and _freq equal hop for hop, bit for bit, through a failed run, a non-finite head and a reset; N + 2
  * frame windows, N heads, queue_frames 0, N times fewer jobs; a wrong window slice is detected. Rows 16 kHz N 8, 32 kHz N 4, 48 kHz N 2. */
 
@@ -97,7 +97,7 @@ static void make_spec(float *re, float *im, float *ar, float *ai, int hops, int 
 
 /* `n` frames per call (the block stream, or 1: the one-frame stream running N hops per block of the other). */
 static void run(const Row *r, int n, int freq, int slice_shift, int total_n, Out *out) {
-    AinrConfig cfg = { r->sr, r->fft, n * (r->fft / 2), NULL, NULL, 0 };
+    AinrConfig cfg = { r->sr, r->fft, n * (r->fft / 2), NULL, NULL, 0, AINR_TEST_MODEL_ID };
     const int hop = r->fft / 2, nb = hop + 1;
     StreamMemReq req;
     AinrGraphInfo gi;

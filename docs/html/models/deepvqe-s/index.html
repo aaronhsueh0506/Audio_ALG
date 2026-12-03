@@ -29,19 +29,21 @@
 <p>板端 graph 檔：每個模型一個檔，所有列共用 <code>deepvqes/nvt_model.bin</code>，sample 開 <code>SAMPLE_MODEL_DIR "/" gi.file</code>（預設 <code>/mnt/sd/audio_model/16x16</code>；量化資料夾是 sample 的選擇）。卡上的檔是哪個 grid 與 N 匯出的，就只能跑那個組態：其他組態在開圖後被 sample 的 <code>stream_check_ports()</code> 拒絕，不會執行任何推論。sample <code>alg_ai3_deepvqes.c</code> 的預設命令列（不帶選項，等於 <code>--sample-rate 16000 --fft-size 256 --hop-in 128</code>）是 16 kHz／fft 256／<code>hop_in</code> 128（N=1，129 bins，D = 63）；<code>--fft-size 512</code> 選 16 kHz／512／256，<code>--fft-size 512 --hop-in 1024</code> 選 16 kHz／512 的 N=4（一包 1024 點）。16 kHz／256 只有 N=1 的列：<code>--hop-in 1024</code> 在 fft 256 是 N=8，沒有列，sample 在開圖前拒絕。</p>
 
 <h2>建置與連結</h2>
-<p>DeepVQE-S 的單模型產品用 <code>AIAEC_MODEL=deepvqe</code> 建置，連結 <code>libaiaec.a</code>、該款 backend <code>libdeepvqe_stream.a</code> 與 audiolib 的 <code>libaudio_common.a</code>（與本庫同一目標工具鏈建置）。路徑一律用 <code>print-lib-path</code> 查，且查詢要帶與建置相同的 <code>AIAEC_MODEL</code>、<code>SIMD</code>、<code>CC</code>、<code>EXTRA_CFLAGS</code>；不帶 <code>AIAEC_MODEL</code> 會查到預設 <code>both</code> 版的路徑。</p>
+<p>一份 <code>libaiaec.a</code> 同時服務 DeepVQE-S 與 Align-ULCNet，模型由呼叫端在執行期以 <code>AiaecConfig.model_id</code> 選：sample 設 <code>cfg.model_id = AIAEC_MODEL_ID_E2E</code>（1，輸入 <code>AIAEC_INPUT_MIC_FAR</code>）。<code>AIAEC_MODEL_ID_NONE</code>（0）與其他值在讀 grid 之前以 <code>AIAEC_ERR_MODEL_ID</code> 拒絕，沒有預設模型。<code>libaiaec.a</code> 由 <code>make -C stream/aiaec lib</code> 建置（不帶 <code>AIAEC_MODEL=</code>），連結 <code>libaiaec.a</code>、<code>libdeepvqe_stream.a</code> 與 <code>libulcnet_stream.a</code>（兩款 backend 一定都要連）及 audiolib 的 <code>libaudio_common.a</code>（與本庫同一目標工具鏈建置）。路徑一律用 <code>print-lib-path</code> 查，且查詢要帶與建置相同的 <code>SIMD</code>、<code>CC</code>、<code>EXTRA_CFLAGS</code>。</p>
 <pre><code>AUDIOLIB=/path/to/audiolib
 COMMON_LIB="$(make -s -C $AUDIOLIB/common lib print-lib-path | tail -1)"
-make -C stream/aiaec AIAEC_MODEL=deepvqe COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" lib
+make -C stream/aiaec COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" lib
 make -C stream/aiaec/deepvqe_s COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" lib
+make -C stream/aiaec/ulcnet COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" lib
 cc app.c -Istream/aiaec -Istream/common -I$AUDIOLIB/common \
-   "$(make -s -C stream/aiaec AIAEC_MODEL=deepvqe COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" print-lib-path)" \
+   "$(make -s -C stream/aiaec COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" print-lib-path)" \
    "$(make -s -C stream/aiaec/deepvqe_s COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" print-lib-path)" \
+   "$(make -s -C stream/aiaec/ulcnet COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" print-lib-path)" \
    "$COMMON_LIB" -lm -o app</code></pre>
-<p>漏掉 <code>libdeepvqe_stream.a</code> 會缺 <code>deepvqe_stream_*</code>。預設 <code>AIAEC_MODEL=both</code> 的 <code>libaiaec.a</code> 同時引用兩款 backend，只連 DeepVQE-S 的 backend 會缺 <code>ulcnet_stream_*</code>。</p>
+<p><code>libaiaec.a</code> 同時引用兩款 backend：漏掉 <code>libdeepvqe_stream.a</code> 會缺 <code>deepvqe_stream_*</code>，漏掉 <code>libulcnet_stream.a</code> 會缺 <code>ulcnet_stream_*</code>。也可改連 <code>make -C stream</code> 合併的 <code>libai_audio.a</code>（<code>make -s -C stream print-lib-path</code> 查路徑；<code>print-sources</code> 列出 SDK makefile 要編的 12 個來源），它含 aiaec、deepvqe_s、ulcnet、ainr、dfn2 五個 stream archive，取代 <code>libaiaec.a</code> 與兩款 backend；<code>libainr_bridge.a</code> 與 audiolib 仍是各自獨立的 archive。</p>
 
 <h2 id="graph-wiring">Graph 接線</h2>
-<p><code>aiaec_init()</code> 不回報圖。init 之前，<code>aiaec_get_graph_info(&amp;cfg, &amp;gi)</code>（只讀 <code>sr</code>、<code>fft</code>、<code>hop_in</code>）從同一份組態回報：graph 檔在模型目錄下的路徑 <code>gi.file</code>、數字模型 ID、N（<code>gi.frames</code>）、<code>gi.input_kind</code>（<code>AIAEC_INPUT_MIC_FAR</code>）與埠表 <code>gi.ports</code>（<code>StreamWiring</code>：訊號與 head 的 shape、16 組 state 的 shape，每個 state 埠的 <code>peer</code> 指向另一端）。字串由函式庫持有、程式存活期間有效。<code>aiaec_get_graph_info()</code> 的拒絕與 <code>aiaec_get_mem_size()</code> 完全相同、順序相同，其後才是：有效但沒有登錄 graph 的組態回 <code>AIAEC_ERR_NO_GRAPH</code>（-11），失敗時 <code>gi</code> 歸零。表本身是函式庫內部的（<code>stream/aiaec/graph_io_deepvqes.h</code>，每個登錄的 (sr, fft, N) 一列，列旁註明所對應的匯出器），sample 不引用 <code>graph_io*.h</code>。SDK 無關的選用檢查器 <code>stream/common/stream_check.{h,c}</code> 做開圖後的埠檢查與送件前的核對，<code>aiaec.h</code> 不引用，函式庫不含；sample 在 <code>SAMPLE_CHECK</code>（預設 1）時加 <code>-I stream/common -I stream/aiaec</code> 並編譯 <code>stream/common/stream_check.c</code>。開圖後埠與 <code>gi.ports</code> 不符，由 sample 的啟動檢查在任何 SDK 呼叫之前拒絕。</p>
+<p><code>aiaec_init()</code> 不回報圖。init 之前，<code>aiaec_get_graph_info(&amp;cfg, &amp;gi)</code>（讀 <code>model_id</code>、<code>sr</code>、<code>fft</code>、<code>hop_in</code>）從同一份組態回報：graph 檔在模型目錄下的路徑 <code>gi.file</code>、<code>gi.model_id</code>（回應 <code>cfg.model_id</code>）、N（<code>gi.frames</code>）、<code>gi.input_kind</code>（<code>AIAEC_INPUT_MIC_FAR</code>）與埠表 <code>gi.ports</code>（<code>StreamWiring</code>：訊號與 head 的 shape、16 組 state 的 shape，每個 state 埠的 <code>peer</code> 指向另一端）。字串由函式庫持有、程式存活期間有效。<code>aiaec_get_graph_info()</code> 的拒絕與 <code>aiaec_get_mem_size()</code> 完全相同、順序相同，其後才是：有效但沒有登錄 graph 的組態回 <code>AIAEC_ERR_NO_GRAPH</code>（-11），失敗時 <code>gi</code> 歸零。表本身是函式庫內部的（<code>stream/aiaec/graph_io_deepvqes.h</code>，每個登錄的 (sr, fft, N) 一列，列旁註明所對應的匯出器），sample 不引用 <code>graph_io*.h</code>。SDK 無關的選用檢查器 <code>stream/common/stream_check.{h,c}</code> 做開圖後的埠檢查與送件前的核對，<code>aiaec.h</code> 不引用，函式庫不含；sample 在 <code>SAMPLE_CHECK</code>（預設 1）時加 <code>-I stream/common -I stream/aiaec</code> 並編譯 <code>stream/common/stream_check.c</code>。開圖後埠與 <code>gi.ports</code> 不符，由 sample 的啟動檢查在任何 SDK 呼叫之前拒絕。</p>
 <p>圖的埠順序只有一條規則：輸入 = 訊號輸入，再接 state 輸入；輸出 = head 輸出，再接 state 輸出；第 k 組 state 是輸入 <code>signal_in_count + k</code> 與輸出 <code>head_out_count + k</code>，兩端同形狀。DeepVQE-S：<code>signal_in_count</code> 2（mic、far）、<code>head_out_count</code> 1（CCM taps）、16 組 state，所以輸入 18 個、輸出 17 個，N=1 與 N&gt;1 相同。sample 依數量迴圈處理，不比對名稱。N 改變 mic／far 與 CCM head 的時間軸，不改埠順序；state 的 shape 隨 grid 與延遲深度 D = ceil(0.5 s / hop) 而變：</p>
 <table>
 <thead><tr><th>組態</th><th>mic、far（輸入 0、1）</th><th>CCM taps（輸出 0）</th><th>state</th></tr></thead>
@@ -57,7 +59,7 @@ cc app.c -Istream/aiaec -Istream/common -I$AUDIOLIB/common \
 
 <h2>初始化與每包呼叫</h2>
 <p>一次 init（<code>aiaec_get_mem_size()</code> → <code>aiaec_init()</code>）備好 pool，不回報其他東西；圖由 <code>aiaec_get_graph_info()</code> 在 init 之前回報（N 是 <code>gi.frames</code> = <code>hop_in / (fft / 2)</code>）。起始 generation 由 <code>aiaec_state_generation()</code> 取得。sample 的演算法入口只有 init／pre／post；AI3 的開圖、送張量、執行、讀回與 state 緩衝是 sample 自己的。每包 pre／post 只交換這一包的特徵（<code>work.inputs[0..1]</code> 為 mic、far 的特徵）與模型 head（<code>work.outputs[0]</code>，CCM taps）。</p>
-<pre><code>AiaecConfig cfg = { sr, fft, hop_in };             /* 例：{ 16000, 256, 128 } */
+<pre><code>AiaecConfig cfg = { sr, fft, hop_in, AIAEC_MODEL_ID_E2E };   /* 例：{ 16000, 256, 128, AIAEC_MODEL_ID_E2E }；sample 以 SAMPLE_MODEL_ID（1）填 */
 StreamMemReq req;
 if (aiaec_get_mem_size(&amp;cfg, &amp;req) != AIAEC_OK) return -1;   /* 未登錄組態在此被拒 */
 AiaecGraphInfo gi;

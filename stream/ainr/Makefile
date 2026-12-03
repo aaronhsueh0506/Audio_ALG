@@ -50,17 +50,17 @@ CFG_SIG_PAYLOAD := CC_TARGET_SIG=$(CC_TARGET_SIG) CC=$(CC) AR=$(AR) CFLAGS=$(CFL
 CFG_SIG := $(shell printf '%s' "$(CFG_SIG_PAYLOAD)" | cksum | cut -d' ' -f1)
 OBJ_DIR := $(BUILD_DIR)/simd$(SIMD)-mask$(MASK_ONLY)-$(CFG_SIG)
 
-# ainr.c dispatches by model_id (DFN2 full/lite today) -- it lives here, one level above dfn2/,
+# ainr.c resolves cfg->model_id (the models of this DFN2 variant) -- it lives here, one level above dfn2/,
 # instead of inside its own build. It only needs dfn2/'s headers, never recompiles dfn2's core.
 STREAM_SOURCES := ainr.c
-STREAM_HEADERS := ainr.h ainr_product.h dfn2_grids.h graph_io_dfn2.h dfn2/dfn2_stream.h ../../lib/ainr/dfn2/dfn2_grid.h ../common/graph_io.h ../common/stream_mem.h ../common/stream_run.h
+STREAM_HEADERS := ainr.h dfn2_grids.h graph_io_dfn2.h dfn2/dfn2_stream.h ../../lib/ainr/dfn2/dfn2_grid.h ../common/graph_io.h ../common/stream_mem.h ../common/stream_run.h
 LIB := $(OBJ_DIR)/libainr.a
 LIB_OBJECTS := $(OBJ_DIR)/ainr.o
 VPATH := . ../common
 
 .PHONY: all lib print-lib-path print-cflags print-sources test dfn2-lib \
 	test-ainr-dfn2 test-ainr-freq test-ainr-latency test-ainr-blocks test-ainr-freq-nonfinite \
-	test-ainr-state-generation test-ainr-pool-gates test-ainr-atten-lim test-ainr-product test-ainr-graph-io \
+	test-ainr-state-generation test-ainr-pool-gates test-ainr-atten-lim test-ainr-model-id test-ainr-graph-io \
 	test-link-only-ainr work-dumper graph-io-dumper audit-no-stdio clean _cfg_guard
 
 all: lib
@@ -174,19 +174,20 @@ test-ainr-pool-gates: $(OBJ_DIR)/test_ainr_pool_gates
 test-ainr-atten-lim: $(OBJ_DIR)/test_ainr_atten_lim
 	"$(OBJ_DIR)/test_ainr_atten_lim"
 
-# test-ainr-blocks: the mask_lookahead 0 model (id AINR_MODEL_ID_DFN2_FULL_L0): the block stream of every N > 1 row
-# against the N == 1 stream. Full variant only.
+# test-ainr-blocks: the mask_lookahead 0 model (AINR_MODEL_ID_FULL_L0, the configs' model id): the block stream of every
+# N > 1 row against the N == 1 stream. Full variant only.
 test-ainr-blocks: tests/test_ainr_blocks.c $(TEST_FIXTURE) $(GENERIC_TEST_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
 ifeq ($(MASK_ONLY),1)
 	$(error test-ainr-blocks is full-variant only (the mask_lookahead 0 model has no lite build); run with MASK_ONLY=0)
 endif
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) -DAINR_PRODUCT_MODEL_ID=3 tests/test_ainr_blocks.c \
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) -DAINR_TEST_MODEL_ID=AINR_MODEL_ID_FULL_L0 tests/test_ainr_blocks.c \
 		$(GENERIC_TEST_SOURCES) "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$(OBJ_DIR)/test_ainr_blocks"
 	"$(OBJ_DIR)/test_ainr_blocks"
 
-# work-dumper: builds tests/dump_work.c for this variant and prints the binary path. It prints the grid's lookaheads,
-# the graph info status and the StreamWork views (counts, shapes, element counts) of one config from real preprocess
-# calls, for the Python pins to compare against the exporter.
+# work-dumper: builds tests/dump_work.c for this variant (EXTRA_CFLAGS=-DAINR_TEST_MODEL_ID=<AINR_MODEL_ID_* of ainr.h>
+# for another model of it) and prints the binary path. It prints the grid's lookaheads, the graph info status and the StreamWork views
+# (counts, shapes, element counts) of one config from real preprocess calls, for the Python pins to compare against
+# the exporter.
 $(OBJ_DIR)/dump_work: tests/dump_work.c $(TEST_FIXTURE) $(GENERIC_TEST_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
 	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) tests/dump_work.c $(GENERIC_TEST_SOURCES) \
 		"$(COMMON_LIB)" $(LDFLAGS) -lm -o "$@"
@@ -194,33 +195,22 @@ $(OBJ_DIR)/dump_work: tests/dump_work.c $(TEST_FIXTURE) $(GENERIC_TEST_SOURCES) 
 work-dumper: $(OBJ_DIR)/dump_work
 	@echo "$(abspath $(OBJ_DIR))/dump_work"
 
-# test-ainr-product: ainr.c compiled with a different AINR_PRODUCT_MODEL_ID (the product binding, ainr_product.h)
-# in extra test binaries, one per spec "<test> <id>" (tests/test_ainr_product.c): test 1 the variant's own model,
-# test 2 an id of the other archive variant (refused), test 3 the mask_lookahead 0 model (id 3, full only). The full
-# build runs ids 1 and 3 and the lite id 2 as the other variant's; the lite build its own id 2 and the full ids 1 and
-# 3 as the other variant's.
-ifeq ($(MASK_ONLY),1)
-PRODUCT_SPECS := "1 2" "2 1" "2 3"
-else
-PRODUCT_SPECS := "1 1" "2 2" "3 3"
-endif
-test-ainr-product: tests/test_ainr_product.c $(TEST_FIXTURE) $(GENERIC_TEST_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	@set -e; for spec in $(PRODUCT_SPECS); do \
-	  set -- $$spec; test=$$1; id=$$2; \
-	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) -DAINR_TEST_PRODUCT=$$test -DAINR_PRODUCT_MODEL_ID=$$id \
-	    tests/test_ainr_product.c $(GENERIC_TEST_SOURCES) "$(COMMON_LIB)" $(LDFLAGS) -lm \
-	    -o "$(OBJ_DIR)/test_ainr_product_$$test"; \
-	  "$(OBJ_DIR)/test_ainr_product_$$test"; \
-	done
+# test-ainr-model-id: cfg->model_id picks the model at run time (tests/test_ainr_model_id.c): NONE, an unknown id and the
+# other variant's ids are refused by every entry before the grid is read; each model of this variant resolves its grids
+# (every N 1..64 sized, the table's rows initialised with their graph, the others AINR_ERR_NO_GRAPH, N = 65 refused).
+test-ainr-model-id: tests/test_ainr_model_id.c $(TEST_FIXTURE) $(GENERIC_TEST_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(MASK_CPPFLAGS) tests/test_ainr_model_id.c $(GENERIC_TEST_SOURCES) "$(COMMON_LIB)" \
+	    $(LDFLAGS) -lm -o "$(OBJ_DIR)/test_ainr_model_id"
+	"$(OBJ_DIR)/test_ainr_model_id"
 
 # test-ainr-graph-io: the DFN2 graph rows (graph_io_dfn2.h) against ainr_get_graph_info() of their model and the
-# StreamWork of real preprocess calls (tests/test_ainr_graph_io.c): this variant's own model, and for the full build also
-# the mask_lookahead 0 model (AINR_MODEL_ID_DFN2_FULL_L0), which owns the 32 kHz and the 48 kHz mask_lookahead 0 rows.
+# StreamWork of real preprocess calls (tests/test_ainr_graph_io.c): this variant's first model, and for the full build also
+# the mask_lookahead 0 model (AINR_MODEL_ID_FULL_L0), which owns the 32 kHz and the 48 kHz mask_lookahead 0 rows.
 # stream_check_work() links ../common/stream_check.c (never in the archive).
 ifeq ($(MASK_ONLY),1)
 GRAPH_IO_EXTRA_SPECS :=
 else
-GRAPH_IO_EXTRA_SPECS := "1 -DAINR_PRODUCT_MODEL_ID=3"
+GRAPH_IO_EXTRA_SPECS := "1 -DAINR_TEST_MODEL_ID=AINR_MODEL_ID_FULL_L0"
 endif
 test-ainr-graph-io: tests/test_ainr_graph_io.c $(TEST_FIXTURE) $(GENERIC_TEST_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
 	@set -e; for spec in "0 " $(GRAPH_IO_EXTRA_SPECS); do \
@@ -276,10 +266,10 @@ test-link-only-ainr:
 # internally regardless of this directory's own MASK_ONLY).
 ifeq ($(MASK_ONLY),1)
 test: test-ainr-latency test-ainr-freq-nonfinite test-ainr-state-generation test-ainr-pool-gates test-ainr-atten-lim \
-	test-ainr-product test-ainr-graph-io test-link-only-ainr
+	test-ainr-model-id test-ainr-graph-io test-link-only-ainr
 else
 test: test-ainr-dfn2 test-ainr-freq test-ainr-latency test-ainr-blocks test-ainr-freq-nonfinite \
-	test-ainr-state-generation test-ainr-pool-gates test-ainr-atten-lim test-ainr-product test-ainr-graph-io test-link-only-ainr
+	test-ainr-state-generation test-ainr-pool-gates test-ainr-atten-lim test-ainr-model-id test-ainr-graph-io test-link-only-ainr
 endif
 
 # audit-no-stdio: $(LIB) (this MASK_ONLY variant) has no undefined stdio reference; recipe in lib/deps.mk.

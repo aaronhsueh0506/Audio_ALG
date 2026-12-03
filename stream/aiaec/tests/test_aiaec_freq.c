@@ -1,5 +1,5 @@
 /* Host coverage for the spectrum -> spectrum ("_freq") family against the PCM block family through
- * the real public API, for the model the build binds (aiaec_product.h). Compiled once per product; the accelerator is a host
+ * the real public API, for one model (-DAIAEC_TEST_MODEL_ID, the id its configs carry). Compiled once per model; the accelerator is a host
  * stand-in (deterministic heads, an identity head, or a bypass).
  *
  *   equivalence  the PCM block family and _freq fed by an independent AcStft run in lockstep, neither of them
@@ -29,14 +29,13 @@
 
 #include "aiaec.h"
 #include "aiaec_test_fixture.h"
-#include "aiaec_product.h"
 #include "audio_stft.h"
 #include "fft_wrapper.h"
 #include "stream_mem.h"
 
-#define PRODUCT_DV (AIAEC_PRODUCT_MODEL_ID == AIAEC_MODEL_ID_DEEPVQE_S)
-#define PRODUCT_AL (AIAEC_PRODUCT_MODEL_ID == AIAEC_MODEL_ID_ALIGN_ULCNET)
-#define NINPUTS (PRODUCT_DV ? 2 : 4)
+#define MODEL_E2E (AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_E2E)
+#define MODEL_HYBRID (AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_HYBRID)
+#define NINPUTS (MODEL_E2E ? 2 : 4)
 
 static int g_fail = 0;
 #define FAIL(...) do { fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); g_fail = 1; } while (0)
@@ -45,7 +44,7 @@ static int g_fail = 0;
 static AiaecConfig make_cfg(int fft, int n) {
     AiaecConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.sr = fft == 1024 ? 48000 : 16000; cfg.fft = fft; cfg.hop_in = (fft / 2) * n;
+    cfg.sr = fft == 1024 ? 48000 : 16000; cfg.fft = fft; cfg.hop_in = (fft / 2) * n; cfg.model_id = AIAEC_TEST_MODEL_ID;
     return cfg;
 }
 
@@ -133,7 +132,7 @@ static void fake_head(StreamWork *w, long long ghop) {
     if (w->action != STREAM_WORK_SUBMIT) return;
     d = w->outputs[0].data;
     for (i = 0; i < w->outputs[0].elements; ++i)
-        d[i] = PRODUCT_DV ? 0.05f * (float)(((ghop + (long long)i) % 37) - 18)
+        d[i] = MODEL_E2E ? 0.05f * (float)(((ghop + (long long)i) % 37) - 18)
                           : 0.1f * (float)(((ghop + (long long)i) % 23) - 11);
 }
 
@@ -178,8 +177,8 @@ static int section_equivalence(int fft, int n, const Ev *sched, int blocks) {
         AiaecInput in;
         AiaecFreqInput fin;
         StreamWork wb, wf;
-        const Ev *e = &sched[b % (PRODUCT_AL ? blocks : 1)];
-        int fail = PRODUCT_DV ? (b == 3) : e->fail;
+        const Ev *e = &sched[b % (MODEL_HYBRID ? blocks : 1)];
+        int fail = MODEL_E2E ? (b == 3) : e->fail;
         int edge = 0;
 
         for (k = 0; k < hop_in; ++k) {
@@ -192,7 +191,7 @@ static int section_equivalence(int fft, int n, const Ev *sched, int blocks) {
         in.samples = hop_in;
         memset(&fin, 0, sizeof(fin));
         fin.frames = n;
-#if PRODUCT_AL
+#if MODEL_HYBRID
         ev[0].changed = e->changed; ev[0].solid = e->solid;
         in.kind = AIAEC_INPUT_RESIDUAL_FAR;
         in.u.residual_far.residual_in = resid; in.u.residual_far.far_in = farf;
@@ -261,7 +260,7 @@ static int section_equivalence(int fft, int n, const Ev *sched, int blocks) {
     return bad;
 }
 
-#if PRODUCT_AL
+#if MODEL_HYBRID
 /* ---------------------------------------------------------------------------------------------
  * events: SUBMIT / BYPASS per hop, both families
  * ------------------------------------------------------------------------------------------- */
@@ -399,7 +398,7 @@ static int section_scale(void) {
         memset(&fin, 0, sizeof(fin));
         fin.frames = 1;
         ev.changed = 0; ev.solid = 0;
-#if PRODUCT_DV
+#if MODEL_E2E
         fin.kind = AIAEC_INPUT_MIC_FAR;
         fin.u.mic_far.mic_re = a_re; fin.u.mic_far.mic_im = a_im;
         fin.u.mic_far.far_re = b_re; fin.u.mic_far.far_im = b_im;
@@ -410,7 +409,7 @@ static int section_scale(void) {
         fin.u.residual_far.events = &ev; fin.u.residual_far.event_count = 1;
 #endif
         CHECK(aiaec_preprocess_freq(t.freq, &fin, &w) == AIAEC_OK && w.action == STREAM_WORK_SUBMIT, "scale block %d: preprocess", b);
-#if PRODUCT_DV
+#if MODEL_E2E
         identity_head(&w, 1);
         CHECK(aiaec_postprocess_freq(t.freq, 0, o_re, o_im) == AIAEC_OK, "scale block %d: postprocess", b);
         for (k = 0; k < nb; ++k) {
@@ -456,7 +455,7 @@ static int check_pulse(const float *out, size_t n, size_t idx, const char *label
 /* The accelerator stand-in of the tail test: identity head for DeepVQE-S, a bypass for Align-ULCNet
  * (fail open: the error spectrum passes through). Returns the run status to close the block with. */
 static int tail_accel(StreamWork *w, int n) {
-    if (PRODUCT_DV) { identity_head(w, n); return 0; }
+    if (MODEL_E2E) { identity_head(w, n); return 0; }
     return 1;
 }
 
@@ -466,7 +465,7 @@ static void tail_input(AiaecInput *in, AiaecFreqInput *fin, const int16_t *pcm, 
     memset(in, 0, sizeof(*in)); memset(fin, 0, sizeof(*fin));
     in->samples = hop_in; fin->frames = n;
     ev->changed = 0; ev->solid = 0;
-#if PRODUCT_DV
+#if MODEL_E2E
     (void)resid; (void)ev; (void)k;
     in->kind = AIAEC_INPUT_MIC_FAR;
     in->u.mic_far.mic_in = pcm; in->u.mic_far.far_in = pcm;   /* far == mic is fine: the identity head ignores it */
@@ -603,11 +602,11 @@ static int section_bind_and_pool(int fft, int n) {
     }
     {   /* the _freq pool carries no framing: pinned (host, both models compiled); the PCM pool adds it */
         AcStftConfig sc;
-        const size_t plane = (size_t)(PRODUCT_AL ? n : 1) * (size_t)(fft / 2 + 1);
+        const size_t plane = (size_t)(MODEL_HYBRID ? n : 1) * (size_t)(fft / 2 + 1);
         size_t framing, pinned;
         ac_stft_config_default(&sc, fft);
         sc.ola = AC_OLA_ACCUMULATE;
-#if PRODUCT_DV
+#if MODEL_E2E
         framing = ck_align16_size(fft_get_mem_size(fft)) + 2u * ck_align16_size(ac_stft_get_mem_size(&sc)) +
                   ck_align16_size(ac_istft_get_mem_size(&sc)) +
                   ck_align16_size((3u * (size_t)hop + 2u * plane * (1u + (size_t)n)) * sizeof(float));
@@ -649,7 +648,7 @@ static int section_gates(void) {
 
     memset(&fin, 0, sizeof(fin));
     fin.frames = 1;
-#if PRODUCT_DV
+#if MODEL_E2E
     fin.kind = AIAEC_INPUT_MIC_FAR;
     fin.u.mic_far.mic_re = zeros; fin.u.mic_far.mic_im = zeros; fin.u.mic_far.far_re = zeros; fin.u.mic_far.far_im = zeros;
 #else
@@ -659,13 +658,13 @@ static int section_gates(void) {
 #endif
     {
         AiaecFreqInput g = fin;
-        g.kind = PRODUCT_DV ? AIAEC_INPUT_RESIDUAL_FAR : AIAEC_INPUT_MIC_FAR;
+        g.kind = MODEL_E2E ? AIAEC_INPUT_RESIDUAL_FAR : AIAEC_INPUT_MIC_FAR;
         CHECK(aiaec_preprocess_freq(t.freq, &g, &w) == AIAEC_ERR_INPUT_KIND, "gates: wrong kind");
         g = fin; g.frames = 2;
         CHECK(aiaec_preprocess_freq(t.freq, &g, &w) == AIAEC_ERR_INPUT_SIZE, "gates: frames != N");
         g = fin; g.frames = 0;
         CHECK(aiaec_preprocess_freq(t.freq, &g, &w) == AIAEC_ERR_INPUT_SIZE, "gates: frames 0");
-#if PRODUCT_AL
+#if MODEL_HYBRID
         g = fin; g.u.residual_far.event_count = 2;
         CHECK(aiaec_preprocess_freq(t.freq, &g, &w) == AIAEC_ERR_INPUT_SIZE, "gates: event_count != N");
         g = fin; g.u.residual_far.events = NULL;
@@ -695,7 +694,7 @@ static int section_gates(void) {
     return 0;
 }
 
-#if PRODUCT_DV
+#if MODEL_E2E
 typedef enum FailKind { FAIL_STATUS = 0, FAIL_NONFINITE = 1, FAIL_BOTH = 2, FAIL_NOT_STARTED = 3 } FailKind;
 
 static int frame_is_zero(const float *re, const float *im, int nb) {
@@ -814,10 +813,10 @@ static int section_fail_closed_all(void) {
         for (k = FAIL_STATUS; k <= FAIL_NOT_STARTED; ++k) bad |= section_fail_closed_freq(grids[g].fft, grids[g].n, (FailKind)k);
     return bad;
 }
-#endif /* PRODUCT_DV */
+#endif /* MODEL_E2E */
 
 int main(void) {
-#if PRODUCT_DV
+#if MODEL_E2E
     static const Ev none[1] = { { 0, 0, 0 } };
     g_fail |= section_equivalence(256, 1, none, 6);
     g_fail |= section_equivalence(512, 1, none, 6);
@@ -852,6 +851,6 @@ int main(void) {
     g_fail |= section_scale();
     g_fail |= section_gates();
 
-    printf("test_aiaec_freq[%s]: %s\n", PRODUCT_DV ? "deepvqe_s" : "align_ulcnet", g_fail ? "FAIL" : "PASS");
+    printf("test_aiaec_freq[%s]: %s\n", MODEL_E2E ? "deepvqe_s" : "align_ulcnet", g_fail ? "FAIL" : "PASS");
     return g_fail;
 }

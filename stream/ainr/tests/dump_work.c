@@ -22,13 +22,13 @@
 #include <string.h>
 
 #include "ainr.h"
-#include "ainr_product.h"
 #include "ainr_test_fixture.h"   /* ErbTables */
 #include "dfn2_grids.h"
 #include "dfn2_prepost.h"
 
 int main(int argc, char **argv) {
     AinrConfig cfg = {0};
+    cfg.model_id = AINR_TEST_MODEL_ID;
     AinrGraphInfo gi;
     const DFN2GridSpec *spec;
     DFN2GridSpec gspec;
@@ -76,7 +76,7 @@ int main(int argc, char **argv) {
     printf("rc %d\n", rc);
     if (rc != AINR_OK) { free(pool); free(pcm_in); free(pcm_out); free(zeros); erb_tables_free(&erb); return 0; }
     rc = 0;
-    spec = dfn2_grids_find(AINR_PRODUCT_MODEL_ID, cfg.sr, cfg.fft);
+    spec = dfn2_grids_find(AINR_TEST_MODEL_ID, cfg.sr, cfg.fft);
     if (spec) {
         gspec = *spec;
         gspec.frames_per_call = cfg.hop_in / (cfg.fft / 2);

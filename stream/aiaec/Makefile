@@ -22,26 +22,6 @@ ifeq ($(WERROR),1)
 override CFLAGS += -Werror
 endif
 
-# AIAEC_MODEL: which model(s) aiaec.c is compiled for -- both (default), deepvqe (DeepVQE-S only),
-# or align (Align-ULCNet only). A single-model build's aiaec.o references none of the other model's
-# deepvqe_stream_*/ulcnet_stream_* symbols at all (see aiaec.c's own top comment); make
-# test-single-model proves both single-model variants link and run, and that a product bound to the
-# model the build lacks is refused before anything else. aiaec.h is identical across every variant --
-# this knob only changes aiaec.c's own preprocessor flags. The product binding (aiaec_product.h)
-# defaults to the one enabled model, or DeepVQE-S when both are.
-AIAEC_MODEL ?= both
-override AIAEC_MODEL := $(strip $(AIAEC_MODEL))
-ifeq ($(AIAEC_MODEL),both)
-AIAEC_MODEL_CPPFLAGS := -DAIAEC_ENABLE_DEEPVQE_S=1 -DAIAEC_ENABLE_ALIGN_ULCNET=1
-else ifeq ($(AIAEC_MODEL),deepvqe)
-AIAEC_MODEL_CPPFLAGS := -DAIAEC_ENABLE_DEEPVQE_S=1 -DAIAEC_ENABLE_ALIGN_ULCNET=0
-else ifeq ($(AIAEC_MODEL),align)
-AIAEC_MODEL_CPPFLAGS := -DAIAEC_ENABLE_DEEPVQE_S=0 -DAIAEC_ENABLE_ALIGN_ULCNET=1
-else
-$(error AIAEC_MODEL must be one of: both, deepvqe, align (got '$(AIAEC_MODEL)'))
-endif
-override CFLAGS += $(AIAEC_MODEL_CPPFLAGS)
-
 $(eval $(call RESOLVE_COMMON_LIB))
 override CFLAGS += -I$(COMMON_DIR)/include -I$(COMMON_DIR)
 
@@ -58,15 +38,15 @@ FWD = BACKEND=$(BACKEND) SIMD=$(SIMD) $(TOOLCHAIN_FWD)
 
 BUILD_DIR := build
 override CC_TARGET_SIG := $(TARGET_ABI_SIGNATURE)
-CFG_SIG_PAYLOAD := CC_TARGET_SIG=$(CC_TARGET_SIG) CC=$(CC) AR=$(AR) CFLAGS=$(CFLAGS) LDFLAGS=$(LDFLAGS) SIMD=$(SIMD) SIMD_CPPFLAGS=$(SIMD_CPPFLAGS) BACKEND=$(BACKEND) WERROR=$(WERROR) AIAEC_MODEL=$(AIAEC_MODEL) COMMON_LIB=$(COMMON_LIB)
+CFG_SIG_PAYLOAD := CC_TARGET_SIG=$(CC_TARGET_SIG) CC=$(CC) AR=$(AR) CFLAGS=$(CFLAGS) LDFLAGS=$(LDFLAGS) SIMD=$(SIMD) SIMD_CPPFLAGS=$(SIMD_CPPFLAGS) BACKEND=$(BACKEND) WERROR=$(WERROR) COMMON_LIB=$(COMMON_LIB)
 CFG_SIG := $(shell printf '%s' "$(CFG_SIG_PAYLOAD)" | cksum | cut -d' ' -f1)
 OBJ_DIR := $(BUILD_DIR)/simd$(SIMD)-$(CFG_SIG)
 
-# aiaec.c dispatches across model directories (DeepVQE-S and Align-ULCNet) -- it lives here, one
-# level above both, instead of inside either one's own build. It only needs their headers, never
-# their core sources: no CORE_SOURCES in this Makefile.
+# aiaec.c dispatches across both model directories (DeepVQE-S and Align-ULCNet) by cfg->model_id -- it lives here,
+# one level above both, instead of inside either one's own build. It only needs their headers, never their core
+# sources: no CORE_SOURCES in this Makefile.
 STREAM_SOURCES := aiaec.c
-STREAM_HEADERS := aiaec.h aiaec_internal.h aiaec_product.h deepvqe_s/deepvqe_stream.h ../../lib/aiaec/deepvqe_s/deepvqe_prepost.h \
+STREAM_HEADERS := aiaec.h aiaec_internal.h deepvqe_s/deepvqe_stream.h ../../lib/aiaec/deepvqe_s/deepvqe_prepost.h \
 	ulcnet/ulcnet_stream.h ../../lib/aiaec/ulcnet/ulcnet_prepost.h \
 	../../lib/aiaec/ulcnet/ulcnet_model_io.h graph_io_deepvqes.h graph_io_alignulcnet.h \
 	../common/graph_io.h ../common/stream_mem.h ../common/stream_run.h
@@ -76,8 +56,8 @@ LIB_OBJECTS := $(OBJ_DIR)/aiaec.o
 VPATH := .
 
 .PHONY: all lib print-lib-path print-cflags print-sources test deepvqe-lib ulcnet-lib \
-	test-aiaec-catalog test-aiaec-block test-aiaec-freq test-aiaec-nonfinite test-aiaec-product test-aiaec-packet test-aiaec-graph-io link-only-aiaec \
-	bind-dumpers graph-io-dumper packet-driver test-single-model audit-no-stdio clean _cfg_guard
+	test-aiaec-catalog test-aiaec-block test-aiaec-freq test-aiaec-nonfinite test-aiaec-model-id test-aiaec-packet test-aiaec-graph-io link-only-aiaec \
+	bind-dumpers graph-io-dumper packet-driver audit-no-stdio clean _cfg_guard
 
 all: lib
 
@@ -107,9 +87,8 @@ COMMON_HEADERS := $(wildcard $(COMMON_DIR)/include/*.h $(COMMON_DIR)/utility/*.h
 
 # deepvqe-lib/ulcnet-lib: sub-make each model directory for its own archive, same orchestration
 # shape as pipelines/Makefile's COMMON_LIB/AEC_LIB/NR_LIB resolution (print-lib-path then lib),
-# never recompiling a model's core sources into this directory. ulcnet-lib is built here because
-# aiaec.o references ulcnet_stream_* in a build that enables both models. Resolved lazily inside
-# recipes (never as a top-level := shell call) so a plain
+# never recompiling a model's core sources into this directory. aiaec.o references both models' streams.
+# Resolved lazily inside recipes (never as a top-level := shell call) so a plain
 # `make clean`/`print-cflags` here does not trigger a full sub-build, same reasoning as
 # lib/deps.mk's RESOLVE_COMMON_LIB skipping itself for clean.
 deepvqe-lib:
@@ -119,7 +98,7 @@ ulcnet-lib:
 	+$(MAKE) --no-print-directory -C ulcnet $(FWD) lib
 
 # Model cores and streams that any binary compiling aiaec.c from source needs: aiaec.c references
-# both models' streams (in a build that enables both), exactly like linking libaiaec.a does.
+# both models' streams, exactly like linking libaiaec.a does.
 DEEPVQE_CORE_SOURCES := ../../lib/aiaec/deepvqe_s/deepvqe_process.c \
 	../../lib/aiaec/deepvqe_s/deepvqe_prepost.c
 DEEPVQE_CORE_HEADERS := ../../lib/aiaec/deepvqe_s/deepvqe_process.h \
@@ -136,17 +115,16 @@ TEST_SOURCES := $(DEEPVQE_CORE_SOURCES) deepvqe_s/deepvqe_stream.c \
 TEST_DEPS := $(DEEPVQE_CORE_HEADERS) $(ULCNET_CORE_HEADERS) $(ULCNET_STREAM_HEADERS) \
 	$(STREAM_HEADERS) $(wildcard tests/*.h) ../common/tests/stream_test_work.h $(COMMON_LIB) $(COMMON_HEADERS)
 
-# The product a test binary is built for is chosen by compiling aiaec.c with
-# -DAIAEC_PRODUCT_MODEL_ID=<id> (aiaec_product.h) -- the only way a test reaches the other model;
-# no customer field selects a model.
-PRODUCTS := deepvqe_s=1 align_ulcnet=10
+# The per-model test sources are built once per model with -DAIAEC_TEST_MODEL_ID=<AIAEC_MODEL_ID_* of aiaec.h>, the model
+# id their configs carry (a test fixture: the library itself takes the id from cfg->model_id at run time).
+MODELS := deepvqe_s=AIAEC_MODEL_ID_E2E align_ulcnet=AIAEC_MODEL_ID_HYBRID
 
-# One test source built and run once per product. $(1) test name, $(2) extra compile flags.
-define RUN_PER_PRODUCT
-	@set -e; for spec in $(PRODUCTS); do \
+# One test source built and run once per model. $(1) test name, $(2) extra compile flags, $(3) extra sources.
+define RUN_PER_MODEL
+	@set -e; for spec in $(MODELS); do \
 	  tag=$${spec%%=*}; id=$${spec##*=}; \
-	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(2) -DAIAEC_PRODUCT_MODEL_ID=$$id \
-	    tests/$(1).c $(TEST_SOURCES) "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$(OBJ_DIR)/$(1)_$$tag"; \
+	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(2) -DAIAEC_TEST_MODEL_ID=$$id \
+	    tests/$(1).c $(TEST_SOURCES) $(3) "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$(OBJ_DIR)/$(1)_$$tag"; \
 	  "$(OBJ_DIR)/$(1)_$$tag"; \
 	done
 endef
@@ -154,56 +132,41 @@ endef
 # test_aiaec_catalog: refusal order, the N values with no graph row (accepted by the library), and the registered
 # rows (both models: 16k/256 N=1, 16k/512 N=1 and N=4, 48k/1024 N=1 and N=2).
 test-aiaec-catalog: $(TEST_DEPS) | _cfg_guard
-	$(call RUN_PER_PRODUCT,test_aiaec_catalog,)
+	$(call RUN_PER_MODEL,test_aiaec_catalog,)
 
 # test_aiaec_block: the block entry end to end against deepvqe_stream_*/ulcnet_stream_* driven
 # directly.
 test-aiaec-block: $(TEST_DEPS) | _cfg_guard
-	$(call RUN_PER_PRODUCT,test_aiaec_block,)
+	$(call RUN_PER_MODEL,test_aiaec_block,)
 
 # test_aiaec_freq: the _freq family against the PCM block family and an external AcStft/AcIstft, the tail
 # drain, pool sizes.
 test-aiaec-freq: $(TEST_DEPS) | _cfg_guard
-	$(call RUN_PER_PRODUCT,test_aiaec_freq,)
+	$(call RUN_PER_MODEL,test_aiaec_freq,)
 
 # test_aiaec_nonfinite: +-FLT_MAX is finite input (every feature tensor stays finite), NaN/Inf in any input plane is
-# refused with AIAEC_ERR_NONFINITE_INPUT before any state change; per product.
+# refused with AIAEC_ERR_NONFINITE_INPUT before any state change; per model.
 test-aiaec-nonfinite: $(TEST_DEPS) | _cfg_guard
-	$(call RUN_PER_PRODUCT,test_aiaec_nonfinite,)
+	$(call RUN_PER_MODEL,test_aiaec_nonfinite,)
 
 # test_aiaec_packet: Align-ULCNet's packet graph (16k/512 N=4, layout 19) against a host accelerator that implements the
-# graph's frame_reset semantics; the Align-ULCNet product only.
+# graph's frame_reset semantics; the hybrid model only.
 test-aiaec-packet: $(TEST_DEPS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -DAIAEC_PRODUCT_MODEL_ID=10 \
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) \
 	  tests/test_aiaec_packet.c $(TEST_SOURCES) "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$(OBJ_DIR)/test_aiaec_packet"
 	"$(OBJ_DIR)/test_aiaec_packet"
 
-# test_aiaec_product: the product binding (1 DeepVQE-S, 2 Align-ULCNet, 3 an id naming no model);
-# builds 1 and 2 report the pool size of the same config, which must differ.
-test-aiaec-product: $(TEST_DEPS) | _cfg_guard
-	@set -e; for spec in "1 1" "2 10" "3 999"; do \
-	  set -- $$spec; \
-	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -DAIAEC_TEST_PRODUCT=$$1 -DAIAEC_PRODUCT_MODEL_ID=$$2 \
-	    tests/test_aiaec_product.c $(TEST_SOURCES) "$(COMMON_LIB)" $(LDFLAGS) -lm \
-	    -o "$(OBJ_DIR)/test_aiaec_product_$$1"; \
-	  "$(OBJ_DIR)/test_aiaec_product_$$1" > "$(OBJ_DIR)/test_aiaec_product_$$1.out"; \
-	  cat "$(OBJ_DIR)/test_aiaec_product_$$1.out"; \
-	done; \
-	h1="$$(grep '^pool ' "$(OBJ_DIR)/test_aiaec_product_1.out" | sed 's/product=[0-9]* //')"; \
-	h2="$$(grep '^pool ' "$(OBJ_DIR)/test_aiaec_product_2.out" | sed 's/product=[0-9]* //')"; \
-	[ -n "$$h1" ] && [ -n "$$h2" ] && [ "$$h1" != "$$h2" ] || { echo "FAIL: the two products' pool sizes are equal or missing ($$h1 / $$h2)" >&2; exit 1; }; \
-	echo "test-aiaec-product: PASS (pool sizes differ: $$h1 vs $$h2)"
+# test_aiaec_model_id: cfg->model_id selects the model at run time in one build: NONE and an unknown id are refused by
+# every entry before the grid is read, both models resolve the same {sr, fft, hop_in} to their own rows and pool sizes.
+test-aiaec-model-id: $(TEST_DEPS) | _cfg_guard
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) tests/test_aiaec_model_id.c $(TEST_SOURCES) "$(COMMON_LIB)" $(LDFLAGS) -lm \
+	  -o "$(OBJ_DIR)/test_aiaec_model_id"
+	"$(OBJ_DIR)/test_aiaec_model_id"
 
 # test-aiaec-graph-io: the graph rows (graph_io_deepvqes.h, graph_io_alignulcnet.h) against aiaec_get_graph_info() and
-# the StreamWork of real pre calls, per product; stream_check_work() links ../common/stream_check.c (never in the archive).
+# the StreamWork of real pre calls, per model; stream_check_work() links ../common/stream_check.c (never in the archive).
 test-aiaec-graph-io: $(TEST_DEPS) tests/test_aiaec_graph_io.c graph_io_deepvqes.h graph_io_alignulcnet.h ../common/graph_io.h | _cfg_guard
-	@set -e; for spec in $(PRODUCTS); do \
-	  tag=$${spec%%=*}; id=$${spec##*=}; \
-	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -DAIAEC_PRODUCT_MODEL_ID=$$id \
-	    tests/test_aiaec_graph_io.c $(TEST_SOURCES) ../common/stream_check.c "$(COMMON_LIB)" $(LDFLAGS) -lm \
-	    -o "$(OBJ_DIR)/test_aiaec_graph_io_$$tag"; \
-	  "$(OBJ_DIR)/test_aiaec_graph_io_$$tag"; \
-	done
+	$(call RUN_PER_MODEL,test_aiaec_graph_io,,../common/stream_check.c)
 
 # graph-io-dumper: tests/dump_graph_io.c prints the rows of both graph tables and their layout constants;
 # AIAEC/tests/test_aiaec_bind_info_pin.py compares them with a fresh export. Prints the binary path.
@@ -213,31 +176,30 @@ $(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_deepvqes.h graph_io_ali
 graph-io-dumper: $(OBJ_DIR)/dump_graph_io
 	@echo "$(abspath $(OBJ_DIR))/dump_graph_io"
 
-# bind-dumpers: builds tests/dump_bind_info.c once per product and prints the
+# bind-dumpers: builds tests/dump_bind_info.c once per model and prints the
 # two binary paths (deepvqe_s first). AIAEC/tests/test_aiaec_bind_info_pin.py runs them and compares
 # the StreamWork signal and head views of a real pre call with the ONNX export.
 bind-dumpers: $(TEST_DEPS) | _cfg_guard
-	@set -e; for spec in $(PRODUCTS); do \
+	@set -e; for spec in $(MODELS); do \
 	  tag=$${spec%%=*}; id=$${spec##*=}; \
-	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -DAIAEC_PRODUCT_MODEL_ID=$$id \
+	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -DAIAEC_TEST_MODEL_ID=$$id \
 	    tests/dump_bind_info.c $(TEST_SOURCES) "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$(OBJ_DIR)/dump_bind_info_$$tag"; \
 	done
 	@echo "$(abspath $(OBJ_DIR))/dump_bind_info_deepvqe_s"
 	@echo "$(abspath $(OBJ_DIR))/dump_bind_info_align_ulcnet"
 
-# packet-driver: tests/packet_driver.c (the Align-ULCNet _freq family behind a binary stdin/stdout protocol, N chosen
+# packet-driver: tests/packet_driver.c (the hybrid model's _freq family behind a binary stdin/stdout protocol, N chosen
 # per request); prints the binary path for AIAEC/tests/test_aiaec_packet_ort.py.
 packet-driver: $(TEST_DEPS) | _cfg_guard
-	@$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -DAIAEC_PRODUCT_MODEL_ID=10 \
+	@$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) \
 	  tests/packet_driver.c $(TEST_SOURCES) "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$(OBJ_DIR)/packet_driver"
 	@echo "$(abspath $(OBJ_DIR))/packet_driver"
 
 # link_only_aiaec: only #includes aiaec.h and links against the already-built libaiaec.a +
 # deepvqe_s's own libdeepvqe_stream.a + ulcnet's own libulcnet_stream.a (not recompiling any of
-# their sources) -- confirms the shipped archives actually export the customer entry points and
-# that deepvqe_stream_*/ulcnet_stream_* are unaffected, same spirit as stream/ainr/dfn2's
-# link_only_ainr.c. libulcnet_stream.a is in the link because a build that enables both models
-# references ulcnet_stream_* from aiaec.o whichever model the product binds.
+# their sources) -- confirms the shipped archives actually export the customer entry points, that both models
+# construct from the one archive and that deepvqe_stream_*/ulcnet_stream_* are unaffected, same spirit as
+# stream/ainr/dfn2's link_only_ainr.c.
 LINK_ONLY_AIAEC_BIN := $(OBJ_DIR)/link_only_aiaec
 
 # Struct-taking entries aiaec.h exports.
@@ -271,52 +233,7 @@ link-only-aiaec: $(LINK_ONLY_AIAEC_BIN)
 	nm "$$ul" 2>/dev/null | grep -Eq ' T _?ulcnet_stream_init$$' || { echo "FAIL: ulcnet_stream_init not exported by $$ul" >&2; exit 1; }; \
 	echo "link-only-aiaec: PASS ($(LIB) exports aiaec_*, $$dv exports deepvqe_stream_*, $$ul exports ulcnet_stream_*)"
 
-# The per-product tests above compile aiaec.c with both models enabled and reach the second model
-# through -DAIAEC_PRODUCT_MODEL_ID; they are not the right fixtures under a single-model
-# AIAEC_MODEL, and silently skipping sections inside them would hide real coverage loss. A
-# single-model `test` runs only `lib` (confirms aiaec.o itself still compiles clean under this
-# variant) and says plainly what covers that variant's contract: test-single-model.
-ifeq ($(AIAEC_MODEL),both)
-test: test-aiaec-catalog test-aiaec-block test-aiaec-freq test-aiaec-nonfinite test-aiaec-product test-aiaec-packet test-aiaec-graph-io link-only-aiaec ulcnet-lib
-else
-test: lib
-	@echo "test: AIAEC_MODEL=$(AIAEC_MODEL) -- the per-product tests and link-only-aiaec assume both models and are skipped; run 'make test-single-model' for this variant's coverage (built with AIAEC_MODEL=both, which exercises AIAEC_MODEL=deepvqe and =align internally)."
-endif
-
-# test-single-model: proves the AIAEC_MODEL=deepvqe and AIAEC_MODEL=align single-model variants
-# (see the AIAEC_MODEL knob's own comment above) each compile an aiaec.o with none of the OTHER
-# model's deepvqe_stream_*/ulcnet_stream_* symbols (nm -u, against the same object `make lib`
-# would archive), that the real public block API runs a
-# normal hop and a forced-bypass hop end to end for the enabled model, and that a product bound to
-# the OTHER model (-DAIAEC_PRODUCT_MODEL_ID=<its id>) is refused with AIAEC_ERR_MODEL_ID by every
-# entry (see tests/test_single_model.c). Deliberately NOT a
-# dependency of `test` above (same reasoning as audit-no-stdio): it always exercises both
-# variants via its own recursive sub-make regardless of the AIAEC_MODEL this invocation used, so
-# folding it into the default target would silently double- or triple-build aiaec.o on every
-# plain `make test`.
-test-single-model:
-	@$(MAKE) --no-print-directory AIAEC_MODEL=deepvqe SIMD=$(SIMD) $(TOOLCHAIN_FWD) _test_single_model_variant EXPECT_OTHER=ulcnet OTHER_ID=10
-	@$(MAKE) --no-print-directory AIAEC_MODEL=align SIMD=$(SIMD) $(TOOLCHAIN_FWD) _test_single_model_variant EXPECT_OTHER=deepvqe OTHER_ID=1
-
-.PHONY: _test_single_model_variant
-_test_single_model_variant: $(OBJ_DIR)/aiaec.o
-	@set -e; case "$(AIAEC_MODEL)" in \
-	  deepvqe) sources="$(DEEPVQE_CORE_SOURCES) deepvqe_s/deepvqe_stream.c" ;; \
-	  align)   sources="$(ULCNET_CORE_SOURCES) $(ULCNET_STREAM_SOURCES)" ;; \
-	  *) echo "FATAL: _test_single_model_variant needs AIAEC_MODEL=deepvqe or align, got '$(AIAEC_MODEL)'" >&2; exit 1 ;; \
-	esac; \
-	undef_other="$$(nm -u "$(OBJ_DIR)/aiaec.o" 2>/dev/null | grep -i '$(EXPECT_OTHER)' || true)"; \
-	if [ -n "$$undef_other" ]; then \
-	  echo "FAIL: $(AIAEC_MODEL)-only aiaec.o references $(EXPECT_OTHER)_* symbols:" >&2; echo "$$undef_other" >&2; exit 1; \
-	fi; \
-	bin="$(OBJ_DIR)/test_single_model"; \
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) \
-	  tests/test_single_model.c $$sources aiaec.c "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$$bin"; \
-	"$$bin"; \
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -DAIAEC_TEST_OTHER_BOUND=1 -DAIAEC_PRODUCT_MODEL_ID=$(OTHER_ID) \
-	  tests/test_single_model.c $$sources aiaec.c "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$$bin.other"; \
-	"$$bin.other"; \
-	echo "test-single-model ($(AIAEC_MODEL)): PASS (no $(EXPECT_OTHER)_* symbols, round trip + bound-model refusal verified)"
+test: test-aiaec-catalog test-aiaec-block test-aiaec-freq test-aiaec-nonfinite test-aiaec-model-id test-aiaec-packet test-aiaec-graph-io link-only-aiaec
 
 # audit-no-stdio: $(LIB) has no undefined stdio reference; recipe in lib/deps.mk (MASK_ONLY does not exist here).
 audit-no-stdio: MASK_ONLY := n/a

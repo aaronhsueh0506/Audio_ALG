@@ -15,7 +15,7 @@ static int g_fail;
 static AiaecFrontConfig cfg_of(int sr, int fft, int hop_in) {
     AiaecFrontConfig fc;
     AiaecConfig g;
-    g.sr = sr; g.fft = fft; g.hop_in = hop_in;
+    g.sr = sr; g.fft = fft; g.hop_in = hop_in; g.model_id = AIAEC_MODEL_ID_HYBRID;
     aiaec_front_config_defaults(&fc, &g);
     return fc;
 }
@@ -109,7 +109,7 @@ static void test_product_grid(void) {
         void *pool = NULL;
         int err = 12345;
         AiaecFront *f;
-        g.sr = grids[k][0]; g.fft = grids[k][1]; g.hop_in = grids[k][2];
+        g.sr = grids[k][0]; g.fft = grids[k][1]; g.hop_in = grids[k][2]; g.model_id = AIAEC_MODEL_ID_HYBRID;
         bytes = aiaec_front_get_mem_size(&g);
         CHECK(bytes == aiaec_front_get_mem_size_cfg(&fc), "grid %d/%d/%d: size %zu vs defaults %zu", g.sr, g.fft, g.hop_in,
               bytes, aiaec_front_get_mem_size_cfg(&fc));

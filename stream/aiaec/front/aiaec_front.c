@@ -41,6 +41,9 @@ static void build_aec_config(const AiaecFrontConfig *fc, AecConfig *c) {
 static int validate(const AiaecFrontConfig *fc, int *hop) {
     AecSignalGrid g;
     if (!fc) return AIAEC_ERR_NULL;
+    /* The front feeds a residual: only the hybrid model takes one. The same codes as aiaec_get_mem_size() for a bad id. */
+    if (fc->grid.model_id != AIAEC_MODEL_ID_HYBRID)
+        return fc->grid.model_id == AIAEC_MODEL_ID_E2E ? AIAEC_ERR_INPUT_KIND : AIAEC_ERR_MODEL_ID;
     if (aec_resolve_signal_grid(fc->grid.sr, fc->grid.fft, &g) != AEC_OK || g.is_legacy) return AIAEC_ERR_GRID;
     if (fc->grid.hop_in <= 0 || fc->grid.hop_in > FRONT_MAX_HOP_IN || fc->grid.hop_in % g.hop_size != 0)
         return AIAEC_ERR_IN_HOP;

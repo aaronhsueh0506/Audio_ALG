@@ -268,7 +268,7 @@ static int run_status_table(int sr, int fft, int n_erb, int n, int warm, const c
             for (j = 0; j < 2; ++j) {
                 memset(&fs[j], 0, sizeof(fs[j]));
                 fs[j].family = (Family)fi;
-                fs[j].cfg.sr = sr; fs[j].cfg.fft = fft; fs[j].cfg.hop_in = n * (fft / 2);
+                fs[j].cfg.sr = sr; fs[j].cfg.fft = fft; fs[j].cfg.hop_in = n * (fft / 2); fs[j].cfg.model_id = AINR_TEST_MODEL_ID;
                 fs[j].n_bins = n_bins; fs[j].n = n;
                 fs[j].pcm_in = (int16_t *)calloc((size_t)fs[j].cfg.hop_in, sizeof(int16_t));
                 fs[j].pcm_out = (int16_t *)calloc((size_t)fs[j].cfg.hop_in, sizeof(int16_t));
@@ -293,7 +293,7 @@ static int run_case(int sr, int fft, int n_erb, int n, int warm, const char *lab
         size_t cnt = (size_t)n * (size_t)n_bins;
         memset(&f, 0, sizeof(f));
         f.family = (Family)fi;
-        f.cfg.sr = sr; f.cfg.fft = fft; f.cfg.hop_in = n * (fft / 2);
+        f.cfg.sr = sr; f.cfg.fft = fft; f.cfg.hop_in = n * (fft / 2); f.cfg.model_id = AINR_TEST_MODEL_ID;
         f.n_bins = n_bins; f.n = n;
         f.pcm_in = (int16_t *)calloc((size_t)f.cfg.hop_in, sizeof(int16_t));
         f.pcm_out = (int16_t *)calloc((size_t)f.cfg.hop_in, sizeof(int16_t));

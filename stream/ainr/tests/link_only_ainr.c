@@ -23,6 +23,7 @@
 #define EXPECT_OUTPUT_COUNT 1
 #define EXPECT_BYPASS       1     /* blocks without a job after init (mask_lookahead) */
 #define EXPECT_QUEUE        1     /* mask_lookahead + df_lookahead */
+#define EXPECT_MODEL_ID     AINR_MODEL_ID_LITE
 #else
 #define EXPECT_SR           16000
 #define EXPECT_FFT          256
@@ -32,6 +33,7 @@
 #define EXPECT_OUTPUT_COUNT 3
 #define EXPECT_BYPASS       0
 #define EXPECT_QUEUE        0
+#define EXPECT_MODEL_ID     AINR_MODEL_ID_FULL
 #endif
 
 static void *alloc_aligned(size_t bytes, unsigned int alignment) {
@@ -105,6 +107,7 @@ static int run_round_trip(void) {
     cfg.erb_fwd = erb_fwd;
     cfg.erb_inv = erb_inv;
     cfg.n_erb = EXPECT_N_ERB;
+    cfg.model_id = EXPECT_MODEL_ID;
 
     if (ainr_get_mem_size(&cfg, &req) != AINR_OK) { fprintf(stderr, "ainr_get_mem_size fail\n"); return 1; }
     if (ainr_get_graph_info(&cfg, &gi) != AINR_OK || !gi.file || !gi.erb_file || gi.frames != 1 ||
@@ -170,6 +173,7 @@ static int run_round_trip_freq(void) {
     cfg.erb_fwd = erb_fwd;
     cfg.erb_inv = erb_inv;
     cfg.n_erb = EXPECT_N_ERB;
+    cfg.model_id = EXPECT_MODEL_ID;
 
     if (ainr_get_mem_size_freq(&cfg, &req) != AINR_OK) { fprintf(stderr, "ainr_get_mem_size_freq fail\n"); return 1; }
     pool = alloc_aligned((size_t)req.bytes, req.alignment);

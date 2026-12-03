@@ -90,6 +90,7 @@ static int run_ainr_blocks(AinrCtx *ctx, const int16_t *pcm_in, int blocks, int 
 /* 1. N=1 catalog entry: ainr_* must be byte-identical to driving dfn2_stream_* directly. */
 static int test_n1_matches_reference(const ErbTables *erb) {
     AinrConfig cfg = {0};
+    cfg.model_id = AINR_TEST_MODEL_ID;
     StreamMemReq req;
     DFN2Grid grid = make_grid_16k_256(1);
     DFN2StreamConfig scfg;
@@ -142,6 +143,7 @@ static int test_n1_matches_reference(const ErbTables *erb) {
  * packet), and the tail of its last hop lands in block 2's first hop. */
 static int test_n8_two_blocks_matches_reference(const ErbTables *erb) {
     AinrConfig cfg = {0};
+    cfg.model_id = AINR_TEST_MODEL_ID;
     StreamMemReq req;
     DFN2Grid grid = make_grid_16k_256(1);
     DFN2StreamConfig scfg;
@@ -206,6 +208,7 @@ static int test_n8_two_blocks_matches_reference(const ErbTables *erb) {
  * generation by one; STREAM_RUN_NOT_STARTED leaves it. */
 static int test_postprocess_failure_recovery(const ErbTables *erb) {
     AinrConfig cfg = {0};
+    cfg.model_id = AINR_TEST_MODEL_ID;
     StreamMemReq req;
     DFN2Grid grid = make_grid_16k_256(1);
     void *pool;
@@ -289,6 +292,7 @@ static int test_postprocess_failure_recovery(const ErbTables *erb) {
  * must clear the stuck state so a fresh block works afterwards. */
 static int test_sequence_misuse_and_reset(const ErbTables *erb) {
     AinrConfig cfg = {0};
+    cfg.model_id = AINR_TEST_MODEL_ID;
     StreamMemReq req;
     DFN2Grid grid = make_grid_16k_256(1);
     void *pool;

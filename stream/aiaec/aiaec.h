@@ -1,8 +1,8 @@
-/* AIAEC customer interface. The caller sets {sr, fft, hop_in}; the product build binds one model (its model ID) and
- * the compiled-in catalog resolves N = hop_in / (fft / 2), the delay depth and the graph. The accelerator (open the
- * graph, move tensors, run, read back) and every file are the sample's:
+/* AIAEC customer interface. The caller sets {sr, fft, hop_in, model_id}: the model (AIAEC_MODEL_ID_*, one archive
+ * holds them all) and the grid; the compiled-in catalog resolves N = hop_in / (fft / 2), the delay depth and the graph.
+ * The accelerator (open the graph, move tensors, run, read back) and every file are the sample's:
  *
- *     AiaecConfig cfg = { sr, fft, hop_in };
+ *     AiaecConfig cfg = { sr, fft, hop_in, AIAEC_MODEL_ID_E2E };
  *     aiaec_get_mem_size(&cfg, &req);  aiaec_get_graph_info(&cfg, &gi);   // gi.file, gi.ports: the graph to open
  *     ...allocate...  aiaec_init(&cfg, pool, req.bytes, &ctx);             // no SDK, no file
  *     per block of hop_in samples:
@@ -134,22 +134,29 @@ extern "C" {
 
 #define AIAEC_ALIGNMENT 16u
 
+/* The models of this library; AiaecConfig.model_id names the one a context runs. AIAEC_MODEL_ID_NONE (0) and any
+ * other value are refused with AIAEC_ERR_MODEL_ID: there is no default model. */
+#define AIAEC_MODEL_ID_NONE   0
+#define AIAEC_MODEL_ID_E2E    1    /* end to end: the model takes the microphone and the far end (AIAEC_INPUT_MIC_FAR) */
+#define AIAEC_MODEL_ID_HYBRID 10   /* the model takes a linear AEC's residual and the far end (AIAEC_INPUT_RESIDUAL_FAR) */
+
 typedef struct AiaecConfig {
     int sr;        /* Hz */
     int fft;       /* FFT size; model_hop = fft / 2 */
     int hop_in;    /* new samples per channel per call: a positive multiple of model_hop; N = hop_in / model_hop */
+    int model_id;  /* AIAEC_MODEL_ID_*; NONE is refused */
 } AiaecConfig;
 
 enum {
     AIAEC_OK = 0,
     AIAEC_ERR_NULL = -1,
-    AIAEC_ERR_MODEL_ID = -2,          /* the product's bound model is unknown or not in this build */
-    AIAEC_ERR_GRID = -3,              /* no catalog entry for (sr, fft) */
+    AIAEC_ERR_MODEL_ID = -2,          /* cfg->model_id is AIAEC_MODEL_ID_NONE or no model of this library */
+    AIAEC_ERR_GRID = -3,              /* no catalog entry for (model, sr, fft) */
     AIAEC_ERR_IN_HOP = -4,            /* hop_in is not a positive multiple of model_hop */
     AIAEC_ERR_FRAMES_PER_CALL = -5,   /* N = hop_in / model_hop is outside the model stream's range */
     AIAEC_ERR_POOL = -6,              /* pool too small or misaligned */
     AIAEC_ERR_SEQUENCE = -7,          /* preprocess/postprocess not called in pairs */
-    AIAEC_ERR_INPUT_KIND = -8,        /* AiaecInput.kind does not match the product's model (before any state write) */
+    AIAEC_ERR_INPUT_KIND = -8,        /* AiaecInput.kind does not match the configured model (before any state write) */
     AIAEC_ERR_INPUT_SIZE = -9,        /* samples != hop_in, or (residual input) event_count != N (before any state write) */
     AIAEC_ERR_NONFINITE_INPUT = -10,  /* NaN/Inf in an input plane, or a residual PCM sample beyond AIAEC_PCM_LIMIT_BITS
                                        * (before any state write: no block is open, the generation does not move) */
@@ -171,14 +178,14 @@ typedef struct AiaecAlignEvent {
     int solid;
 } AiaecAlignEvent;
 
-/* The signal shape an AiaecInput carries (AiaecGraphInfo.input_kind names the bound model's); a mismatch is
+/* The signal shape an AiaecInput carries (AiaecGraphInfo.input_kind names the configured model's); a mismatch is
  * AIAEC_ERR_INPUT_KIND. */
 typedef enum AiaecInputKind {
     AIAEC_INPUT_MIC_FAR      = 1,
     AIAEC_INPUT_RESIDUAL_FAR = 2
 } AiaecInputKind;
 
-/* The graph a configuration runs: the file to open under the sample's model directory, the bound model's ID (a number
+/* The graph a configuration runs: the file to open under the sample's model directory, the model's ID (cfg->model_id,
  * for logs), N, the input kind and the ports in order (StreamWiring; a state port's peer is its other end). The file
  * string is the library's, valid for the program's life. */
 typedef struct AiaecGraphInfo {
@@ -215,8 +222,8 @@ typedef struct AiaecInput {
 
 typedef struct AiaecCtx AiaecCtx;
 
-/* Exact pool size for cfg: AIAEC_OK (req filled) or an AIAEC_ERR_* (req untouched). Check order: the product's model,
- * the grid, hop_in divisibility, N within the model stream's range. */
+/* Exact pool size for cfg: AIAEC_OK (req filled) or an AIAEC_ERR_* (req untouched). Check order: the model, the grid,
+ * hop_in divisibility, N within the model stream's range. */
 int aiaec_get_mem_size(const AiaecConfig *cfg, StreamMemReq *req);
 
 /* The graph of cfg (either family), before aiaec_init(): AIAEC_OK (info filled), aiaec_get_mem_size()'s refusals in its

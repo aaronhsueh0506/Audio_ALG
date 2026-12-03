@@ -1,5 +1,5 @@
-/* The AIAEC graph rows (graph_io_deepvqes.h, graph_io_alignulcnet.h) and aiaec_get_graph_info() for the product this
- * binary is built for (-DAIAEC_PRODUCT_MODEL_ID: 1 DeepVQE-S, 10 Align-ULCNet). Over a sweep of (sr, fft, N): a
+/* The AIAEC graph rows (graph_io_deepvqes.h, graph_io_alignulcnet.h) and aiaec_get_graph_info() for the model this
+ * binary is built for (-DAIAEC_TEST_MODEL_ID: 1 DeepVQE-S, 10 Align-ULCNet). Over a sweep of (sr, fft, N): a
  * configuration with a row gets exactly that row from aiaec_get_graph_info() (file, N, model ID, input kind, every
  * port with its peer); one the library accepts without a row gets AIAEC_ERR_NO_GRAPH; one it refuses gets
  * aiaec_get_mem_size()'s code; info is zeroed on every refusal. Every SUBMIT block of real pre calls (PCM, _freq)
@@ -13,7 +13,6 @@
 #include <string.h>
 
 #include "aiaec.h"
-#include "aiaec_product.h"
 #include "graph_io.h"
 #include "stream_check.h"
 #include "../../common/tests/stream_test_work.h"
@@ -21,7 +20,7 @@
 #include "ulcnet_model_io.h"
 #include "graph_io_alignulcnet.h"
 #include "graph_io_deepvqes.h"
-#if AIAEC_PRODUCT_MODEL_ID == 10
+#if AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_HYBRID
 #define FIND(sr, fft, n, gc) graph_io_alignulcnet_find(sr, fft, n, gc)
 #define ROW_COUNT GRAPH_IO_ALIGNULCNET_ROW_COUNT
 #define IS_ALIGN 1
@@ -166,6 +165,7 @@ int main(void)
         CHECK(rc_cfg.file != NULL && strcmp(rc_cfg.file, MODEL_FILE) == 0, "row %d (sr %d fft %d N %d): file %s, want %s", ri,
               rc_cfg.sample_rate, rc_cfg.fft, rc_cfg.n, rc_cfg.file ? rc_cfg.file : "(null)", MODEL_FILE);
         rcfg.sr = rc_cfg.sample_rate; rcfg.fft = rc_cfg.fft; rcfg.hop_in = rc_cfg.n * (rc_cfg.fft / 2);
+        rcfg.model_id = AIAEC_TEST_MODEL_ID;
         CHECK(aiaec_get_mem_size(&rcfg, &rreq) == AIAEC_OK, "row %d: the library refuses its configuration", ri);
     }
 
@@ -176,7 +176,7 @@ int main(void)
         StreamMemReq req;
         int lib_rc, info_rc, lib_ok, row_ok;
 
-        cfg.sr = srs[si]; cfg.fft = ffts[fi]; cfg.hop_in = n * (ffts[fi] / 2);
+        cfg.sr = srs[si]; cfg.fft = ffts[fi]; cfg.hop_in = n * (ffts[fi] / 2); cfg.model_id = AIAEC_TEST_MODEL_ID;
         lib_rc = aiaec_get_mem_size(&cfg, &req);
         lib_ok = lib_rc == AIAEC_OK;
         row_ok = FIND(cfg.sr, cfg.fft, n, &gc) == GRAPH_IO_OK;
@@ -186,7 +186,7 @@ int main(void)
         CHECK(!row_ok || lib_ok, "sr %d fft %d N %d: graph table has a row, the library refuses it", cfg.sr, cfg.fft, n);
         if (row_ok) {
             CHECK(info_rc == AIAEC_OK && stream_test_same_str(gi.file, gc.file) && gi.frames == n &&
-                  gi.model_id == AIAEC_PRODUCT_MODEL_ID && gi.input_kind == INPUT_KIND && stream_test_same_wiring(&gi.ports, &gc.wiring),
+                  gi.model_id == AIAEC_TEST_MODEL_ID && gi.input_kind == INPUT_KIND && stream_test_same_wiring(&gi.ports, &gc.wiring),
                   "sr %d fft %d N %d: graph info rc %d is not the row", cfg.sr, cfg.fft, n, info_rc);
         } else if (lib_ok) {
             /* accepted by the library, no graph: refused before any accelerator call */
@@ -225,7 +225,7 @@ int main(void)
     {
         AiaecConfig cfg;
         AiaecGraphInfo gi;
-        cfg.sr = 16000; cfg.fft = 256; cfg.hop_in = 128;
+        cfg.sr = 16000; cfg.fft = 256; cfg.hop_in = 128; cfg.model_id = AIAEC_TEST_MODEL_ID;
         CHECK(aiaec_get_graph_info(NULL, &gi) == AIAEC_ERR_NULL && info_zeroed(&gi), "graph info of a NULL cfg");
         CHECK(aiaec_get_graph_info(&cfg, NULL) == AIAEC_ERR_NULL, "graph info into NULL");
         CHECK(strcmp(aiaec_status_text(AIAEC_ERR_NO_GRAPH), "unknown aiaec status") != 0, "NO_GRAPH has a text");

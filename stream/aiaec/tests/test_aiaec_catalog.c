@@ -1,6 +1,6 @@
-/* The catalog through the public API, per product: the five delivered grid/N rows construct and have a graph_io row, other N
- * in 1..64 construct with GRAPH_IO_ERR_NO_ROW, and a bad grid, hop_in or N = 65 is refused with its status in that order.
- * Row-by-row work views against the graph rows: test_aiaec_graph_io.c. */
+/* The catalog through the public API, per model (-DAIAEC_TEST_MODEL_ID): the five delivered grid/N rows construct and
+ * have a graph_io row, other N in 1..64 construct with GRAPH_IO_ERR_NO_ROW, and a bad grid, hop_in or N = 65 is refused
+ * with its status in that order. Row-by-row work views against the graph rows: test_aiaec_graph_io.c. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -8,13 +8,12 @@
 #include <string.h>
 
 #include "aiaec.h"
-#include "aiaec_product.h"
 #include "graph_io.h"
 #include "graph_io_alignulcnet.h"
 #include "graph_io_deepvqes.h"
 
-#define PRODUCT_DV (AIAEC_PRODUCT_MODEL_ID == AIAEC_MODEL_ID_DEEPVQE_S)
-#if PRODUCT_DV
+#define MODEL_E2E (AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_E2E)
+#if MODEL_E2E
 #define FIND(sr, fft, n, mc) graph_io_deepvqes_find(sr, fft, n, mc)
 #else
 #define FIND(sr, fft, n, mc) graph_io_alignulcnet_find(sr, fft, n, mc)
@@ -25,7 +24,7 @@ static int g_fail = 0;
 
 static AiaecConfig cfg_of(int sr, int fft, int hop_in) {
     AiaecConfig c;
-    c.sr = sr; c.fft = fft; c.hop_in = hop_in;
+    c.sr = sr; c.fft = fft; c.hop_in = hop_in; c.model_id = AIAEC_TEST_MODEL_ID;
     return c;
 }
 
@@ -88,7 +87,7 @@ static void expect_row(int sr, int fft, int hop_in) {
     rc = aiaec_init(&cfg, pool, (size_t)req.bytes, &ctx);
     CHECK(rc == AIAEC_OK && ctx != NULL, "row %d/%d: init rc=%d (%s)", fft, hop_in, rc, aiaec_status_text(rc));
     if (ctx) {
-#if PRODUCT_DV
+#if MODEL_E2E
         static const int16_t zeros16[1024];
 #else
         static const float zeros_f[1024];
@@ -105,7 +104,7 @@ static void expect_row(int sr, int fft, int hop_in) {
         CHECK(aiaec_state_generation(ctx) == 0u, "row %d/%d: generation after init", fft, hop_in);
         memset(&in, 0, sizeof(in));
         in.samples = hop_in;
-#if PRODUCT_DV
+#if MODEL_E2E
         in.kind = AIAEC_INPUT_MIC_FAR;
         in.u.mic_far.mic_in = zeros16; in.u.mic_far.far_in = zeros16;
 #else
@@ -117,7 +116,7 @@ static void expect_row(int sr, int fft, int hop_in) {
         CHECK(aiaec_preprocess(ctx, &in, &work) == AIAEC_OK && work.action == STREAM_WORK_SUBMIT &&
               work.output_count >= 1 && work.inputs[0].w == bins,
               "row %d/%d: work (%d in, %d out)", fft, hop_in, work.input_count, work.output_count);
-#if PRODUCT_DV
+#if MODEL_E2E
         /* mic, far [1,2,N,bins]; CCM taps [1,N,bins,18] */
         CHECK(work.input_count == 2 && work.output_count == 1 &&
               work.inputs[0].b == 1u && work.inputs[0].c == 2u && work.inputs[0].h == nf &&
@@ -153,7 +152,7 @@ static void section_delivered_rows(void) {
     expect_row(48000, 1024, 512);
     expect_row(48000, 1024, 1024);
     printf("section_delivered_rows: %s 16k/256 N=1, 16k/512 N=1 and N=4, 48k/1024 N=1 and N=2 construct and have a graph_io row\n",
-           PRODUCT_DV ? "DeepVQE-S" : "Align-ULCNet");
+           MODEL_E2E ? "DeepVQE-S" : "Align-ULCNet");
 }
 
 /* An N inside the model's range with no graph_io row: the library constructs both families, graph_io finds no row. */
@@ -198,6 +197,6 @@ int main(void) {
     section_refusal_order();
     section_delivered_rows();
     section_rows_without_graph();
-    printf("test_aiaec_catalog[%s]: %s\n", PRODUCT_DV ? "deepvqe_s" : "align_ulcnet", g_fail ? "FAIL" : "PASS");
+    printf("test_aiaec_catalog[%s]: %s\n", MODEL_E2E ? "deepvqe_s" : "align_ulcnet", g_fail ? "FAIL" : "PASS");
     return g_fail;
 }

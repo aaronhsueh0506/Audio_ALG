@@ -1,7 +1,7 @@
-/* Prints, for one {sr, fft, hop_in} of the product this binary is built for, the init result and the StreamWork
+/* Prints, for one {sr, fft, hop_in} of the model this binary is built for, the init result and the StreamWork
  * views of the first real pre call, one line per fact, for AIAEC/tests/test_aiaec_bind_info_pin.py to compare
  * with the ONNX export. Built by `make bind-dumpers` with
- * -DAIAEC_PRODUCT_MODEL_ID=<id>.
+ * -DAIAEC_TEST_MODEL_ID=<id> (the model id the config carries).
  *
  *   dump_bind_info <sr> <fft> <hop_in> [family [event_hop]]
  *       family 0 PCM (default), 1 _freq; event_hop >= 0 (Align-ULCNet) marks that model hop of the block
@@ -21,7 +21,6 @@
 #include <string.h>
 
 #include "aiaec.h"
-#include "aiaec_product.h"
 
 int main(int argc, char **argv) {
     AiaecConfig cfg;
@@ -38,7 +37,7 @@ int main(int argc, char **argv) {
     int rc, i, family, event_hop = -1, n;
 
     if (argc < 4 || argc > 6) return 2;
-    cfg.sr = atoi(argv[1]); cfg.fft = atoi(argv[2]); cfg.hop_in = atoi(argv[3]);
+    cfg.sr = atoi(argv[1]); cfg.fft = atoi(argv[2]); cfg.hop_in = atoi(argv[3]); cfg.model_id = AIAEC_TEST_MODEL_ID;
     family = argc >= 5 ? atoi(argv[4]) : 0;
     if (argc == 6) event_hop = atoi(argv[5]);
     if (family < 0 || family > 1) return 2;
@@ -61,7 +60,7 @@ int main(int argc, char **argv) {
     memset(&work, 0x5a, sizeof(work));   /* stale bytes must not pass for a zeroed BYPASS block */
     memset(&in, 0, sizeof(in));
     memset(&fin, 0, sizeof(fin));
-#if AIAEC_PRODUCT_MODEL_ID == 10
+#if AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_HYBRID
     in.kind = AIAEC_INPUT_RESIDUAL_FAR; in.samples = cfg.hop_in;
     in.u.residual_far.residual_in = f32; in.u.residual_far.far_in = f32;
     in.u.residual_far.events = events; in.u.residual_far.event_count = n;
@@ -84,7 +83,7 @@ int main(int argc, char **argv) {
     for (i = 0; i < work.output_count; ++i)
         printf("out %d %u %u %u %u %zu\n", i, work.outputs[i].b, work.outputs[i].c, work.outputs[i].h, work.outputs[i].w,
                work.outputs[i].elements);
-#if AIAEC_PRODUCT_MODEL_ID == 10
+#if AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_HYBRID
     if (work.input_count == 5) {
         printf("frame_reset");
         for (i = 0; i < (int)work.inputs[4].elements; ++i) printf(" %g", (double)work.inputs[4].data[i]);

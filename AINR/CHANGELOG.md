@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 2026-12-03: the model is chosen at run time (`AinrConfig.model_id`)
+
+- `AinrConfig` gains `model_id` (after `n_erb`): `AINR_MODEL_ID_FULL` (1), `AINR_MODEL_ID_LITE` (2), `AINR_MODEL_ID_FULL_L0` (3), macros of `ainr.h`. `AINR_MODEL_ID_NONE` (0) and any other value are refused with `AINR_ERR_MODEL_ID` by every entry before the grid is read; there is no default. ABI change: rebuild every caller.
+- `ainr_product.h` and the build-time binding `AINR_PRODUCT_MODEL_ID` are gone; `dfn2_grids.h` takes the ids from `ainr.h`. An archive still holds one DFN2 variant (`MASK_ONLY`): the full archive serves ids 1 and 3, the lite archive id 2, and each refuses the other variant's id with `AINR_ERR_MODEL_ID`.
+- `AinrGraphInfo.model_id` echoes `cfg->model_id`. The customer header names the models by these ids only (no model name).
+- Tests: `test-ainr-product` is `test-ainr-model-id` (one binary: NONE, an unknown id and the other variant's ids refused first; every model of the variant resolves its grids); the per-model suites and `work-dumper` take the configs' id from `-DAINR_TEST_MODEL_ID` (default: the variant's first model). The board samples set `cfg.model_id = SAMPLE_MODEL_ID`.
+
 ### 2026-12-03: `ainr.h` is self-contained
 
 - `ainr.h` carries the run-contract block of `stream/common/stream_run.h` verbatim (guard `STREAM_COMMON_RUN_H`), so a release ships no `stream_run.h` and needs only the `stream/ainr` root (audiolib roots for `ainr_bridge.h`; `stream/common` only for the debug `stream_check.h`).

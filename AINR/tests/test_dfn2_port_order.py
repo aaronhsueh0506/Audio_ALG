@@ -9,7 +9,7 @@ ONNX names are read here, on the exporter side only), and at the registered cata
 1024) for the work-view check against ``make -C stream/ainr [MASK_ONLY=1] work-dumper``, which runs a real
 preprocess for each registered row; the rows of the mask_lookahead 0 model (32 kHz / 512 at N 1 and 4, 48 kHz / 1024
 at N 1 and 2, 16 kHz / 256 at N 1 and 8) come from a dumper bound to that model
-(``EXTRA_CFLAGS=-DAINR_PRODUCT_MODEL_ID=3``). The library accepts any N up to 64 at a grid it knows; which N has a graph
+(``EXTRA_CFLAGS=-DAINR_TEST_MODEL_ID=AINR_MODEL_ID_FULL_L0``). The library accepts any N up to 64 at a grid it knows; which N has a graph
 is its table, so an N without a row is accepted by the dumper (rc 0), absent from the graph-io dumper's rows and
 AINR_ERR_NO_GRAPH (-11) in the graph info, and N = 65 is the library's refusal (-6). Set AINR_PIN_DUMPERS to
 ``<full dumper><pathsep><lite dumper>[<pathsep><mask_lookahead 0 dumper>]`` to compare other builds (the mutation
@@ -118,7 +118,7 @@ def work_dumpers():
                              check=True, capture_output=True, text=True)
         paths[lite] = out.stdout.strip().splitlines()[-1]
     out = subprocess.run(['make', '-s', '-C', str(STREAM_AINR), 'work-dumper',
-                          'EXTRA_CFLAGS=-DAINR_PRODUCT_MODEL_ID=3'],
+                          'EXTRA_CFLAGS=-DAINR_TEST_MODEL_ID=AINR_MODEL_ID_FULL_L0'],
                          check=True, capture_output=True, text=True)
     paths['l0'] = out.stdout.strip().splitlines()[-1]
     return paths

@@ -3,6 +3,16 @@
 `Audio_ALG/pipelines`（含它建置的 `AINR`、`AIAEC` C 程式）的重要改動記錄在此，格式依
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。README 只寫現況，改動經過寫在這裡。
 
+## [Unreleased] — 2026-12-03 — One archive for every model: `model_id` in the configs
+
+ABI change for `stream/ainr/ainr.h` and `stream/aiaec/aiaec.h` (a field added to each config struct); rebuild every sample.
+
+- **`AiaecConfig.model_id`, `AinrConfig.model_id`.** The caller names the model: `AIAEC_MODEL_ID_E2E` (1, mic and far in) or `AIAEC_MODEL_ID_HYBRID` (10, a linear AEC's residual and far in); `AINR_MODEL_ID_FULL` (1), `AINR_MODEL_ID_LITE` (2), `AINR_MODEL_ID_FULL_L0` (3). `*_MODEL_ID_NONE` (0) and any other value are `*_ERR_MODEL_ID` before the grid is read; there is no default model. The customer headers carry no model name.
+- **No build-time binding.** `aiaec_product.h`, `ainr_product.h`, `AIAEC_PRODUCT_MODEL_ID`, `AINR_PRODUCT_MODEL_ID` and the `AIAEC_MODEL` (single-model) knob are gone: one `libaiaec.a` serves both AEC models. `aiaec_front` serves the hybrid model only (the end-to-end model is `AIAEC_ERR_INPUT_KIND`, NONE or an unknown id `AIAEC_ERR_MODEL_ID`). `libainr.a` still comes in the two DFN2 variants (`MASK_ONLY`), each refusing the other's id.
+- **One customer archive.** `make -C stream` merges the five stream archives into `libai_audio.a` (`print-lib-path`, `print-sources`); `make -C stream test` force-loads it with audiolib into one program and a shared object, walks every model id (`stream/tests/test_ai_audio.c`) and audits members and exports. `ainr_bridge`, `aiaec_front` and audiolib stay separate archives.
+- **Tests.** `test-aiaec-product` / `test-ainr-product` are `test-aiaec-model-id` / `test-ainr-model-id`; `test-single-model` is gone; the per-model suites and dumpers take the configs' id from `-DAIAEC_TEST_MODEL_ID` / `-DAINR_TEST_MODEL_ID`. `pipelines/dfn/dfn_example_args.h` reads `AINR_MODEL_ID_FULL` from `ainr.h`.
+- **Board samples** set `cfg.model_id = SAMPLE_MODEL_ID` (`#define` per sample, 1 for the AINR samples and the end-to-end AEC sample, 10 for the hybrid AEC samples; `-D` overrides it, lite is `-DSAMPLE_MODEL_ID=2` against the lite archive).
+
 ## [Unreleased] — 2026-12-03 — Customer headers ship without `stream_run.h`
 
 - **Self-contained customer headers.** `ainr.h` and `aiaec.h` carry the run-contract block of `stream/common/stream_run.h` verbatim under its guard `STREAM_COMMON_RUN_H` (the two compile in one unit), so a customer release ships no `stream_run.h` and a product's include root is its header's directory alone (audiolib roots still for `ainr_bridge.h`). `stream_run.h` is library-internal (the model streams, `stream_mem.h`, `graph_io.h` and `stream_check.h` include it): edit it, then paste the block into both product headers; `check-public-headers` pins the three copies identical and compiles each product's set with its own root. `stream_check.h`, the samples' debug checker (`SAMPLE_CHECK`), keeps including `stream_run.h` and needs the `stream/common` root.

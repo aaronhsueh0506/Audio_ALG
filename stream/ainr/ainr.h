@@ -1,8 +1,8 @@
-/* AINR customer interface. The customer sets {sr, fft, hop_in} and the grid's ERB tables; the product build binds the
- * model (its model ID), whose grid, N = hop_in / (fft / 2) and graph the library resolves. Files (graph, ERB tables)
+/* AINR customer interface. The customer sets {sr, fft, hop_in}, the model (model_id, AINR_MODEL_ID_*) and the grid's
+ * ERB tables; the library resolves the model's grid, N = hop_in / (fft / 2) and graph. Files (graph, ERB tables)
  * and the accelerator (open graph, move tensors, run, read back) stay the sample's:
  *
- *     AinrConfig cfg = { sr, fft, hop_in };
+ *     AinrConfig cfg = { sr, fft, hop_in };  cfg.model_id = AINR_MODEL_ID_FULL;
  *     ainr_get_mem_size(&cfg, &req);  ainr_get_graph_info(&cfg, &gi);   // gi.file, gi.ports, gi.erb_file
  *     ...load gi.erb_file (ainr_erb_file.h) into erb_fwd / erb_inv; cfg.erb_fwd, cfg.erb_inv, cfg.n_erb = gi.n_erb...
  *     ...allocate req.bytes at req.alignment...  ainr_init(&cfg, pool, req.bytes, &ctx);   // no SDK, no file
@@ -130,6 +130,13 @@ extern "C" {
 
 #define AINR_ALIGNMENT 16u
 
+/* The models of this library; AinrConfig.model_id names the one a context runs. AINR_MODEL_ID_NONE (0) and any other
+ * value are refused with AINR_ERR_MODEL_ID: there is no default model. */
+#define AINR_MODEL_ID_NONE    0
+#define AINR_MODEL_ID_FULL    1   /* band mask and deep filter; 16 kHz / 256 and 48 kHz / 1024 */
+#define AINR_MODEL_ID_LITE    2   /* band mask only, a smaller graph; 48 kHz / 1024 */
+#define AINR_MODEL_ID_FULL_L0 3   /* the full model trained without mask lookahead (one hop less latency); 16, 32 and 48 kHz */
+
 typedef struct AinrConfig {
     int sr;        /* Hz */
     int fft;       /* FFT size; model_hop = fft / 2 */
@@ -140,13 +147,14 @@ typedef struct AinrConfig {
     const float *erb_fwd;
     const float *erb_inv;
     int          n_erb;
+    int          model_id;   /* AINR_MODEL_ID_*; NONE is refused */
 } AinrConfig;
 
 enum {
     AINR_OK = 0,
     AINR_ERR_NULL = -1,
-    AINR_ERR_MODEL_ID = -2,                     /* the bound model is not of this archive variant */
-    AINR_ERR_GRID = -3,                         /* the bound model has no grid for (sr, fft) */
+    AINR_ERR_MODEL_ID = -2,                     /* cfg->model_id is AINR_MODEL_ID_NONE, no model of this library, or not of this archive variant */
+    AINR_ERR_GRID = -3,                         /* the model has no grid for (sr, fft) */
     AINR_ERR_IN_HOP = -4,                       /* hop_in is not a positive multiple of model_hop */
     AINR_ERR_FRAMES_PER_CALL = -6,              /* N beyond the model's maximum (64) */
     AINR_ERR_POOL = -7,                         /* pool too small or misaligned */
@@ -160,7 +168,7 @@ enum {
 const char *ainr_status_text(int code);
 
 /* The graph a configuration runs and what the sample needs before init: the file to open under the sample's model
- * directory, the bound model's ID (a number for logs), N, the ports in order (StreamWiring; a state port's peer is its
+ * directory, the model's ID (cfg->model_id, for logs), N, the ports in order (StreamWiring; a state port's peer is its
  * other end), the ERB table file of the grid (fb_<sr>_<n_erb>.bin) with its n_bins x n_erb, and queue_frames: the
  * final PCM trails the input by queue_frames + 1 model hops (_freq: after the caller's own ISTFT), for every N. The
  * strings are the library's, valid for the program's life. */
@@ -180,10 +188,10 @@ typedef struct AinrGraphInfo {
 typedef struct AinrCtx AinrCtx;
 
 /* Pool size and alignment for cfg: AINR_OK (req filled) or an AINR_ERR_* (req untouched). Checked in order:
- * model vs variant, grid, hop_in divisibility, N range. */
+ * the model, its grid, hop_in divisibility, N range. */
 int ainr_get_mem_size(const AinrConfig *cfg, StreamMemReq *req);
 
-/* The graph of cfg (either family; reads sr, fft and hop_in only), before ainr_init(): AINR_OK (info filled),
+/* The graph of cfg (either family; reads model_id, sr, fft and hop_in only), before ainr_init(): AINR_OK (info filled),
  * ainr_get_mem_size()'s refusals in its order, then AINR_ERR_NO_GRAPH; info is zeroed on a refusal. */
 int ainr_get_graph_info(const AinrConfig *cfg, AinrGraphInfo *info);
 

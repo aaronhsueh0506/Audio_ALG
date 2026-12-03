@@ -77,7 +77,7 @@ ULCNET_STREAM_INC = -I$(STREAM_ULCNET_DIR) -I$(ULCNET_DIR) -I$(STREAM_COMMON_DIR
 # Include paths of every TU that includes ../dfn/dfn_hop.h or ../dfn/dfn_hop_pool.h.
 DFN_HOP_INC = -I$(STREAM_DFN2_DIR) -I$(BRIDGE_DIR) -I$(STREAM_COMMON_DIR) -I$(STREAM_AINR_DIR)
 # The headers ../dfn/dfn_example_args.h includes from stream/ainr.
-DFN_EXAMPLE_AINR_HDRS = $(STREAM_AINR_DIR)/dfn2_grids.h $(STREAM_AINR_DIR)/ainr_erb_file.h $(STREAM_AINR_DIR)/ainr_product.h
+DFN_EXAMPLE_AINR_HDRS = $(STREAM_AINR_DIR)/dfn2_grids.h $(STREAM_AINR_DIR)/ainr_erb_file.h $(STREAM_AINR_DIR)/ainr.h
 
 # DeepFilterNet2 lookahead pair, same knobs and rules as pipelines/Makefile. The DFN2 hop glue, the
 # bridge and the example main take their grid and pair at run time (the config carries a DFN2Grid),

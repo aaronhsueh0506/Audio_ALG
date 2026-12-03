@@ -14,7 +14,7 @@
 #define GRAPH_IO_MAX_HEADS   3
 #define GRAPH_IO_MAX_STATES  16
 
-/* Row keys of this table (GraphIoRow.model), not the library's AINR_/AIAEC_PRODUCT_MODEL_ID values. */
+/* Row keys of this table (GraphIoRow.model), not the customer headers' AINR_/AIAEC_MODEL_ID_* values. */
 enum {
     GRAPH_IO_DFN2_FULL = 1,
     GRAPH_IO_DFN2_LITE = 2,
