@@ -1,6 +1,6 @@
-/* Types the AI products (ainr.h, aiaec.h) share with their caller: the pool request, the graph a product reports
- * (StreamWiring), the work a preprocess hands to the accelerator side and the status its postprocess takes back.
- * Header-only, SDK-free. */
+/* Run contract of the AI products: the pool request, the reported graph (StreamWiring), the block's work and the run
+ * status. Library-internal: ainr.h and aiaec.h carry the guarded block below verbatim, pinned by `make -C stream/common
+ * check-public-headers`. Edit here, then paste the block into both. */
 
 #ifndef STREAM_COMMON_RUN_H
 #define STREAM_COMMON_RUN_H

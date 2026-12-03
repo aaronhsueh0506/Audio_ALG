@@ -140,7 +140,7 @@ debug-only and is not part of the production ABI.
 `ulcnet_model_io_state_generation()` (also exposed as
 `ulcnet_prepost_state_generation()`) counts the times the C side
 restarted the state: `reset`, `zero_state`, each refused run and each run reported as
-started and failed (`stream_run.h`: any status except `STREAM_RUN_OK` and
+started and failed (`aiaec.h`: any status except `STREAM_RUN_OK` and
 `STREAM_RUN_NOT_STARTED`) add one, whether or not state is registered; it is 0
 after init. A board whose accelerator keeps fixed-point state loads the
 quantized representation of zero into its state inputs at start and whenever

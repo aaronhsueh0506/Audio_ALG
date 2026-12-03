@@ -110,7 +110,7 @@ The samples take the port shapes and the recurrent-state shapes from `AinrGraphI
 `h_gru` `[1,5,1,256]` (mask-only `[1,3,1,256]`) and `df_convp_history` `[1,64,5,df_bins]`. They register nothing: the accelerator
 holds the state, each state input and its `*_out` output are bound to one buffer. Before every accelerator run a sample compares
 the block's `StreamWork.state_generation` with the value at its last zeroing and, when it differs, reloads quantized zeros into the
-state input buffers. The sample keeps no failure flag of its own: it closes the block with a run status (`stream_run.h`; 0 every head
+state input buffers. The sample keeps no failure flag of its own: it closes the block with a run status (`ainr.h`; 0 every head
 written, `STREAM_RUN_NOT_STARTED` nothing ran, anything else a started run that failed) and the library advances the generation for a
 started run that failed. A sample refuses to start when the ports the loaded model reports differ
 from `AinrGraphInfo.ports`.

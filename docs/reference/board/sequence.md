@@ -240,7 +240,7 @@ that owns the restart count changes: `job.state_generation` / `dfn_hop_state_gen
 and for Align-ULCNet `io.state_generation` / `ulcnet_stream_state_generation()` (the model stream), or the generation of the pre/post class a
 caller drives directly (`ulcnet_prepost_state_generation()`). The counter advances on a reset, on a refused
 commit (a non-finite head or one beyond `DFN2_PREPOST_HEAD_LIMIT`, and for Align-ULCNet also a finite head whose enhanced spectrum is not finite) of a real frame, and on a run
-status that is neither 0 nor `STREAM_RUN_NOT_STARTED` (`stream/common/stream_run.h`: the callback reports `STREAM_RUN_NOT_STARTED` for a failure before the accelerator
+status that is neither 0 nor `STREAM_RUN_NOT_STARTED` (`ainr.h` / `aiaec.h`: the callback reports `STREAM_RUN_NOT_STARTED` for a failure before the accelerator
 was started, `STREAM_RUN_FAILED` for one from the start on, 0 only when every head was read back); a committed frame leaves it alone, and so does
 `STREAM_RUN_NOT_STARTED` (except an Align-ULCNet packet, N > 1, with an event hop: +1). The callback keeps one value, the generation at the last zeroing, and zeroes the
 accelerator's state before a run when the generation it is handed differs; it records the value only when the zeroing succeeded, and reports

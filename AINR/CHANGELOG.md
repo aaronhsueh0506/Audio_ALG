@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-### 2026-12-03: released headers without `stream_run.h`
+### 2026-12-03: `ainr.h` is self-contained
 
-- `make -C stream/common headers` writes the customer headers to one directory (`print-include-dir`); its `ainr.h` and `stream_check.h` carry the text of `stream/common/stream_run.h`, so a release ships no `stream_run.h` and needs one include root (plus the audiolib roots for `ainr_bridge.h`).
+- `ainr.h` carries the run-contract block of `stream/common/stream_run.h` verbatim (guard `STREAM_COMMON_RUN_H`), so a release ships no `stream_run.h` and needs only the `stream/ainr` root (audiolib roots for `ainr_bridge.h`; `stream/common` only for the debug `stream_check.h`).
 - The board sample reads its input from `/mnt/sd/audio/input/AINR/`.
 
 ### 2026-12-02: `ainr_get_graph_info()`, no `AinrInfo`
