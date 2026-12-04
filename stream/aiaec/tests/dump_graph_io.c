@@ -18,8 +18,13 @@ static int dump(const char *name, const GraphIoRow *r, int layout)
 {
     StreamWiring w;
     int i;
+    const int rc = graph_io_expand(r, &w);
 
-    if (graph_io_expand(r, &w) != GRAPH_IO_OK) return 1;
+    if (rc != GRAPH_IO_OK) {
+        fprintf(stderr, "dump_graph_io: row %s_%d_%d_n%d does not expand (%d)\n", name, r->sample_rate, r->fft,
+                r->frames, rc);
+        return 1;
+    }
     printf("row %s_%d_%d_n%d layout %d counts %d %d %d %d\n", name, r->sample_rate, r->fft, r->frames, layout,
            w.signal_in_count, w.head_out_count, w.input_count, w.output_count);
     for (i = 0; i < w.input_count; ++i)

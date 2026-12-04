@@ -294,7 +294,7 @@ static void test_tables(void)
         cfg.sr = 48000; cfg.fft = 1024; cfg.hop_in = 512;
         CHECK(ainr_get_graph_info(NULL, &gi) == AINR_ERR_NULL && info_zeroed(&gi), "graph info of a NULL cfg");
         CHECK(ainr_get_graph_info(&cfg, NULL) == AINR_ERR_NULL, "graph info into NULL");
-        CHECK(strcmp(ainr_status_text(AINR_ERR_NO_GRAPH), "unknown ainr status") != 0, "NO_GRAPH has a text");
+        CHECK(strcmp(ainr_status_text(AINR_ERR_NO_GRAPH), ainr_status_text(1)) != 0, "NO_GRAPH has a text");
     }
 }
 

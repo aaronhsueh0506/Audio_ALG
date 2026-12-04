@@ -1,6 +1,6 @@
-/* Prints, for one {sr, fft, hop_in} of the model AINR_TEST_MODEL_ID selects (`make work-dumper`), the grid lookaheads,
- * ainr_get_graph_info()'s status and the StreamWork views of the first block with a job (earlier blocks carry no job
- * and are closed unrun), one line per fact, for the Python pins to compare against the exporter.
+/* Prints, for one {sr, fft, hop_in} of the model AINR_TEST_MODEL_ID selects (`make work-dumper`), the grid lookaheads and
+ * the StreamWork views of the first block with a job (earlier blocks carry no job and are closed unrun), one line per
+ * fact, for the Python pins to compare against the exporter.
  *   dump_work <sr> <fft> <hop_in> [family]        family 0 PCM (default), 1 _freq
  *     rc <int>                                    status of ainr_get_mem_size*() / ainr_init*() / the preprocess calls
  *                                                 (a refused config, AINR_ERR_NO_GRAPH included, prints this line only)

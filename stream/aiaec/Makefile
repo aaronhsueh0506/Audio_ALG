@@ -75,8 +75,9 @@ test: test-model-id test-graph-io test-block test-batching test-freq test-nonfin
 
 # graph-io-dumper: tests/dump_graph_io.c prints the rows of both graph tables with the libraries' layout versions;
 # AIAEC/tests/test_aiaec_bind_info_pin.py compares them with a fresh export. Prints the binary path.
-$(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_deepvqe.h graph_io_ulcnet.h $(STREAM_COMMON)/graph_io.h | _cfg_guard
-	$(CC) $(CFLAGS) $(TEST_CPPFLAGS) tests/dump_graph_io.c -lm -o "$@"
+$(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c | _cfg_guard
+	$(CC) $(CFLAGS) $(TEST_CPPFLAGS) -MMD -MP -MF "$@.d" -MT "$@" tests/dump_graph_io.c -lm -o "$@"
+-include $(OBJ_DIR)/dump_graph_io.d
 
 graph-io-dumper: $(OBJ_DIR)/dump_graph_io
 	@echo "$(abspath $(OBJ_DIR))/dump_graph_io"

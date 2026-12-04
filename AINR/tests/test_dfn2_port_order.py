@@ -118,7 +118,7 @@ def work_dumpers():
 
 
 def run_work_dumper(path, sr, fft, hop_in, family=0):
-    """rc, queue, mask_lookahead, the graph info status, counts and the work views (b, c, h, w) with element counts of
+    """rc, queue, mask_lookahead, counts and the work views (b, c, h, w) with element counts of
     the first real preprocess."""
     text = subprocess.run([path, str(sr), str(fft), str(hop_in), str(family)], check=True,
                           capture_output=True, text=True).stdout
