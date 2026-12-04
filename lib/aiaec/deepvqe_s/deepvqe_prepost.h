@@ -32,10 +32,10 @@
 extern "C" {
 #endif
 
-#define DEEPVQE_PREPOST_ALIGNMENT      16u
+#define DEEPVQE_PREPOST_ALIGNMENT 16u
 /* Bumped on any change of pool size or carve order that isn't already a function of the grid; the stream folds it into
  * its pool identity. */
-#define DEEPVQE_PREPOST_CARVE_VERSION  10u
+#define DEEPVQE_PREPOST_CARVE_VERSION 10u
 
 /* Element counts of the planar signal tensors and the head for `grid` (N = grid.frames_per_call):
  * mic and far [1,2,N,BINS]; CCM taps [1,N,BINS,TIME_ORDER*FREQ_TAPS*2] (oldest frame first, last axis

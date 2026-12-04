@@ -8,14 +8,14 @@
 extern "C" {
 #endif
 
-/* Sanity bounds for the delay depth D (exporter max_delay_frames). D has no default: the
- * application supplies the value its model is exported with; it sizes nothing here. */
-#define DEEPVQE_GRID_MIN_D  1
-#define DEEPVQE_GRID_MAX_D  256
-
 /* frames_per_call upper bound, same as the exporter's (AIAEC/_streaming_export.py
  * MAX_FRAMES_PER_CALL) and DFN2's DFN2_MODEL_MAX_FRAMES_PER_CALL. */
 #define DEEPVQE_MODEL_MAX_FRAMES_PER_CALL 64
+
+/* Sanity bounds for the delay depth D (exporter max_delay_frames). D has no default: the
+ * application supplies the value its model is exported with; it sizes nothing here. */
+#define DEEPVQE_GRID_MIN_D 1
+#define DEEPVQE_GRID_MAX_D 256
 
 typedef struct DeepVqeGridSpec {
     int sample_rate;

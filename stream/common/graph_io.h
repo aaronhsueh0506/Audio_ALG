@@ -1,6 +1,6 @@
 /* Graph table machinery of the AI products: one GraphIoRow per exported graph (the per-model tables are
- * graph_io_<model>.h), the row lookup and its expansion to the StreamWiring a product reports. Header-only, SDK-free;
- * included by ainr.c / aiaec.c and their tests, not a customer header. */
+ * graph_io_<model>.h), the row and grid lookups and the expansion to the StreamWiring a product reports. Header-only,
+ * SDK-free; included by ainr.c / aiaec.c and their tests, not a customer header. */
 
 #ifndef GRAPH_IO_H
 #define GRAPH_IO_H
@@ -53,6 +53,15 @@ static inline const GraphIoRow *graph_io_find(const GraphIoRow *rows, int row_co
     for (i = 0; rows && i < row_count; ++i)
         if (rows[i].sample_rate == sample_rate && rows[i].fft == fft && rows[i].frames == frames) return &rows[i];
     return (const GraphIoRow *)0;
+}
+
+/* 1 when some row of rows[row_count] is at (sample_rate, fft), whatever its frames. */
+static inline int graph_io_has_grid(const GraphIoRow *rows, int row_count, int sample_rate, int fft)
+{
+    int i;
+    for (i = 0; rows && i < row_count; ++i)
+        if (rows[i].sample_rate == sample_rate && rows[i].fft == fft) return 1;
+    return 0;
 }
 
 /* A row to its StreamWiring, each state port naming its other end. OK, or ERR_NULL / ERR_ROW (signals outside

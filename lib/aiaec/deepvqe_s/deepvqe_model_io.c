@@ -7,7 +7,7 @@
 
 /* One list of (field, contract value) drives both the default and the validator, so they cannot diverge. `g` is the
  * grid. delay_depth is not in it: the default copies it, the validator range-checks it. */
-#define DEEPVQE_MODEL_IO_DESCRIPTOR_EXTERNAL_FIELDS(X) \
+#define DEEPVQE_MODEL_IO_DESCRIPTOR_FIELDS(X)          \
     X(layout_version, DEEPVQE_MODEL_IO_LAYOUT_VERSION) \
     X(sample_rate, g->sample_rate)                     \
     X(fft_size, g->n_fft)                              \
@@ -22,7 +22,7 @@ int deepvqe_model_io_descriptor_default(const DeepVqeGrid *g, DeepVqeModelIoDesc
     memset(descriptor, 0, sizeof(*descriptor));
     descriptor->delay_depth = g->delay_depth;
 #define DEEPVQE_SET_FIELD(field, value) descriptor->field = (value);
-    DEEPVQE_MODEL_IO_DESCRIPTOR_EXTERNAL_FIELDS(DEEPVQE_SET_FIELD)
+    DEEPVQE_MODEL_IO_DESCRIPTOR_FIELDS(DEEPVQE_SET_FIELD)
 #undef DEEPVQE_SET_FIELD
     return 0;
 }
@@ -32,7 +32,7 @@ int deepvqe_model_io_descriptor_validate(const DeepVqeGrid *g, const DeepVqeMode
     if (descriptor->delay_depth < DEEPVQE_GRID_MIN_D || descriptor->delay_depth > DEEPVQE_GRID_MAX_D) return -1;
 #define DEEPVQE_CHECK_FIELD(field, value) \
     if (descriptor->field != (value)) return -1;
-    DEEPVQE_MODEL_IO_DESCRIPTOR_EXTERNAL_FIELDS(DEEPVQE_CHECK_FIELD)
+    DEEPVQE_MODEL_IO_DESCRIPTOR_FIELDS(DEEPVQE_CHECK_FIELD)
 #undef DEEPVQE_CHECK_FIELD
     return 0;
 }

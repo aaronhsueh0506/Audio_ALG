@@ -29,14 +29,14 @@
 
 #include "dfn2_prepost.h"   /* DFN2Grid, DFN2PrepostInputs/Outputs */
 #include "stream_mem.h"     /* StreamPoolDesc, STREAM_ERR_CONTRACT, STREAM_ERR_RANGE */
-#include "stream_run.h"     /* StreamWorkAction, STREAM_RUN_OK, STREAM_RUN_NOT_STARTED, STREAM_RUN_FAILED */
+#include "stream_run.h"     /* StreamWorkAction, STREAM_RUN_* */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #define DFN2_STREAM_LAYOUT_VERSION 9u   /* bump with build_flags_hash on any pool/carve/descriptor change */
-#define DFN2_STREAM_ALIGNMENT      16u  /* the one alignment of every module (audiolib mem_align.h) */
+#define DFN2_STREAM_ALIGNMENT 16u       /* the one alignment of every module (audiolib mem_align.h) */
 
 typedef struct DFN2StreamConfig {
     DFN2Grid grid;             /* dfn2_grid_make(); frames_per_call in [1, 64] */

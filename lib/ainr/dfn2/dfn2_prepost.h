@@ -13,21 +13,9 @@
 extern "C" {
 #endif
 
-/* In the stream's build_flags_hash; bump on any change of pool size or carve order. */
-#define DFN2_PREPOST_CARVE_VERSION      15u
-
 #define DFN2_PREPOST_ALIGNMENT 16u   /* the one alignment of every module (audiolib mem_align.h) */
-
-/* Return codes of the prepost functions. pre_frame: READY (a job is due) / NOT_READY; post_frame: READY (a spectrum is
- * emitted) / NOT_READY (warm-up); every other function OK, or ERR_ARG (NULL, bad argument; nothing advanced) /
- * ERR_NONFINITE (validate_run refused the run: the state is zeroed once and the generation advanced once). */
-enum {
-    DFN2_PREPOST_OK = 0,
-    DFN2_PREPOST_ERR_ARG = -1,
-    DFN2_PREPOST_ERR_NONFINITE = -2,
-    DFN2_PREPOST_NOT_READY = 0,
-    DFN2_PREPOST_READY = 1
-};
+/* In the stream's build_flags_hash; bump on any change of pool size or carve order. */
+#define DFN2_PREPOST_CARVE_VERSION 15u
 
 /* Frames the output trails the input by, on top of the framing's hop: L + D, whatever N is. */
 static inline int dfn2_prepost_latency_frames(const DFN2Grid *grid) {
@@ -38,16 +26,20 @@ static inline int dfn2_prepost_latency_frames(const DFN2Grid *grid) {
 static inline size_t dfn2_prepost_erb_elements(const DFN2Grid *grid) {
     return (size_t)grid->input_frames * (size_t)grid->n_erb;
 }
+
 static inline size_t dfn2_prepost_spec_elements(const DFN2Grid *grid) {
     return (size_t)2 * (size_t)grid->input_frames * (size_t)grid->df_bins;
 }
+
 static inline size_t dfn2_prepost_erb_mask_elements(const DFN2Grid *grid) {
     return (size_t)grid->frames_per_call * (size_t)grid->n_erb;
 }
+
 /* 0 for the mask-only model (no deep filter heads: its df_order is 0). */
 static inline size_t dfn2_prepost_coefs_elements(const DFN2Grid *grid) {
     return (size_t)grid->frames_per_call * (size_t)grid->df_bins * (size_t)grid->df_order * 2u;
 }
+
 static inline size_t dfn2_prepost_alpha_elements(const DFN2Grid *grid) {
     return grid->mask_only ? 0u : (size_t)grid->frames_per_call;
 }
@@ -99,6 +91,17 @@ typedef struct DFN2PrepostOutputs {
     size_t df_convp_history_elements;
 } DFN2PrepostOutputs;
 
+/* Return codes of the prepost functions. pre_frame: READY (a job is due) / NOT_READY; post_frame: READY (a spectrum is
+ * emitted) / NOT_READY (warm-up); every other function OK, or ERR_ARG (NULL, bad argument; nothing advanced) /
+ * ERR_NONFINITE (validate_run refused the run: the state is zeroed once and the generation advanced once). */
+enum {
+    DFN2_PREPOST_OK = 0,
+    DFN2_PREPOST_ERR_ARG = -1,
+    DFN2_PREPOST_ERR_NONFINITE = -2,
+    DFN2_PREPOST_NOT_READY = 0,
+    DFN2_PREPOST_READY = 1
+};
+
 /* Fill a config for `grid` (copied), the rest NULL/0; -1 on NULL or an invalid grid. */
 int dfn2_prepost_config_defaults(DFN2PrepostConfig *cfg, const DFN2Grid *grid);
 
@@ -127,8 +130,7 @@ const DFN2Grid *dfn2_prepost_grid(const DFN2Prepost *p);   /* the grid it runs; 
 
 /* Point at caller-loaded ERB matrices, borrowed and never copied. Between calls only; a swap consistent per
  * source frame needs a reset first. -1 on NULL or tables failing dfn2_erb_tables_valid(). */
-int dfn2_prepost_set_erb_matrices(DFN2Prepost *p, const float *erb_fwd,
-                                  const float *erb_inv);
+int dfn2_prepost_set_erb_matrices(DFN2Prepost *p, const float *erb_fwd, const float *erb_inv);
 
 /* |atten_lim_db| dB attenuation limit (sign ignored, 0 disables), between calls only; -1 on NULL or non-finite.
  * Read at each post_frame, so it applies to every frame post-processed after the call. */
@@ -171,8 +173,7 @@ int dfn2_prepost_output_frame_index(const DFN2Prepost *p, long long *frame);
  * infers must publish an io_descriptor passing dfn2_model_io_descriptor_validate(). */
 typedef struct DFN2Model {
     void *user;
-    int (*infer)(void *user, const DFN2PrepostInputs *inputs,
-                 DFN2PrepostOutputs *outputs);
+    int (*infer)(void *user, const DFN2PrepostInputs *inputs, DFN2PrepostOutputs *outputs);
     void (*reset)(void *user);
     const DFN2ModelIoDescriptor *io_descriptor;   /* NULL = not published */
 } DFN2Model;

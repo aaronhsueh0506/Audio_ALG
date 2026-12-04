@@ -3,16 +3,16 @@
 
 #include "deepvqe_stream.h"
 
-#include <stddef.h>
-#include <stdint.h>
-#include <string.h>
-
 #include "audio_stft.h"
 #include "fft_wrapper.h"
 #include "utility/mem_align.h"
 #include "utility/simd_kernels.h"
 #include "stream_mem.h"
 #include "stream_run.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
 
 /* Largest accepted |bin| of a _freq input plane, as IEEE bits (FLT_MAX): a NaN, an Inf or anything beyond is refused. */
 #define BIN_LIMIT_BITS 0x7F7FFFFFu
@@ -81,11 +81,19 @@ static int cfg_valid(const DeepVqeStreamConfig *cfg) {
     return 1;
 }
 
+/* The framing config both the layout and init use: the stream's one FFT handle is borrowed when `fft` is non-NULL; the
+ * regions are sized with `fft` NULL less the FFT table (stream_borrowed_fft_size()). */
+static void stft_config(AcStftConfig *scfg, int n_fft, FftHandle *fft) {
+    ac_stft_config_default(scfg, n_fft);
+    scfg->ola = AC_OLA_ACCUMULATE;
+    scfg->fft = fft;
+}
+
 /* One carve walk: sizing (base == NULL, *out pointers stay NULL) or carving; *total must match across both with one cfg.
  * -1 on a bad config or an overflowing carve. Order (bump LAYOUT_VERSION and build_flags_hash on a change): self, fft,
  * stft_mic, stft_far, istft, prepost, stage, scratch; cfg.freq_only: self, prepost, stage. */
-static int deepvqe_stream_layout(const DeepVqeStreamConfig *cfg, unsigned char *base,
-                                 DeepVqeStreamLayout *out, size_t *total) {
+static int stream_layout(const DeepVqeStreamConfig *cfg, unsigned char *base, DeepVqeStreamLayout *out,
+                         size_t *total) {
     size_t cursor = 0;
     void *ptr;
     AcStftConfig scfg;
@@ -109,8 +117,7 @@ static int deepvqe_stream_layout(const DeepVqeStreamConfig *cfg, unsigned char *
         out->fft_mem = ptr;
 
         /* The framing objects borrow the stream's FFT: their regions are the own-FFT sizes less the FFT field. */
-        ac_stft_config_default(&scfg, cfg->grid.n_fft);
-        scfg.ola = AC_OLA_ACCUMULATE;
+        stft_config(&scfg, cfg->grid.n_fft, NULL);
         out->stft_bytes = stream_borrowed_fft_size(ac_stft_get_mem_size(&scfg), cfg->grid.n_fft);
         out->istft_bytes = stream_borrowed_fft_size(ac_istft_get_mem_size(&scfg), cfg->grid.n_fft);
         if (out->stft_bytes == 0 || out->istft_bytes == 0) return -1;
@@ -165,7 +172,7 @@ static uint32_t build_hash(const DeepVqeStreamConfig *cfg) {
     h = stream_fnv1a_u32(h, (uint32_t)g->frames_per_call);
     h = stream_fnv1a_u32(h, (uint32_t)DEEPVQE_STREAM_LAYOUT_VERSION);
     h = stream_fnv1a_u32(h, (uint32_t)DEEPVQE_PREPOST_CARVE_VERSION);
-    h = stream_fnv1a_u32(h, (uint32_t)(state_mode(cfg) > 0 ? 1u : 0u));
+    h = stream_fnv1a_u32(h, state_mode(cfg) > 0 ? 1u : 0u);
     h = stream_fnv1a_u32(h, cfg->freq_only ? 1u : 0u);
     return ac_memreq_abi_hash(h);
 }
@@ -175,7 +182,7 @@ int deepvqe_stream_get_mem_size(const DeepVqeStreamConfig *cfg, StreamPoolDesc *
     size_t total = 0;
 
     if (!desc || !cfg_valid(cfg)) return -1;
-    if (deepvqe_stream_layout(cfg, NULL, &layout, &total) != 0) return -1;
+    if (stream_layout(cfg, NULL, &layout, &total) != 0) return -1;
 
     memset(desc, 0, sizeof(*desc));
     desc->descriptor_version = STREAM_POOL_DESC_VERSION;
@@ -186,9 +193,9 @@ int deepvqe_stream_get_mem_size(const DeepVqeStreamConfig *cfg, StreamPoolDesc *
     return 0;
 }
 
-/* Constructs every carved object; NULL leaves no valid instance. Called after deepvqe_stream_layout() and the caller's
+/* Constructs every carved object; NULL leaves no valid instance. Called after stream_layout() and the caller's
  * descriptor / size / alignment checks. */
-static DeepVqeStream *deepvqe_stream_finish_init(const DeepVqeStreamConfig *cfg, const DeepVqeStreamLayout *layout) {
+static DeepVqeStream *finish_init(const DeepVqeStreamConfig *cfg, const DeepVqeStreamLayout *layout) {
     DeepVqeStream *s = layout->self;
     AcStftConfig scfg;
     DeepVqePrepostConfig pcfg;
@@ -201,9 +208,7 @@ static DeepVqeStream *deepvqe_stream_finish_init(const DeepVqeStreamConfig *cfg,
         s->fft = fft_init(layout->fft_mem, fft_get_mem_size(cfg->grid.n_fft), cfg->grid.n_fft);
         if (!s->fft) return NULL;
 
-        ac_stft_config_default(&scfg, cfg->grid.n_fft);
-        scfg.ola = AC_OLA_ACCUMULATE;
-        scfg.fft = s->fft;
+        stft_config(&scfg, cfg->grid.n_fft, s->fft);
         if (ac_stft_get_mem_size(&scfg) != layout->stft_bytes || ac_istft_get_mem_size(&scfg) != layout->istft_bytes)
             return NULL;
 
@@ -254,10 +259,10 @@ DeepVqeStream *deepvqe_stream_init(const DeepVqeStreamConfig *cfg, void *pool, s
     if (!stream_pool_desc_equal(desc, &own) || stream_pool_check(pool, pool_bytes, &own) != 0) return NULL;
 
     memset(pool, 0, (size_t)own.bytes);
-    if (deepvqe_stream_layout(cfg, (unsigned char *)pool, &layout, &total) != 0) return NULL;
+    if (stream_layout(cfg, (unsigned char *)pool, &layout, &total) != 0) return NULL;
     if (total != (size_t)own.bytes) return NULL;   /* sizing/carve agreement */
 
-    return deepvqe_stream_finish_init(cfg, &layout);
+    return finish_init(cfg, &layout);
 }
 
 void deepvqe_stream_reset(DeepVqeStream *s) {
@@ -321,12 +326,13 @@ static int pre_frame(DeepVqeStream *s, int k, const float *fr, const float *fi) 
 }
 
 int deepvqe_stream_pre_process(DeepVqeStream *s, const int16_t *mic_in, const int16_t *far_in, DeepVqeHopIO *io) {
-    const int n = s ? s->grid.frames_per_call : 0;
-    const size_t hop = s ? (size_t)s->grid.hop : 0u, nb = s ? (size_t)s->grid.n_bins : 0u;
+    size_t hop, nb;
     int k;
 
     if (!s || !mic_in || !far_in || !io || !s->stft_mic || s->pending) return STREAM_ERR_CONTRACT;
-    for (k = 0; k < n; ++k) {
+    hop = (size_t)s->grid.hop;
+    nb = (size_t)s->grid.n_bins;
+    for (k = 0; k < s->grid.frames_per_call; ++k) {
         stream_s16_to_f32(s->mic_f, mic_in + (size_t)k * hop, hop);
         stream_s16_to_f32(s->far_f, far_in + (size_t)k * hop, hop);
         ac_stft_push_planar(s->stft_mic, s->mic_f, s->mic_re + (size_t)k * nb, s->mic_im + (size_t)k * nb);
@@ -334,6 +340,21 @@ int deepvqe_stream_pre_process(DeepVqeStream *s, const int16_t *mic_in, const in
         if (!pre_frame(s, k, s->far_re, s->far_im)) return STREAM_ERR_CONTRACT;
     }
     return open_call(s, io);
+}
+
+int deepvqe_stream_post_process(DeepVqeStream *s, int ai_rc, int16_t *pcm_out) {
+    size_t nb;
+    int hop, k;
+
+    if (!s || !pcm_out || !s->istft || !s->pending) return STREAM_ERR_CONTRACT;
+    hop = s->grid.hop;
+    nb = (size_t)s->grid.n_bins;
+    close_call(s, ai_rc, s->enh_re, s->enh_im);   /* all N frames before the first synthesis */
+    for (k = 0; k < s->grid.frames_per_call; ++k) {
+        ac_istft_push_planar(s->istft, s->enh_re + (size_t)k * nb, s->enh_im + (size_t)k * nb, s->hop_out);
+        sk_clip_scale_to_s16_arr(pcm_out + (size_t)k * (size_t)hop, s->hop_out, hop);
+    }
+    return 1;
 }
 
 int deepvqe_stream_pre_process_freq(DeepVqeStream *s, const float *mic_re, const float *mic_im,
@@ -355,25 +376,5 @@ int deepvqe_stream_pre_process_freq(DeepVqeStream *s, const float *mic_re, const
 int deepvqe_stream_post_process_freq(DeepVqeStream *s, int ai_rc, float *re, float *im) {
     if (!s || !re || !im || !s->pending) return STREAM_ERR_CONTRACT;
     close_call(s, ai_rc, re, im);
-    return 1;
-}
-
-int deepvqe_stream_post_process(DeepVqeStream *s, int ai_rc, int16_t *pcm_out) {
-    const int n = s ? s->grid.frames_per_call : 0, hop = s ? s->grid.hop : 0;
-    const size_t nb = s ? (size_t)s->grid.n_bins : 0u;
-    int k;
-
-    if (!s || !pcm_out || !s->istft || !s->pending) return STREAM_ERR_CONTRACT;
-    close_call(s, ai_rc, s->enh_re, s->enh_im);   /* all N frames before the first synthesis */
-    for (k = 0; k < n; ++k) {
-        const int written = ac_istft_push_planar(s->istft, s->enh_re + (size_t)k * nb, s->enh_im + (size_t)k * nb, s->hop_out);
-
-        if (written != hop) {
-            /* Defensive only: AC_OLA_ACCUMULATE always returns hop. */
-            memset(pcm_out, 0, (size_t)n * (size_t)hop * sizeof(int16_t));
-            return STREAM_ERR_CONTRACT;
-        }
-        sk_clip_scale_to_s16_arr(pcm_out + (size_t)k * (size_t)hop, s->hop_out, hop);
-    }
     return 1;
 }

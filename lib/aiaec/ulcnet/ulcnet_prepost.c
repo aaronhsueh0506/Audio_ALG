@@ -39,43 +39,46 @@ struct UlcnetPrepost {
     unsigned int state_generation;
 };
 
+#define CARVE(dest, count, type)                                                        \
+    do {                                                                                \
+        void *ptr = NULL;                                                               \
+        if ((count) != 0u && ck_carve(base, &cursor, (count), sizeof(type), &ptr) != 0) \
+            return -1;                                                                  \
+        if (base) (dest) = (type *)ptr;                                                 \
+    } while (0)
+
 /* One walk for sizing (base == NULL) and carving, so get_mem_size and init agree. */
 static int pp_layout(UlcnetPrepost *p, unsigned char *base, const UlcnetGrid *grid, size_t *total) {
     const size_t spectrum = ulcnet_prepost_spectrum_elements(grid);
     const size_t spectrum_ri = ulcnet_prepost_spectrum_ri_elements(grid);
+    UlcnetPrepost *self = NULL;
     size_t cursor = 0;
-    void *ptr = NULL;
 
-#define CARVE(field, count, type)                                                                  \
-    do {                                                                                           \
-        ptr = NULL;                                                                                \
-        if ((count) != 0u && ck_carve(base, &cursor, (count), sizeof(type), &ptr) != 0) return -1; \
-        if (base && p && (count) != 0u) p->field = (type *)ptr;                                    \
-    } while (0)
-
-    if (ck_carve(base, &cursor, 1u, sizeof(UlcnetPrepost), &ptr) != 0) return -1;
-    CARVE(error_mag, spectrum, float);
-    CARVE(far_mag, spectrum, float);
-    CARVE(error_cos, spectrum, float);
-    CARVE(error_sin, spectrum, float);
-    CARVE(error_ri, spectrum_ri, float);
-    CARVE(output, spectrum_ri, float);
-    CARVE(frame_reset, ulcnet_prepost_frame_reset_elements(grid), float);
-#undef CARVE
+    CARVE(self, 1u, UlcnetPrepost);
+    (void)self;
+    CARVE(p->error_mag, spectrum, float);
+    CARVE(p->far_mag, spectrum, float);
+    CARVE(p->error_cos, spectrum, float);
+    CARVE(p->error_sin, spectrum, float);
+    CARVE(p->error_ri, spectrum_ri, float);
+    CARVE(p->output, spectrum_ri, float);
+    CARVE(p->frame_reset, ulcnet_prepost_frame_reset_elements(grid), float);
 
     *total = ck_align16_size(cursor);
     return MEM_SIZE_INVALID(*total) ? -1 : 0;
 }
+#undef CARVE
 
 int ulcnet_prepost_config_defaults(UlcnetPrepostConfig *cfg, const UlcnetGrid *grid) {
-    if (!cfg || ulcnet_grid_validate(grid) != ULCNET_GRID_OK) return -1;
+    if (!cfg || ulcnet_grid_validate(grid) != ULCNET_GRID_OK) return ULCNET_PREPOST_ERR_ARG;
     memset(cfg, 0, sizeof(*cfg));
     cfg->grid = *grid;
-    return 0;
+    return ULCNET_PREPOST_OK;
 }
 
 static int pp_check_config(const UlcnetPrepostConfig *cfg) {
-    if (!cfg || ulcnet_grid_validate(&cfg->grid) != ULCNET_GRID_OK) return -1;
+    if (!cfg) return -1;
+    if (ulcnet_grid_validate(&cfg->grid) != ULCNET_GRID_OK) return -1;
     return ulcnet_registration_check(cfg->key_history, cfg->key_history_elements, cfg->value_history,
                                      cfg->value_history_elements, cfg->logit_history,
                                      cfg->logit_history_elements, cfg->h_gru, cfg->h_gru_elements);
@@ -95,6 +98,14 @@ static void pp_zero_registered(UlcnetPrepost *p) {
     if (p->value_history) memset(p->value_history, 0, p->value_history_elements * sizeof(float));
     if (p->logit_history) memset(p->logit_history, 0, p->logit_history_elements * sizeof(float));
     if (p->h_gru) memset(p->h_gru, 0, p->h_gru_elements * sizeof(float));
+}
+
+/* Whole state buffers: a non-finite value anywhere in a window would reach `output` on a later frame. */
+static int pp_registered_all_finite(const UlcnetPrepost *p) {
+    return (!p->h_gru || skn_all_finite_f32(p->h_gru, p->h_gru_elements)) &&
+           (!p->key_history || skn_all_finite_f32(p->key_history, p->key_history_elements)) &&
+           (!p->value_history || skn_all_finite_f32(p->value_history, p->value_history_elements)) &&
+           (!p->logit_history || skn_all_finite_f32(p->logit_history, p->logit_history_elements));
 }
 
 UlcnetPrepost *ulcnet_prepost_init(const UlcnetPrepostConfig *cfg, void *pool, size_t bytes) {
@@ -171,10 +182,11 @@ int ulcnet_prepost_pre_frame(UlcnetPrepost *p, int slot, const float *error_re, 
 
 int ulcnet_prepost_views(UlcnetPrepost *p, UlcnetPrepostInputs *inputs, UlcnetPrepostOutputs *outputs) {
     if (!p || !inputs || !outputs) return ULCNET_PREPOST_ERR_ARG;
-    skn_fill_f32(p->output, ulcnet_prepost_spectrum_ri_elements(&p->grid), NAN);
 
     memset(inputs, 0, sizeof(*inputs));
     memset(outputs, 0, sizeof(*outputs));
+
+    skn_fill_f32(p->output, ulcnet_prepost_spectrum_ri_elements(&p->grid), NAN);
     inputs->error_mag = p->error_mag;
     inputs->far_mag = p->far_mag;
     inputs->error_cos = p->error_cos;
@@ -202,14 +214,6 @@ int ulcnet_prepost_views(UlcnetPrepost *p, UlcnetPrepostInputs *inputs, UlcnetPr
     outputs->logit_history_elements = p->logit_history_elements;
     outputs->h_gru_elements = p->h_gru_elements;
     return ULCNET_PREPOST_OK;
-}
-
-/* Whole state buffers: a non-finite value anywhere in a window would reach `output` on a later frame. */
-static int pp_registered_all_finite(const UlcnetPrepost *p) {
-    return (!p->h_gru || skn_all_finite_f32(p->h_gru, p->h_gru_elements)) &&
-           (!p->key_history || skn_all_finite_f32(p->key_history, p->key_history_elements)) &&
-           (!p->value_history || skn_all_finite_f32(p->value_history, p->value_history_elements)) &&
-           (!p->logit_history || skn_all_finite_f32(p->logit_history, p->logit_history_elements));
 }
 
 /* State is updated in place by the accelerator, so a bad run cannot be rolled back: restart the recurrent state (the

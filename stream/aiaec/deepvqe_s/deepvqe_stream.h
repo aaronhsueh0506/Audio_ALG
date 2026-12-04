@@ -26,13 +26,14 @@
 
 #include "deepvqe_prepost.h"   /* DeepVqeGrid, DeepVqePrepostInputs/Outputs, DeepVqeStateId */
 #include "stream_mem.h"        /* StreamPoolDesc, STREAM_ERR_CONTRACT, STREAM_ERR_RANGE */
+#include "stream_run.h"        /* StreamWorkAction, STREAM_RUN_* */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define DEEPVQE_STREAM_LAYOUT_VERSION  7u   /* bump with build_flags_hash on any pool / carve / descriptor change */
-#define DEEPVQE_STREAM_ALIGNMENT       16u
+#define DEEPVQE_STREAM_LAYOUT_VERSION 7u   /* bump with build_flags_hash on any pool/carve/descriptor change */
+#define DEEPVQE_STREAM_ALIGNMENT 16u
 
 typedef struct DeepVqeStreamConfig {
     DeepVqeGrid grid;   /* deepvqe_grid_make(); frames_per_call in [1, 64] */
@@ -78,8 +79,7 @@ typedef struct DeepVqeHopIO {
 int deepvqe_stream_pre_process(DeepVqeStream *s, const int16_t *mic_in, const int16_t *far_in, DeepVqeHopIO *io);
 
 /* Closes the call (ai_rc 0 commits, else it fails closed), writes its N frames, oldest first, to pcm_out (N * hop
- * samples). Returns 1; STREAM_ERR_CONTRACT with zeros on a synthesis error, untouched with no pre_process pending or on
- * a freq_only stream. */
+ * samples). Returns 1; STREAM_ERR_CONTRACT, pcm_out untouched, with no pre_process pending or on a freq_only stream. */
 int deepvqe_stream_post_process(DeepVqeStream *s, int ai_rc, int16_t *pcm_out);
 
 /* Spectrum-domain entries, for a caller that keeps analysis and / or synthesis outside: the stream's own scale (unnormalised

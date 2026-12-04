@@ -12,8 +12,8 @@ extern "C" {
 #define ULCNET_MODEL_MAX_FRAMES_PER_CALL 64
 
 /* Delay-depth bounds of the exporter, a sanity check only: D sizes nothing here. */
-#define ULCNET_GRID_MIN_D  2
-#define ULCNET_GRID_MAX_D  64
+#define ULCNET_GRID_MIN_D 2
+#define ULCNET_GRID_MAX_D 64
 
 /* The grid, delay depth and frames per call an instance runs, a run-time value: fill a UlcnetGridSpec with the model's
  * export grid and build the UlcnetGrid with ulcnet_grid_make(): hop = n_fft / 2, n_bins = n_fft / 2 + 1 (audiolib's

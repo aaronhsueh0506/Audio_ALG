@@ -30,16 +30,17 @@
 #include <stdint.h>
 
 #include "ulcnet_prepost.h"   /* UlcnetGrid, UlcnetPrepostInputs/Outputs */
-#include "stream_mem.h"       /* StreamPoolDesc, STREAM_ERR_CONTRACT, STREAM_ERR_RANGE; stream_run.h: StreamWorkAction, STREAM_RUN_* */
+#include "stream_mem.h"       /* StreamPoolDesc, STREAM_ERR_CONTRACT, STREAM_ERR_RANGE */
+#include "stream_run.h"       /* StreamWorkAction, STREAM_RUN_* */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define ULCNET_STREAM_LAYOUT_VERSION     7u   /* bump with build_flags_hash on any pool/carve/descriptor change */
-#define ULCNET_STREAM_ALIGNMENT          16u
+#define ULCNET_STREAM_LAYOUT_VERSION 7u   /* bump with build_flags_hash on any pool/carve/descriptor change */
+#define ULCNET_STREAM_ALIGNMENT 16u
 /* Identity hops after an alignment boundary: each frame spans two hops, so only the boundary hop's frame straddles it. */
-#define ULCNET_STREAM_REPRIME_FRAMES     1u
+#define ULCNET_STREAM_REPRIME_FRAMES 1u
 
 /* Alignment event of a hop from the caller's linear AEC. A 4-channel unit passes delay.changed and delay.solid of its
  * front frame; a mono lane maps AecLinearView.delay_state (changed = CHANGED, solid = not UNLOCKED). */

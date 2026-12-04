@@ -30,37 +30,39 @@ struct DeepVqePrepost {
     unsigned int state_generation;  /* advances whenever the state is zeroed */
 };
 
+#define CARVE(dest, count, type)                                                        \
+    do {                                                                                \
+        void *ptr = NULL;                                                               \
+        if ((count) != 0u && ck_carve(base, &cursor, (count), sizeof(type), &ptr) != 0) \
+            return -1;                                                                  \
+        if (base) (dest) = (type *)ptr;                                                 \
+    } while (0)
+
 /* One walk for sizing (base == NULL) and carving, so get_mem_size and init agree. */
 static int pp_layout(DeepVqePrepost *p, unsigned char *base, const DeepVqeGrid *grid, size_t *total) {
     const size_t signal = deepvqe_prepost_mic_elements(grid);
     const size_t ring = (size_t)DEEPVQE_TIME_ORDER * (size_t)grid->n_bins;
+    DeepVqePrepost *self = NULL;
     size_t cursor = 0;
-    void *ptr = NULL;
 
-#define CARVE(field, count, type)                                                          \
-    do {                                                                                   \
-        ptr = NULL;                                                                        \
-        if ((count) != 0u && ck_carve(base, &cursor, (count), sizeof(type), &ptr) != 0) return -1; \
-        if (base && p && (count) != 0u) p->field = (type *)ptr;                            \
-    } while (0)
-
-    if (ck_carve(base, &cursor, 1u, sizeof(DeepVqePrepost), &ptr) != 0) return -1;
-    CARVE(taps, deepvqe_prepost_taps_elements(grid), float);
-    CARVE(mic_ri, signal, float);
-    CARVE(far_ri, deepvqe_prepost_far_elements(grid), float);
-    CARVE(ccm.spectrum_re, ring, float);
-    CARVE(ccm.spectrum_im, ring, float);
-#undef CARVE
+    CARVE(self, 1u, DeepVqePrepost);
+    (void)self;
+    CARVE(p->taps, deepvqe_prepost_taps_elements(grid), float);
+    CARVE(p->mic_ri, signal, float);
+    CARVE(p->far_ri, deepvqe_prepost_far_elements(grid), float);
+    CARVE(p->ccm.spectrum_re, ring, float);
+    CARVE(p->ccm.spectrum_im, ring, float);
 
     *total = ck_align16_size(cursor);
     return MEM_SIZE_INVALID(*total) ? -1 : 0;
 }
+#undef CARVE
 
 int deepvqe_prepost_config_defaults(DeepVqePrepostConfig *cfg, const DeepVqeGrid *grid) {
-    if (!cfg || deepvqe_grid_validate(grid) != DEEPVQE_GRID_OK) return -1;
+    if (!cfg || deepvqe_grid_validate(grid) != DEEPVQE_GRID_OK) return DEEPVQE_PREPOST_ERR_ARG;
     memset(cfg, 0, sizeof(*cfg));
     cfg->grid = *grid;
-    return 0;
+    return DEEPVQE_PREPOST_OK;
 }
 
 static int pp_check_config(const DeepVqePrepostConfig *cfg) {
@@ -166,11 +168,11 @@ int deepvqe_prepost_views(DeepVqePrepost *p, DeepVqePrepostInputs *inputs,
     int id;
     if (!p || !inputs || !outputs) return DEEPVQE_PREPOST_ERR_ARG;
 
-    /* NaN-fill the head only: the state tensors are the accelerator's input too. */
-    skn_fill_f32(p->taps, deepvqe_prepost_taps_elements(&p->grid), NAN);
-
     memset(inputs, 0, sizeof(*inputs));
     memset(outputs, 0, sizeof(*outputs));
+
+    /* NaN-fill the head only: the state tensors are the accelerator's input too. */
+    skn_fill_f32(p->taps, deepvqe_prepost_taps_elements(&p->grid), NAN);
     inputs->mic = p->mic_ri;
     inputs->far = p->far_ri;
     inputs->spectrum_ri_elements = deepvqe_prepost_mic_elements(&p->grid);

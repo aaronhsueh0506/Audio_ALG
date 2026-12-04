@@ -154,48 +154,49 @@ static int state_ready(const DFN2State *st) {
     return st && st->grid.n_bins > 0;
 }
 
+#define CARVE(dest, count, type)                                                        \
+    do {                                                                                \
+        void *ptr = NULL;                                                               \
+        if ((count) != 0u && ck_carve(base, &cursor, (count), sizeof(type), &ptr) != 0) \
+            return -1;                                                                  \
+        if (base) (dest) = (type *)ptr;                                                 \
+    } while (0)
+
 /* The block's one walk: dfn2_state_mem_size() runs it with base==NULL, dfn2_state_init()
  * with the block and the header, so size and carve cannot disagree. */
-static int state_layout(DFN2State *st, unsigned char *base, const DFN2Grid *g,
-                        size_t *total) {
+static int state_layout(DFN2State *st, unsigned char *base, const DFN2Grid *g, size_t *total) {
     const size_t n_bins = (size_t)g->n_bins;
     const size_t n_erb = (size_t)g->n_erb;
     const size_t ring_bins = (size_t)g->ring * n_bins;
     size_t cursor = 0;
-    void *ptr = NULL;
-#define CARVE(field, count, type)                                        \
-    do {                                                                       \
-        if (ck_carve(base, &cursor, (count), sizeof(type), &ptr) != 0)     \
-            return -1;                                                         \
-        if (st) st->field = ptr;                                               \
-    } while (0)
-    CARVE(erb_norm_state, n_erb, float);
-    CARVE(spec_norm_state, (size_t)g->df_bins, float);
+
+    CARVE(st->erb_norm_state, n_erb, float);
+    CARVE(st->spec_norm_state, (size_t)g->df_bins, float);
     if (!g->mask_only) {   /* the deep filter's rings; the mask-only model keeps the noisy ring alone */
-        CARVE(masked_re, ring_bins, float);
-        CARVE(masked_im, ring_bins, float);
-        CARVE(coef_ring, (size_t)g->ring * (size_t)g->df_bins *
-                                   (size_t)g->df_order * 2u, float);
-        CARVE(alpha_ring, (size_t)g->ring, float);
-        CARVE(df_zero_row, (size_t)g->df_bins, float);
-        CARVE(src_re, (size_t)g->df_order, const float *);
-        CARVE(src_im, (size_t)g->df_order, const float *);
+        CARVE(st->masked_re, ring_bins, float);
+        CARVE(st->masked_im, ring_bins, float);
+        CARVE(st->coef_ring, (size_t)g->ring * (size_t)g->df_bins * (size_t)g->df_order * 2u, float);
+        CARVE(st->alpha_ring, (size_t)g->ring, float);
+        CARVE(st->df_zero_row, (size_t)g->df_bins, float);
+        CARVE(st->src_re, (size_t)g->df_order, const float *);
+        CARVE(st->src_im, (size_t)g->df_order, const float *);
     }
-    CARVE(noisy_ring_re, ring_bins, float);
-    CARVE(noisy_ring_im, ring_bins, float);
-    CARVE(scratch_power, n_bins, float);
-    CARVE(scratch_erb_db, n_erb, float);
-    CARVE(scratch_bin_gain, n_bins, float);
-    CARVE(erb_fwd_lo, n_bins, uint16_t);
-    CARVE(erb_fwd_hi, n_bins, uint16_t);
-    CARVE(erb_fwd_k0, n_erb, uint16_t);
-    CARVE(erb_fwd_k1, n_erb, uint16_t);
-    CARVE(erb_inv_lo, n_erb, uint16_t);
-    CARVE(erb_inv_hi, n_erb, uint16_t);
-#undef CARVE
+    CARVE(st->noisy_ring_re, ring_bins, float);
+    CARVE(st->noisy_ring_im, ring_bins, float);
+    CARVE(st->scratch_power, n_bins, float);
+    CARVE(st->scratch_erb_db, n_erb, float);
+    CARVE(st->scratch_bin_gain, n_bins, float);
+    CARVE(st->erb_fwd_lo, n_bins, uint16_t);
+    CARVE(st->erb_fwd_hi, n_bins, uint16_t);
+    CARVE(st->erb_fwd_k0, n_erb, uint16_t);
+    CARVE(st->erb_fwd_k1, n_erb, uint16_t);
+    CARVE(st->erb_inv_lo, n_erb, uint16_t);
+    CARVE(st->erb_inv_hi, n_erb, uint16_t);
+
     *total = ck_align16_size(cursor);
     return MEM_SIZE_INVALID(*total) ? -1 : 0;
 }
+#undef CARVE
 
 size_t dfn2_state_mem_size(const DFN2Grid *grid) {
     size_t total = 0;

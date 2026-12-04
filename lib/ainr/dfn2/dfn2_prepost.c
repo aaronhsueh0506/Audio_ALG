@@ -7,6 +7,7 @@
 #include "utility/simd_kernel_nn.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 #define PP_ALIGN ((size_t)DFN2_PREPOST_ALIGNMENT)
@@ -46,42 +47,37 @@ typedef struct PpBlocks {
 
 /* One region of the pool: `count` elements of `type` into `dest`; a zero count (the deep-filter heads and identity coefficients of
  * the mask-only model) is not carved and leaves `dest` NULL. A region of opaque bytes is (bytes, unsigned char). */
-#define CARVE(dest, count, type)                                                         \
-    do {                                                                                 \
-        void *ptr = NULL;                                                                \
-        if ((count) != 0u && ck_carve(base, &cursor, (count), sizeof(type), &ptr) != 0)  \
-            return -1;                                                                   \
-        (dest) = (type *)ptr;                                                            \
+#define CARVE(dest, count, type)                                                        \
+    do {                                                                                \
+        void *ptr = NULL;                                                               \
+        if ((count) != 0u && ck_carve(base, &cursor, (count), sizeof(type), &ptr) != 0) \
+            return -1;                                                                  \
+        if (base) (dest) = (type *)ptr;                                                 \
     } while (0)
 
 /* The layout walk shared by get_mem_size and init so their order agrees: base==NULL sizes
  * it, otherwise it also carves (sub-blocks returned via blocks). */
-static int pp_layout(DFN2Prepost *p, unsigned char *base,
-                     const DFN2PrepostConfig *cfg, size_t *total,
-                     PpBlocks *blocks) {
-    const DFN2Grid *g = &cfg->grid;
-    DFN2Prepost sizing;
-    DFN2Prepost *q = p ? p : &sizing;
-    DFN2Prepost *self;
+static int pp_layout(DFN2Prepost *p, unsigned char *base, const DFN2Grid *grid, size_t *total, PpBlocks *blocks) {
+    DFN2Prepost *self = NULL;
     size_t cursor = 0;
 
-    blocks->state_bytes = dfn2_state_mem_size(g);
-    blocks->io_bytes = dfn2_model_io_mem_size(g);
+    blocks->state_bytes = dfn2_state_mem_size(grid);
+    blocks->io_bytes = dfn2_model_io_mem_size(grid);
     if (blocks->state_bytes == 0u || blocks->io_bytes == 0u) return -1;
 
     CARVE(self, 1u, DFN2Prepost);
     (void)self;
-    CARVE(q->dsp, 1u, DFN2State);
+    CARVE(p->dsp, 1u, DFN2State);
     CARVE(blocks->state, blocks->state_bytes, unsigned char);
-    CARVE(q->io, 1u, DFN2ModelIoState);
+    CARVE(p->io, 1u, DFN2ModelIoState);
     CARVE(blocks->io, blocks->io_bytes, unsigned char);
-    CARVE(q->feat_erb, (size_t)g->n_erb, float);
-    CARVE(q->feat_spec, 2u * (size_t)g->df_bins, float);
-    CARVE(q->head_erb_mask, dfn2_prepost_erb_mask_elements(g), float);
-    CARVE(q->head_coefs, dfn2_prepost_coefs_elements(g), float);
-    CARVE(q->head_alpha, dfn2_prepost_alpha_elements(g), float);
-    CARVE(q->skip_mask, (size_t)g->n_erb, float);
-    CARVE(q->skip_coefs, PP_FRAME_COEFS(g), float);
+    CARVE(p->feat_erb, (size_t)grid->n_erb, float);
+    CARVE(p->feat_spec, 2u * (size_t)grid->df_bins, float);
+    CARVE(p->head_erb_mask, dfn2_prepost_erb_mask_elements(grid), float);
+    CARVE(p->head_coefs, dfn2_prepost_coefs_elements(grid), float);
+    CARVE(p->head_alpha, dfn2_prepost_alpha_elements(grid), float);
+    CARVE(p->skip_mask, (size_t)grid->n_erb, float);
+    CARVE(p->skip_coefs, PP_FRAME_COEFS(grid), float);
 
     *total = ck_align16_size(cursor);
     return MEM_SIZE_INVALID(*total) ? -1 : 0;
@@ -89,8 +85,7 @@ static int pp_layout(DFN2Prepost *p, unsigned char *base,
 #undef CARVE
 
 int dfn2_prepost_config_defaults(DFN2PrepostConfig *cfg, const DFN2Grid *grid) {
-    if (!cfg) return DFN2_PREPOST_ERR_ARG;
-    if (dfn2_grid_validate(grid) != DFN2_GRID_OK) return DFN2_PREPOST_ERR_ARG;
+    if (!cfg || dfn2_grid_validate(grid) != DFN2_GRID_OK) return DFN2_PREPOST_ERR_ARG;
     memset(cfg, 0, sizeof(*cfg));
     cfg->grid = *grid;
     cfg->atten_lim_db = 0.0f;
@@ -103,55 +98,52 @@ static int pp_check_config(const DFN2PrepostConfig *cfg) {
     /* Mask expansion and the ERB feature branch run on the spectrum side. */
     if (!cfg->erb_fwd || !cfg->erb_inv) return -1;
     if (!isfinite(cfg->atten_lim_db)) return -1;
-    if (dfn2_registration_check(cfg->grid.mask_only, cfg->h_gru, cfg->h_gru_elements,
-                                cfg->df_convp_history,
-                                cfg->df_convp_history_elements) != 0)
-        return -1;
-    return 0;
+    return dfn2_registration_check(cfg->grid.mask_only, cfg->h_gru, cfg->h_gru_elements, cfg->df_convp_history,
+                                   cfg->df_convp_history_elements);
 }
 
 size_t dfn2_prepost_get_mem_size(const DFN2PrepostConfig *cfg) {
     size_t total = 0;
     PpBlocks blocks;
 
-    if (pp_check_config(cfg) != 0) return 0;
-    if (pp_layout(NULL, NULL, cfg, &total, &blocks) != 0) return 0;
+    if (pp_check_config(cfg) != 0) return 0u;
+    if (pp_layout(NULL, NULL, &cfg->grid, &total, &blocks) != 0) return 0u;
     return total;
 }
 
 DFN2Prepost *dfn2_prepost_init(const DFN2PrepostConfig *cfg, void *pool, size_t bytes) {
+    const size_t want = dfn2_prepost_get_mem_size(cfg);
     DFN2Prepost *p;
-    size_t need;
     size_t total = 0;
     PpBlocks blocks;
     int i;
 
-    need = dfn2_prepost_get_mem_size(cfg);
-    if (!pool || need == 0u || bytes < need) return NULL;
+    if (!pool || want == 0u || bytes < want) return NULL;
     if (((uintptr_t)pool % (uintptr_t)PP_ALIGN) != 0u) return NULL;
     if (!dfn2_erb_tables_valid(&cfg->grid, cfg->erb_fwd, cfg->erb_inv)) return NULL;
 
     /* Zero the whole pool first, the control region included. */
-    memset(pool, 0, need);
+    memset(pool, 0, want);
     p = (DFN2Prepost *)pool;
+    if (pp_layout(p, (unsigned char *)pool, &cfg->grid, &total, &blocks) != 0) return NULL;
+    if (total != want) return NULL;   /* sizing/carve agreement */
+
     p->grid = cfg->grid;
     p->atten_lim_db = cfg->atten_lim_db;
-
-    if (pp_layout(p, (unsigned char *)pool, cfg, &total, &blocks) != 0)
-        return NULL;
-    if (total != need) return NULL;   /* sizing/carve agreement */
-
     for (i = 0; i < cfg->grid.n_erb; ++i) p->skip_mask[i] = 1.0f;
     if (p->skip_coefs) memset(p->skip_coefs, 0, PP_FRAME_COEFS(&cfg->grid) * sizeof(float));
 
     if (dfn2_state_init(p->dsp, blocks.state, blocks.state_bytes, &p->grid) != 0 ||
-        dfn2_model_io_init(p->io, blocks.io, blocks.io_bytes, &p->grid, cfg->h_gru,
-                           cfg->h_gru_elements, cfg->df_convp_history,
-                           cfg->df_convp_history_elements) != 0)
+        dfn2_model_io_init(p->io, blocks.io, blocks.io_bytes, &p->grid, cfg->h_gru, cfg->h_gru_elements,
+                           cfg->df_convp_history, cfg->df_convp_history_elements) != 0)
         return NULL;
     dfn2_set_erb_matrices(p->dsp, cfg->erb_fwd, cfg->erb_inv);
     p->output_frame = -1;
     return p;
+}
+
+void dfn2_prepost_zero_state(DFN2Prepost *p) {
+    if (p) dfn2_model_io_zero_recurrent(p->io);
 }
 
 void dfn2_prepost_reset(DFN2Prepost *p) {
@@ -159,10 +151,6 @@ void dfn2_prepost_reset(DFN2Prepost *p) {
     dfn2_state_reset(p->dsp);   /* the DSP state keeps the borrowed ERB matrices */
     dfn2_model_io_reset(p->io);
     p->output_frame = -1;
-}
-
-void dfn2_prepost_zero_state(DFN2Prepost *p) {
-    if (p) dfn2_model_io_zero_recurrent(p->io);
 }
 
 unsigned int dfn2_prepost_state_generation(const DFN2Prepost *p) {
@@ -173,8 +161,7 @@ const DFN2Grid *dfn2_prepost_grid(const DFN2Prepost *p) {
     return p ? &p->grid : NULL;
 }
 
-int dfn2_prepost_set_erb_matrices(DFN2Prepost *p, const float *erb_fwd,
-                                  const float *erb_inv) {
+int dfn2_prepost_set_erb_matrices(DFN2Prepost *p, const float *erb_fwd, const float *erb_inv) {
     if (!p || !erb_fwd || !erb_inv) return DFN2_PREPOST_ERR_ARG;
     if (!dfn2_erb_tables_valid(&p->grid, erb_fwd, erb_inv)) return DFN2_PREPOST_ERR_ARG;
     dfn2_set_erb_matrices(p->dsp, erb_fwd, erb_inv);
@@ -200,6 +187,13 @@ int dfn2_prepost_views(DFN2Prepost *p, DFN2PrepostInputs *inputs, DFN2PrepostOut
 
     memset(inputs, 0, sizeof(*inputs));
     memset(outputs, 0, sizeof(*outputs));
+
+    /* NaN-fill the heads so a partial accelerator write fails validate_run; the recurrent state is
+     * the accelerator's input too and is left as is. */
+    skn_fill_f32(p->head_erb_mask, dfn2_prepost_erb_mask_elements(&p->grid), NAN);
+    skn_fill_f32(p->head_coefs, dfn2_prepost_coefs_elements(&p->grid), NAN);   /* 0 elements: mask-only */
+    skn_fill_f32(p->head_alpha, dfn2_prepost_alpha_elements(&p->grid), NAN);
+
     inputs->erb = p->io->erb;
     inputs->spec = p->io->spec;
     inputs->h_gru = p->io->h_gru;
@@ -208,12 +202,6 @@ int dfn2_prepost_views(DFN2Prepost *p, DFN2PrepostInputs *inputs, DFN2PrepostOut
     inputs->df_convp_history_elements = p->io->df_convp_history_elements;
     inputs->erb_elements = dfn2_prepost_erb_elements(&p->grid);
     inputs->spec_elements = dfn2_prepost_spec_elements(&p->grid);
-
-    /* NaN-fill the heads so a partial accelerator write fails validate_run; the recurrent state is
-     * the accelerator's input too and is left as is. */
-    skn_fill_f32(p->head_erb_mask, dfn2_prepost_erb_mask_elements(&p->grid), NAN);
-    skn_fill_f32(p->head_coefs, dfn2_prepost_coefs_elements(&p->grid), NAN);   /* 0 elements: mask-only */
-    skn_fill_f32(p->head_alpha, dfn2_prepost_alpha_elements(&p->grid), NAN);
 
     outputs->erb_mask = p->head_erb_mask;
     outputs->h_gru_out = p->io->h_gru;

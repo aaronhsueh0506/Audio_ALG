@@ -3,16 +3,16 @@
 
 #include "ulcnet_stream.h"
 
-#include <stddef.h>
-#include <stdint.h>
-#include <string.h>
-
 #include "audio_stft.h"
 #include "fft_wrapper.h"
 #include "utility/mem_align.h"
 #include "utility/simd_kernels.h"
 #include "stream_mem.h"
 #include "stream_run.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
 
 /* Largest accepted |sample| of a PCM entry (2^112) and |bin| of a spectrum entry (FLT_MAX), as IEEE bits. */
 #define PCM_LIMIT_BITS 0x77800000u
@@ -65,22 +65,30 @@ static int cfg_valid(const UlcnetStreamConfig *cfg) {
     return 1;
 }
 
+/* The framing config both the layout and init use: the stream's one FFT handle is borrowed when `fft` is non-NULL; the
+ * regions are sized with `fft` NULL less the FFT table (stream_borrowed_fft_size()). */
+static void stft_config(AcStftConfig *scfg, int n_fft, FftHandle *fft) {
+    ac_stft_config_default(scfg, n_fft);
+    scfg->ola = AC_OLA_ACCUMULATE;
+    scfg->fft = fft;
+}
+
 /* One carve walk: sizing (base == NULL, *out pointers stay NULL) or carving; *total must match across both with one cfg.
  * -1 on a bad config or an overflowing carve. Order (bump LAYOUT_VERSION and build_flags_hash on a change): self, fft,
  * stft_err, stft_far, istft, prepost, scratch; cfg.freq_only: self, prepost, scratch. */
-static int ulcnet_stream_layout(const UlcnetStreamConfig *cfg, unsigned char *base,
-                                UlcnetStreamLayout *out, size_t *total) {
+static int stream_layout(const UlcnetStreamConfig *cfg, unsigned char *base, UlcnetStreamLayout *out,
+                         size_t *total) {
     size_t cursor = 0;
     void *ptr;
     AcStftConfig scfg;
     UlcnetPrepostConfig pcfg;
     size_t pp_bytes, fft_bytes, scratch_bytes, scratch_units;
-    size_t hop, plane_bins;
+    size_t hop, plane;
 
     if (!cfg || !out || !total || !cfg_valid(cfg)) return -1;
     memset(out, 0, sizeof(*out));
     hop = (size_t)cfg->grid.hop;
-    plane_bins = (size_t)cfg->grid.frames_per_call * (size_t)cfg->grid.n_bins;
+    plane = (size_t)cfg->grid.frames_per_call * (size_t)cfg->grid.n_bins;
 
     if (stream_carve(base, &cursor, sizeof(UlcnetStream), &ptr) != 0) return -1;
     out->self = (UlcnetStream *)ptr;
@@ -91,8 +99,7 @@ static int ulcnet_stream_layout(const UlcnetStreamConfig *cfg, unsigned char *ba
         out->fft_mem = ptr;
 
         /* The framing objects borrow the stream's FFT: their regions are the own-FFT sizes less the FFT field. */
-        ac_stft_config_default(&scfg, cfg->grid.n_fft);
-        scfg.ola = AC_OLA_ACCUMULATE;
+        stft_config(&scfg, cfg->grid.n_fft, NULL);
         out->stft_bytes = stream_borrowed_fft_size(ac_stft_get_mem_size(&scfg), cfg->grid.n_fft);
         out->istft_bytes = stream_borrowed_fft_size(ac_istft_get_mem_size(&scfg), cfg->grid.n_fft);
         if (out->stft_bytes == 0 || out->istft_bytes == 0) return -1;
@@ -113,11 +120,11 @@ static int ulcnet_stream_layout(const UlcnetStreamConfig *cfg, unsigned char *ba
 
     /* err_re, err_im [N * n_bins] + events [N] (N > 1 only), then for the PCM half far_re, far_im [n_bins],
      * enh_re, enh_im [N * n_bins], hop_out [hop]: one slab, only its base is part of the pool ABI. */
-    scratch_units = ck_add_size(ck_mul_size(2u, plane_bins), ulcnet_prepost_frame_reset_elements(&cfg->grid));
+    scratch_units = ck_add_size(ck_mul_size(2u, plane), ulcnet_prepost_frame_reset_elements(&cfg->grid));
     if (!cfg->freq_only) {
         scratch_units = ck_add_size(scratch_units,
                                     ck_add_size(ck_add_size(ck_mul_size(2u, (size_t)cfg->grid.n_bins),
-                                                            ck_mul_size(2u, plane_bins)), hop));
+                                                            ck_mul_size(2u, plane)), hop));
     }
     scratch_bytes = ck_mul_size(scratch_units, sizeof(float));
     if (MEM_SIZE_INVALID(scratch_bytes) || stream_carve(base, &cursor, scratch_bytes, &ptr) != 0) return -1;
@@ -147,7 +154,7 @@ int ulcnet_stream_get_mem_size(const UlcnetStreamConfig *cfg, StreamPoolDesc *de
     size_t total = 0;
 
     if (!desc || !cfg_valid(cfg)) return -1;
-    if (ulcnet_stream_layout(cfg, NULL, &layout, &total) != 0) return -1;
+    if (stream_layout(cfg, NULL, &layout, &total) != 0) return -1;
 
     memset(desc, 0, sizeof(*desc));
     desc->descriptor_version = STREAM_POOL_DESC_VERSION;
@@ -158,13 +165,13 @@ int ulcnet_stream_get_mem_size(const UlcnetStreamConfig *cfg, StreamPoolDesc *de
     return 0;
 }
 
-/* Constructs every carved object; NULL leaves no valid instance. Called after ulcnet_stream_layout() and the caller's
+/* Constructs every carved object; NULL leaves no valid instance. Called after stream_layout() and the caller's
  * descriptor / size / alignment checks. */
-static UlcnetStream *ulcnet_stream_finish_init(const UlcnetStreamConfig *cfg, const UlcnetStreamLayout *layout) {
+static UlcnetStream *finish_init(const UlcnetStreamConfig *cfg, const UlcnetStreamLayout *layout) {
     UlcnetStream *s = layout->self;
     AcStftConfig scfg;
     UlcnetPrepostConfig pcfg;
-    size_t n_bins, plane_bins;
+    size_t n_bins, plane;
     float *tail;
 
     s->grid = cfg->grid;
@@ -174,9 +181,7 @@ static UlcnetStream *ulcnet_stream_finish_init(const UlcnetStreamConfig *cfg, co
         s->fft = fft_init(layout->fft_mem, fft_get_mem_size(cfg->grid.n_fft), cfg->grid.n_fft);
         if (!s->fft) return NULL;
 
-        ac_stft_config_default(&scfg, cfg->grid.n_fft);
-        scfg.ola = AC_OLA_ACCUMULATE;
-        scfg.fft = s->fft;
+        stft_config(&scfg, cfg->grid.n_fft, s->fft);
         if (ac_stft_get_mem_size(&scfg) != layout->stft_bytes || ac_istft_get_mem_size(&scfg) != layout->istft_bytes)
             return NULL;
 
@@ -195,10 +200,10 @@ static UlcnetStream *ulcnet_stream_finish_init(const UlcnetStreamConfig *cfg, co
     if (!s->prepost) return NULL;
 
     n_bins = (size_t)cfg->grid.n_bins;
-    plane_bins = (size_t)cfg->grid.frames_per_call * n_bins;
+    plane = (size_t)cfg->grid.frames_per_call * n_bins;
     s->err_re = (float *)layout->scratch_mem;
-    s->err_im = s->err_re + plane_bins;
-    tail = s->err_im + plane_bins;
+    s->err_im = s->err_re + plane;
+    tail = s->err_im + plane;
     if (cfg->grid.frames_per_call > 1) {
         s->events = (int *)tail;
         tail = (float *)(s->events + cfg->grid.frames_per_call);
@@ -207,14 +212,15 @@ static UlcnetStream *ulcnet_stream_finish_init(const UlcnetStreamConfig *cfg, co
         s->far_re = tail;
         s->far_im = s->far_re + n_bins;
         s->enh_re = s->far_im + n_bins;
-        s->enh_im = s->enh_re + plane_bins;
-        s->hop_out = s->enh_im + plane_bins;
+        s->enh_im = s->enh_re + plane;
+        s->hop_out = s->enh_im + plane;
     }
 
     return s;
 }
 
-UlcnetStream *ulcnet_stream_init(const UlcnetStreamConfig *cfg, void *pool, size_t pool_bytes, const StreamPoolDesc *desc) {
+UlcnetStream *ulcnet_stream_init(const UlcnetStreamConfig *cfg, void *pool, size_t pool_bytes,
+                                 const StreamPoolDesc *desc) {
     StreamPoolDesc own;
     UlcnetStreamLayout layout;
     size_t total = 0;
@@ -224,10 +230,10 @@ UlcnetStream *ulcnet_stream_init(const UlcnetStreamConfig *cfg, void *pool, size
     if (!stream_pool_desc_equal(desc, &own) || stream_pool_check(pool, pool_bytes, &own) != 0) return NULL;
 
     memset(pool, 0, (size_t)own.bytes);
-    if (ulcnet_stream_layout(cfg, (unsigned char *)pool, &layout, &total) != 0) return NULL;
+    if (stream_layout(cfg, (unsigned char *)pool, &layout, &total) != 0) return NULL;
     if (total != (size_t)own.bytes) return NULL;   /* sizing/carve agreement */
 
-    return ulcnet_stream_finish_init(cfg, &layout);
+    return finish_init(cfg, &layout);
 }
 
 void ulcnet_stream_reset(UlcnetStream *s) {
@@ -300,57 +306,17 @@ static int open_call(UlcnetStream *s, int bypass, UlcnetHopIO *io) {
 }
 
 /* pre_frame of frame k: its error spectrum is in err_re / err_im, the far spectrum is fr / fi. */
-static int feed_frame(UlcnetStream *s, int k, const float *fr, const float *fi) {
+static int pre_frame(UlcnetStream *s, int k, const float *fr, const float *fi) {
     const size_t o = (size_t)k * (size_t)s->grid.n_bins;
     const int event = s->events ? s->events[k] : 0;
     return ulcnet_prepost_pre_frame(s->prepost, k, s->err_re + o, s->err_im + o, fr, fi, event) == ULCNET_PREPOST_OK;
-}
-
-int ulcnet_stream_pre_process(UlcnetStream *s, const float *err_in, const float *far_in, const UlcnetStreamEvent *events,
-                              UlcnetHopIO *io) {
-    size_t hop, bins, n;
-    int k, bypass;
-
-    if (!s || !err_in || !far_in || !events || !io || !s->stft_err || s->pending) return STREAM_ERR_CONTRACT;
-    hop = (size_t)s->grid.hop;
-    bins = (size_t)s->grid.n_bins;
-    n = (size_t)s->grid.frames_per_call;
-    if (!stream_plane_within(err_in, n * hop, PCM_LIMIT_BITS) || !stream_plane_within(far_in, n * hop, PCM_LIMIT_BITS))
-        return STREAM_ERR_RANGE;
-
-    bypass = begin_call(s, events);
-    for (k = 0; k < s->grid.frames_per_call; ++k) {
-        /* err_in and far_in are read once here and not stored. */
-        ac_stft_push_planar(s->stft_err, err_in + (size_t)k * hop, s->err_re + (size_t)k * bins, s->err_im + (size_t)k * bins);
-        ac_stft_push_planar(s->stft_far, far_in + (size_t)k * hop, s->far_re, s->far_im);
-        if (!bypass && !feed_frame(s, k, s->far_re, s->far_im)) return STREAM_ERR_CONTRACT;
-    }
-    return open_call(s, bypass, io);
-}
-
-int ulcnet_stream_pre_process_freq(UlcnetStream *s, const float *err_re, const float *err_im, const float *far_re,
-                                   const float *far_im, const UlcnetStreamEvent *events, UlcnetHopIO *io) {
-    size_t bins, plane;
-    int k, bypass;
-
-    if (!s || !err_re || !err_im || !far_re || !far_im || !events || !io || s->pending) return STREAM_ERR_CONTRACT;
-    bins = (size_t)s->grid.n_bins;
-    plane = (size_t)s->grid.frames_per_call * bins;
-    if (!stream_planes_within(err_re, err_im, far_re, far_im, plane, BIN_LIMIT_BITS)) return STREAM_ERR_RANGE;
-
-    bypass = begin_call(s, events);
-    memcpy(s->err_re, err_re, plane * sizeof(float));
-    memcpy(s->err_im, err_im, plane * sizeof(float));
-    for (k = 0; !bypass && k < s->grid.frames_per_call; ++k)
-        if (!feed_frame(s, k, far_re + (size_t)k * bins, far_im + (size_t)k * bins)) return STREAM_ERR_CONTRACT;
-    return open_call(s, bypass, io);
 }
 
 /* Closes the call: out_re / out_im (N * n_bins each) get the enhanced frames of a good run, else the error spectrum of
  * every frame. Every post_frame completes before the caller emits anything, so a bad frame k turns all frames
  * identity with one restart. A bypass call has no job: its ai_rc is not read. */
 static void close_call(UlcnetStream *s, int ai_rc, float *out_re, float *out_im) {
-    const size_t bins = (size_t)s->grid.n_bins;
+    const size_t nb = (size_t)s->grid.n_bins;
     const int n = s->grid.frames_per_call;
     int ok = 0;
     int k;
@@ -360,10 +326,10 @@ static void close_call(UlcnetStream *s, int ai_rc, float *out_re, float *out_im)
             if (ulcnet_prepost_validate_run(s->prepost) == ULCNET_PREPOST_OK) {
                 ok = 1;
                 for (k = 0; ok && k < n; ++k) {
-                    const size_t o = (size_t)k * bins;
+                    const size_t o = (size_t)k * nb;
                     if (s->events && s->events[k]) {
-                        memcpy(out_re + o, s->err_re + o, bins * sizeof(float));
-                        memcpy(out_im + o, s->err_im + o, bins * sizeof(float));
+                        memcpy(out_re + o, s->err_re + o, nb * sizeof(float));
+                        memcpy(out_im + o, s->err_im + o, nb * sizeof(float));
                     } else {
                         ok = ulcnet_prepost_post_frame(s->prepost, k, out_re + o, out_im + o) == ULCNET_PREPOST_OK;
                     }
@@ -378,33 +344,73 @@ static void close_call(UlcnetStream *s, int ai_rc, float *out_re, float *out_im)
         }
     }
     if (!ok) {
-        memcpy(out_re, s->err_re, (size_t)n * bins * sizeof(float));
-        memcpy(out_im, s->err_im, (size_t)n * bins * sizeof(float));
+        memcpy(out_re, s->err_re, (size_t)n * nb * sizeof(float));
+        memcpy(out_im, s->err_im, (size_t)n * nb * sizeof(float));
     }
     s->open = 0;
     s->pending = 0;
 }
 
-int ulcnet_stream_post_process_freq(UlcnetStream *s, int ai_rc, float *re, float *im) {
-    if (!s || !re || !im || !s->pending) return STREAM_ERR_CONTRACT;
-    close_call(s, ai_rc, re, im);
-    return 1;
+int ulcnet_stream_pre_process(UlcnetStream *s, const float *err_in, const float *far_in, const UlcnetStreamEvent *events,
+                              UlcnetHopIO *io) {
+    size_t hop, nb, n;
+    int k, bypass;
+
+    if (!s || !err_in || !far_in || !events || !io || !s->stft_err || s->pending) return STREAM_ERR_CONTRACT;
+    hop = (size_t)s->grid.hop;
+    nb = (size_t)s->grid.n_bins;
+    n = (size_t)s->grid.frames_per_call;
+    if (!stream_plane_within(err_in, n * hop, PCM_LIMIT_BITS) || !stream_plane_within(far_in, n * hop, PCM_LIMIT_BITS))
+        return STREAM_ERR_RANGE;
+
+    bypass = begin_call(s, events);
+    for (k = 0; k < s->grid.frames_per_call; ++k) {
+        /* err_in and far_in are read once here and not stored. */
+        ac_stft_push_planar(s->stft_err, err_in + (size_t)k * hop, s->err_re + (size_t)k * nb, s->err_im + (size_t)k * nb);
+        ac_stft_push_planar(s->stft_far, far_in + (size_t)k * hop, s->far_re, s->far_im);
+        if (!bypass && !pre_frame(s, k, s->far_re, s->far_im)) return STREAM_ERR_CONTRACT;
+    }
+    return open_call(s, bypass, io);
 }
 
 int ulcnet_stream_post_process(UlcnetStream *s, int ai_rc, int16_t *pcm_out) {
+    size_t nb;
     int hop, k;
-    const size_t bins = s ? (size_t)s->grid.n_bins : 0u;
 
     if (!s || !pcm_out || !s->istft || !s->pending) return STREAM_ERR_CONTRACT;
     hop = s->grid.hop;
-
-    close_call(s, ai_rc, s->enh_re, s->enh_im);
+    nb = (size_t)s->grid.n_bins;
+    close_call(s, ai_rc, s->enh_re, s->enh_im);   /* all N frames before the first synthesis */
 
     /* AC_OLA_ACCUMULATE always emits a full hop with no first-push suppression: the first real hop out of a fresh
      * init/reset/reprime is the model's actual half-window synthesis result (may be non-zero), not forced silence. */
     for (k = 0; k < s->grid.frames_per_call; ++k) {
-        ac_istft_push_planar(s->istft, s->enh_re + (size_t)k * bins, s->enh_im + (size_t)k * bins, s->hop_out);
+        ac_istft_push_planar(s->istft, s->enh_re + (size_t)k * nb, s->enh_im + (size_t)k * nb, s->hop_out);
         sk_clip_scale_to_s16_arr(pcm_out + (size_t)k * (size_t)hop, s->hop_out, hop);
     }
+    return 1;
+}
+
+int ulcnet_stream_pre_process_freq(UlcnetStream *s, const float *err_re, const float *err_im, const float *far_re,
+                                   const float *far_im, const UlcnetStreamEvent *events, UlcnetHopIO *io) {
+    size_t plane, nb;
+    int k, bypass;
+
+    if (!s || !err_re || !err_im || !far_re || !far_im || !events || !io || s->pending) return STREAM_ERR_CONTRACT;
+    nb = (size_t)s->grid.n_bins;
+    plane = (size_t)s->grid.frames_per_call * nb;
+    if (!stream_planes_within(err_re, err_im, far_re, far_im, plane, BIN_LIMIT_BITS)) return STREAM_ERR_RANGE;
+
+    bypass = begin_call(s, events);
+    memcpy(s->err_re, err_re, plane * sizeof(float));
+    memcpy(s->err_im, err_im, plane * sizeof(float));
+    for (k = 0; !bypass && k < s->grid.frames_per_call; ++k)
+        if (!pre_frame(s, k, far_re + (size_t)k * nb, far_im + (size_t)k * nb)) return STREAM_ERR_CONTRACT;
+    return open_call(s, bypass, io);
+}
+
+int ulcnet_stream_post_process_freq(UlcnetStream *s, int ai_rc, float *re, float *im) {
+    if (!s || !re || !im || !s->pending) return STREAM_ERR_CONTRACT;
+    close_call(s, ai_rc, re, im);
     return 1;
 }

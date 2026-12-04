@@ -1,15 +1,19 @@
 /* DeepFilterNet2 model stream (dfn2_stream.h). Reads no file: the ERB tables are the caller's. */
 
-#include <math.h>
-#include <string.h>
-
 #include "dfn2_stream.h"
-#include "hpf.h"
-#include "fft_wrapper.h"
+
 #include "audio_stft.h"
+#include "fft_wrapper.h"
+#include "hpf.h"
 #include "utility/mem_align.h"
 #include "utility/simd_kernels.h"
 #include "stream_mem.h"
+#include "stream_run.h"
+
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
 
 /* Largest accepted |bin| of a MODEL-scale spectrum, as IEEE bits: 2^63, so the feature power re^2 + im^2 stays
  * <= 2^127 < FLT_MAX. A larger or non-finite bin would put Inf/NaN into the feature normaliser until reset. */
@@ -190,8 +194,8 @@ static uint32_t build_hash(const DFN2StreamConfig *cfg) {
     }
     h = stream_fnv1a_u32(h, (uint32_t)DFN2_STREAM_LAYOUT_VERSION);
     h = stream_fnv1a_u32(h, (uint32_t)DFN2_PREPOST_CARVE_VERSION);
-    h = stream_fnv1a_u32(h, (uint32_t)(cfg->hpf_enable ? 1 : 0));
-    h = stream_fnv1a_u32(h, (uint32_t)(cfg->freq_only ? 1 : 0));
+    h = stream_fnv1a_u32(h, cfg->hpf_enable ? 1u : 0u);
+    h = stream_fnv1a_u32(h, cfg->freq_only ? 1u : 0u);
     return ac_memreq_abi_hash(h);
 }
 
@@ -268,13 +272,14 @@ DFN2Stream *dfn2_stream_init(const DFN2StreamConfig *cfg, void *pool, size_t poo
     DFN2StreamLayout layout;
     size_t total = 0;
 
-    if (!cfg || !cfg->erb_fwd || !cfg->erb_inv || !desc) return NULL;
-    if (dfn2_stream_get_mem_size(cfg, &own) != 0 || !stream_pool_desc_equal(desc, &own)) return NULL;
-    if (stream_pool_check(pool, pool_bytes, &own) != 0) return NULL;
+    if (!desc || !cfg_valid(cfg) || !cfg->erb_fwd || !cfg->erb_inv) return NULL;
+    if (dfn2_stream_get_mem_size(cfg, &own) != 0) return NULL;
+    if (!stream_pool_desc_equal(desc, &own) || stream_pool_check(pool, pool_bytes, &own) != 0) return NULL;
 
     memset(pool, 0, (size_t)own.bytes);
     if (stream_layout(cfg, (unsigned char *)pool, &layout, &total) != 0) return NULL;
     if (total != (size_t)own.bytes) return NULL;   /* sizing/carve agreement */
+
     return finish_init(cfg, &layout);
 }
 
@@ -309,11 +314,11 @@ int dfn2_stream_valid_frames(const DFN2Stream *s) {
 static int open_call(DFN2Stream *s, const float *est_re, const float *est_im, DFN2HopIO *io) {
     const int n = s->grid.frames_per_call;
     const size_t nb = (size_t)s->grid.n_bins;
-    int i, ready = 0;
+    int k, ready = 0;
 
     memset(io, 0, sizeof(*io));
-    for (i = 0; i < n; ++i) {
-        ready = dfn2_prepost_pre_frame(s->prepost, est_re + (size_t)i * nb, est_im + (size_t)i * nb);
+    for (k = 0; k < n; ++k) {
+        ready = dfn2_prepost_pre_frame(s->prepost, est_re + (size_t)k * nb, est_im + (size_t)k * nb);
         if (ready < 0) return STREAM_ERR_CONTRACT;
     }
     if (n > 1 && ready != 1) return STREAM_ERR_CONTRACT;
@@ -333,7 +338,7 @@ static int open_call(DFN2Stream *s, const float *est_re, const float *est_im, DF
  * call has no job and ignores ai_rc). Sets valid_frames. */
 static int close_call(DFN2Stream *s, int ai_rc, float *re, float *im) {
     const size_t nb = (size_t)s->grid.n_bins;
-    int commit = 0, i, valid = 0;
+    int commit = 0, k, valid = 0;
 
     s->pending = 0;
     if (s->open) {
@@ -342,9 +347,9 @@ static int close_call(DFN2Stream *s, int ai_rc, float *re, float *im) {
         s->open = 0;
     }
     s->valid_frames = 0;
-    for (i = 0; i < s->grid.frames_per_call; ++i) {
-        const size_t off = (size_t)i * nb;
-        const int r = commit ? dfn2_prepost_post_frame(s->prepost, i, s->spec_re + off, s->spec_im + off, re + off, im + off)
+    for (k = 0; k < s->grid.frames_per_call; ++k) {
+        const size_t off = (size_t)k * nb;
+        const int r = commit ? dfn2_prepost_post_frame(s->prepost, k, s->spec_re + off, s->spec_im + off, re + off, im + off)
                              : dfn2_prepost_post_frame_identity(s->prepost, s->spec_re + off, s->spec_im + off,
                                                                 re + off, im + off);
         if (r < 0) return STREAM_ERR_CONTRACT;
@@ -355,29 +360,32 @@ static int close_call(DFN2Stream *s, int ai_rc, float *re, float *im) {
 }
 
 int dfn2_stream_pre_process(DFN2Stream *s, const int16_t *pcm_in, DFN2HopIO *io) {
-    int i, hop;
+    size_t hop, nb;
+    int k;
 
-    if (!s || !pcm_in || !io || s->pending || !s->stft) return STREAM_ERR_CONTRACT;
-    hop = s->grid.hop;
-    for (i = 0; i < s->grid.frames_per_call; ++i) {
-        const size_t off = (size_t)i * (size_t)s->grid.n_bins;
-        stream_s16_to_f32(s->hop_in, pcm_in + (size_t)i * (size_t)hop, (size_t)hop);
-        if (s->hpf) hpf_process(s->hpf, s->hop_in, hop);
-        ac_stft_push_planar(s->stft, s->hop_in, s->spec_re + off, s->spec_im + off);
+    if (!s || !pcm_in || !io || !s->stft || s->pending) return STREAM_ERR_CONTRACT;
+    hop = (size_t)s->grid.hop;
+    nb = (size_t)s->grid.n_bins;
+    for (k = 0; k < s->grid.frames_per_call; ++k) {
+        stream_s16_to_f32(s->hop_in, pcm_in + (size_t)k * hop, hop);
+        if (s->hpf) hpf_process(s->hpf, s->hop_in, s->grid.hop);
+        ac_stft_push_planar(s->stft, s->hop_in, s->spec_re + (size_t)k * nb, s->spec_im + (size_t)k * nb);
     }
     return open_call(s, s->spec_re, s->spec_im, io);
 }
 
 int dfn2_stream_post_process(DFN2Stream *s, int ai_rc, int16_t *pcm_out) {
-    int i, hop;
+    size_t nb;
+    int hop, k;
 
-    if (!s || !pcm_out || !s->pending || !s->istft) return STREAM_ERR_CONTRACT;
-    if (close_call(s, ai_rc, s->work_re, s->work_im) != 1) return STREAM_ERR_CONTRACT;
+    if (!s || !pcm_out || !s->istft || !s->pending) return STREAM_ERR_CONTRACT;
     hop = s->grid.hop;
-    for (i = 0; i < s->grid.frames_per_call; ++i) {
-        const size_t off = (size_t)i * (size_t)s->grid.n_bins;
-        ac_istft_push_planar(s->istft, s->work_re + off, s->work_im + off, s->hop_out);
-        sk_clip_scale_to_s16_arr(pcm_out + (size_t)i * (size_t)hop, s->hop_out, hop);
+    nb = (size_t)s->grid.n_bins;
+    /* all N frames before the first synthesis */
+    if (close_call(s, ai_rc, s->work_re, s->work_im) != 1) return STREAM_ERR_CONTRACT;
+    for (k = 0; k < s->grid.frames_per_call; ++k) {
+        ac_istft_push_planar(s->istft, s->work_re + (size_t)k * nb, s->work_im + (size_t)k * nb, s->hop_out);
+        sk_clip_scale_to_s16_arr(pcm_out + (size_t)k * (size_t)hop, s->hop_out, hop);
     }
     return 1;
 }

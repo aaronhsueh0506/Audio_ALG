@@ -1,6 +1,6 @@
 /* graph_io.h over small synthetic rows spelled here (no model tables, no SDK): row expansion with the state peers,
- * row lookup, and an expanded row accepted by stream_check's checks (exact device descriptors, a matching work). Each
- * CHECK counts one assertion; the exit status is non-zero on any failure. */
+ * row and grid lookup, and an expanded row accepted by stream_check's checks (exact device descriptors, a matching
+ * work). Each CHECK counts one assertion; the exit status is non-zero on any failure. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -215,6 +215,27 @@ static void test_find(void)
     CHECK(!graph_io_find(NULL, 4, 16000, 256, 1), "find NULL");
 }
 
+static void test_has_grid(void)
+{
+    GraphIoRow rows[4];
+
+    rows[0] = row_a(); rows[1] = row_b(); rows[2] = row_c(); rows[3] = row_d();
+
+    CHECK(graph_io_has_grid(rows, 4, 16000, 256), "grid of A");
+    CHECK(graph_io_has_grid(rows, 4, 48000, 1024), "grid of B");
+    CHECK(graph_io_has_grid(rows, 4, 16000, 512), "grid of C");
+    CHECK(graph_io_has_grid(rows, 1, 16000, 256), "first row alone");
+
+    /* each key field alone misses; N is not a key */
+    CHECK(!graph_io_has_grid(rows, 4, 48000, 256), "wrong sample rate");
+    CHECK(!graph_io_has_grid(rows, 4, 16000, 1024), "wrong fft");
+    CHECK(!graph_io_has_grid(rows, 4, 48000, 512), "both fields from different rows");
+    CHECK(!graph_io_has_grid(rows, 1, 48000, 1024), "rows past row_count are not searched");
+    CHECK(!graph_io_has_grid(rows, 0, 16000, 256), "empty table");
+    CHECK(!graph_io_has_grid(rows, -1, 16000, 256), "negative count");
+    CHECK(!graph_io_has_grid(NULL, 4, 16000, 256), "has_grid NULL");
+}
+
 /* Device descriptors that describe a shape list exactly: float32, contiguous, capacity = tensor. */
 static void descs_of(const StreamPortShape *p, int n, StreamDeviceDesc *d)
 {
@@ -260,6 +281,7 @@ int main(void)
     test_error_codes();
     test_expand();
     test_find();
+    test_has_grid();
     test_checker_accepts();
     printf("test_graph_io: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

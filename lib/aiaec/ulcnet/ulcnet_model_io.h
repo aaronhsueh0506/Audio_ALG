@@ -1,5 +1,6 @@
 /* Align-ULCNet graph contract: the boundary layout versions, the descriptor of a graph's external fields validated
  * against a grid, and the registration of the application's recurrent state. */
+
 #ifndef ULCNET_MODEL_IO_H
 #define ULCNET_MODEL_IO_H
 
@@ -39,7 +40,9 @@ extern "C" {
 
 /* The layout version of the boundary `grid` runs: ULCNET_MODEL_IO_LAYOUT_VERSION at one frame per call,
  * ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION at two or more. */
-uint32_t ulcnet_model_io_layout_version(const UlcnetGrid *grid);
+static inline uint32_t ulcnet_model_io_layout_version(const UlcnetGrid *grid) {
+    return grid->frames_per_call > 1 ? ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION : ULCNET_MODEL_IO_LAYOUT_VERSION;
+}
 
 /* The external contract of a graph. The five model-interior fields (ta_channels .. gru_hidden) are the model's: every
  * descriptor the library builds has them 0, and it never reads, validates or sizes from them. Check a graph's descriptor

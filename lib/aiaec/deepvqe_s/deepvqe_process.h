@@ -1,5 +1,6 @@
 /* DeepVQE-S CCM post-processing: the head's complex taps applied to a ring of the last
  * DEEPVQE_TIME_ORDER raw microphone spectra; the spectra hold n_bins values (the caller's grid). */
+
 #ifndef DEEPVQE_PROCESS_H
 #define DEEPVQE_PROCESS_H
 

@@ -1,6 +1,9 @@
 #ifndef DFN2_MODEL_IO_H
 #define DFN2_MODEL_IO_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include "dfn2_process.h"
 
 #ifdef __cplusplus
@@ -10,10 +13,10 @@ extern "C" {
 /* Layout version of the graph's state tensors (h_gru and, for the full model, df_convp_history); it does
  * not change with the frames per call, and 4-7 are never reused. The mask-only model (DFN2Grid.mask_only) has no
  * df_convp_history and its own version, so a graph of the other kind is refused. */
-#define DFN2_MODEL_IO_LAYOUT_VERSION_FULL        8
-#define DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY   9
+#define DFN2_MODEL_IO_LAYOUT_VERSION_FULL      8u
+#define DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY 9u
 
-static inline unsigned int dfn2_model_io_layout_version(const DFN2Grid *grid) {
+static inline uint32_t dfn2_model_io_layout_version(const DFN2Grid *grid) {
     return grid->mask_only ? DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY : DFN2_MODEL_IO_LAYOUT_VERSION_FULL;
 }
 
@@ -23,7 +26,7 @@ static inline unsigned int dfn2_model_io_layout_version(const DFN2Grid *grid) {
 
 /* A graph's external contract, compared field by field. */
 typedef struct DFN2ModelIoDescriptor {
-    unsigned int layout_version;
+    uint32_t layout_version;
     int sample_rate;
     int fft_size;
     int hop_size;
@@ -38,11 +41,10 @@ typedef struct DFN2ModelIoDescriptor {
 } DFN2ModelIoDescriptor;
 
 /* Fill the descriptor for `grid`; -1 on NULL or an invalid grid. */
-int dfn2_model_io_descriptor_default(const DFN2Grid *grid,
-                                     DFN2ModelIoDescriptor *descriptor);
+int dfn2_model_io_descriptor_default(const DFN2Grid *grid, DFN2ModelIoDescriptor *descriptor);
+
 /* 0 if every field equals the contract for `grid`, -1 otherwise (NULL, invalid grid). */
-int dfn2_model_io_descriptor_validate(
-    const DFN2Grid *grid, const DFN2ModelIoDescriptor *descriptor);
+int dfn2_model_io_descriptor_validate(const DFN2Grid *grid, const DFN2ModelIoDescriptor *descriptor);
 
 /* The registration rule of the recurrent state: the h_gru pair is set and, for the full model, the
  * df_convp_history pair too, or all values are NULL/0; for the mask-only model any df_convp_history value
