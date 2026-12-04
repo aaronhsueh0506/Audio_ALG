@@ -1,8 +1,8 @@
 # Shared stream/ helpers: the header-only run contract stream_run.h (StreamMemReq, StreamWiring, StreamWork,
 # STREAM_RUN_* statuses; library-internal, see its top comment), the library-internal stream_mem.h (carve,
-# hash, saturate, input range check), the graph table machinery graph_io.h (row expansion with state peers, lookup; included by ainr.c /
-# aiaec.c), the SDK-free debug checker stream_check.{h,c} (opened ports, block work; its own archive
-# libstream_check.a, linked by a sample only with SAMPLE_CHECK, never part of a product library).
+# hash, saturate, input range check), the graph table machinery graph_io.h (row lookup, expansion with state peers; included by
+# ainr.c / aiaec.c), the SDK-free debug checker stream_check.{h,c} (opened ports, block work; its own archive
+# libstream_check.a, never part of a product library; the board samples do not link it).
 # Standalone: `make -C stream/common` builds libstream_check.a (`print-lib-path` prints it); `make -C stream/common
 # test` builds and runs the four unit tests, the C99 / C++ compile of stream_run.h, the customer header set check and
 # the no-stdio audit.

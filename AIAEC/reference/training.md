@@ -189,8 +189,8 @@ in `export_onnx.py`: 9 at FFT 256, 5 at 16 kHz / 512 and 48 kHz); such a model
 still trains and runs in Python inference. The delay size of the kernel and
 `joint2_stride` change no graph port. A DeepVQE-S graph exports with any
 `similarity_channels`, `gru_hidden` or `score_kernel`, but only the values its
-grid's rows were built from bind on the board (the sample's `stream_check_ports()` refuses
-the others after opening the graph). A FFT 256
+grid's rows were built from bind on the board (the sample sizes its buffers from the row,
+so a graph with other values is left to the accelerator SDK at `net_set` / `net_proc`; whether the SDK compares the full shape or only the size is unverified). A FFT 256
 model trained with the constructor defaults is therefore not a board graph: its
 DeepVQE-S graph does not match the 16 kHz / FFT 256 row and its Align-ULCNet
 export is refused.

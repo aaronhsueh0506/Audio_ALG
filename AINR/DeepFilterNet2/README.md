@@ -118,7 +118,7 @@ ports as a `StreamWiring` with a `peer` per state port, from the library-interna
 is input `signal_in + k` and output `head_out + k`, with equal shapes at both ends. Full: `erb`, `spec` | `h_gru`,
 `df_convp_history` in; `erb_mask`, `df_coefs`, `df_alpha` | `h_gru_out`, `df_convp_history_out` out (2 signals, 3 heads, 2 states).
 Mask-only: `erb`, `spec` | `h_gru` in; `erb_mask` | `h_gru_out` out (2 signals, 1 head, 1 state). Fixed-point state ports need
-`zero_point` 0 at both ends (the sample's optional `stream_check_ports()` refuses a graph that does not). `../tests/test_dfn2_port_order.py` asserts
+`zero_point` 0 at both ends (the board samples' state guard refuses a graph that does not). `../tests/test_dfn2_port_order.py` asserts
 this order on a fresh export (full and mask-only, N = 1 and 8) and compares the `StreamWork` views of real pre calls with the exported
 signal inputs and heads at the registered grids.
 

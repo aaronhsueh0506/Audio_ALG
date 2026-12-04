@@ -1,6 +1,6 @@
 /* The catalog through the public API, per model (-DAIAEC_TEST_MODEL_ID): the five delivered grid/N rows construct and
- * have a graph_io row, other N in 1..64 construct with GRAPH_IO_ERR_NO_ROW, and a bad grid, hop_in or N = 65 is refused
- * with its status in that order. Row-by-row work views against the graph rows: test_aiaec_graph_io.c. */
+ * have a graph row; a bad grid, hop_in, N = 65 or an N in 1..64 without a graph is refused by every entry with its
+ * status in that order. Row-by-row work views against the graph rows: test_aiaec_graph_io.c. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -8,16 +8,8 @@
 #include <string.h>
 
 #include "aiaec.h"
-#include "graph_io.h"
-#include "graph_io_alignulcnet.h"
-#include "graph_io_deepvqes.h"
 
 #define MODEL_E2E (AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_E2E)
-#if MODEL_E2E
-#define FIND(sr, fft, n, mc) graph_io_deepvqes_find(sr, fft, n, mc)
-#else
-#define FIND(sr, fft, n, mc) graph_io_alignulcnet_find(sr, fft, n, mc)
-#endif
 
 static int g_fail = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); g_fail = 1; } } while (0)
@@ -30,7 +22,9 @@ static AiaecConfig cfg_of(int sr, int fft, int hop_in) {
 
 /* One config refused with `want` by every entry that validates, with nothing allocated or written. */
 static void expect_refused(const AiaecConfig *cfg, int want, const char *what) {
+    static const AiaecGraphInfo zero_info;
     StreamMemReq req;
+    AiaecGraphInfo gi;
     AiaecCtx *ctx;
     AiaecFreqCtx *cf;
     unsigned char pool[256];
@@ -40,6 +34,10 @@ static void expect_refused(const AiaecConfig *cfg, int want, const char *what) {
     rc = aiaec_get_mem_size(cfg, &req);
     CHECK(rc == want, "%s: get_mem_size rc=%d (%s), want %d", what, rc, aiaec_status_text(rc), want);
     CHECK(req.bytes == 0xA5A5A5A5A5A5A5A5ull, "%s: req touched on a refusal", what);
+    CHECK(aiaec_get_mem_size_freq(cfg, &req) == want && req.bytes == 0xA5A5A5A5A5A5A5A5ull, "%s: get_mem_size_freq", what);
+    memset(&gi, 0xA5, sizeof(gi));
+    rc = aiaec_get_graph_info(cfg, &gi);
+    CHECK(rc == want && memcmp(&gi, &zero_info, sizeof gi) == 0, "%s: get_graph_info rc=%d, info zeroed", what, rc);
     ctx = (AiaecCtx *)pool;
     rc = aiaec_init(cfg, pool, sizeof(pool), &ctx);
     CHECK(rc == want && ctx == NULL, "%s: init rc=%d (%s)", what, rc, aiaec_status_text(rc));
@@ -67,10 +65,18 @@ static void section_refusal_order(void) {
     c = cfg_of(48000, 1024, 65 * 512);  expect_refused(&c, AIAEC_ERR_FRAMES_PER_CALL, "48k/1024 N=65");
     /* N is checked after hop_in: a non-multiple beyond the range is an IN_HOP error */
     c = cfg_of(16000, 256, 65 * 128 + 1);   expect_refused(&c, AIAEC_ERR_IN_HOP, "hop_in beyond the range, not a multiple");
+    /* an N inside the model stream's range without a graph, after the range check */
+    c = cfg_of(16000, 256, 2 * 128);    expect_refused(&c, AIAEC_ERR_NO_GRAPH, "16k/256 N=2");
+    c = cfg_of(16000, 256, 8 * 128);    expect_refused(&c, AIAEC_ERR_NO_GRAPH, "16k/256 N=8");
+    c = cfg_of(16000, 256, 64 * 128);   expect_refused(&c, AIAEC_ERR_NO_GRAPH, "16k/256 N=64");
+    c = cfg_of(16000, 512, 2 * 256);    expect_refused(&c, AIAEC_ERR_NO_GRAPH, "16k/512 N=2");
+    c = cfg_of(16000, 512, 8 * 256);    expect_refused(&c, AIAEC_ERR_NO_GRAPH, "16k/512 N=8");
+    c = cfg_of(48000, 1024, 4 * 512);   expect_refused(&c, AIAEC_ERR_NO_GRAPH, "48k/1024 N=4");
+    c = cfg_of(48000, 1024, 8 * 512);   expect_refused(&c, AIAEC_ERR_NO_GRAPH, "48k/1024 N=8");
     printf("section_refusal_order: done\n");
 }
 
-/* One registered row: constructs, has a graph_io row, and its first pre call carries the row's work. */
+/* One registered row: constructs, has a graph row, and its first pre call carries the row's work. */
 static void expect_row(int sr, int fft, int hop_in) {
     AiaecConfig cfg = cfg_of(sr, fft, hop_in);
     const unsigned bins = (unsigned)(fft / 2 + 1), nf = (unsigned)(hop_in / (fft / 2));
@@ -96,11 +102,6 @@ static void expect_row(int sr, int fft, int hop_in) {
         AiaecInput in;
         StreamWork work;
 
-        {
-            GraphIoConfig mc;
-            int frc = FIND(sr, fft, (int)nf, &mc);
-            CHECK(frc == GRAPH_IO_OK, "row %d/%d: graph_io rc %d", fft, hop_in, frc);
-        }
         CHECK(aiaec_state_generation(ctx) == 0u, "row %d/%d: generation after init", fft, hop_in);
         memset(&in, 0, sizeof(in));
         in.samples = hop_in;
@@ -151,52 +152,13 @@ static void section_delivered_rows(void) {
     expect_row(16000, 512, 1024);
     expect_row(48000, 1024, 512);
     expect_row(48000, 1024, 1024);
-    printf("section_delivered_rows: %s 16k/256 N=1, 16k/512 N=1 and N=4, 48k/1024 N=1 and N=2 construct and have a graph_io row\n",
+    printf("section_delivered_rows: %s 16k/256 N=1, 16k/512 N=1 and N=4, 48k/1024 N=1 and N=2 construct and have a graph row\n",
            MODEL_E2E ? "DeepVQE-S" : "Align-ULCNet");
-}
-
-/* An N inside the model's range with no graph_io row: the library constructs both families, graph_io finds no row. */
-static void expect_no_row(int sr, int fft, int n) {
-    AiaecConfig cfg = cfg_of(sr, fft, n * (fft / 2));
-    StreamMemReq req, req_f;
-    GraphIoConfig mc;
-    AiaecCtx *ctx = NULL;
-    AiaecFreqCtx *cf = NULL;
-    void *pool = NULL, *pool_f = NULL;
-    int rc = aiaec_get_mem_size(&cfg, &req);
-
-    CHECK(rc == AIAEC_OK, "%d/%d N=%d: get_mem_size rc=%d (%s)", sr, fft, n, rc, aiaec_status_text(rc));
-    if (rc == AIAEC_OK) {
-        CHECK(posix_memalign(&pool, (size_t)req.alignment, (size_t)req.bytes) == 0, "%d/%d N=%d: pool", sr, fft, n);
-        rc = aiaec_init(&cfg, pool, (size_t)req.bytes, &ctx);
-        CHECK(rc == AIAEC_OK && ctx != NULL, "%d/%d N=%d: init rc=%d (%s)", sr, fft, n, rc, aiaec_status_text(rc));
-    }
-    rc = aiaec_get_mem_size_freq(&cfg, &req_f);
-    if (rc == AIAEC_OK && posix_memalign(&pool_f, (size_t)req_f.alignment, (size_t)req_f.bytes) == 0)
-        CHECK(aiaec_init_freq(&cfg, pool_f, (size_t)req_f.bytes, &cf) == AIAEC_OK && cf != NULL, "%d/%d N=%d: init_freq", sr, fft, n);
-    else
-        CHECK(0, "%d/%d N=%d: freq pool rc=%d", sr, fft, n, rc);
-    rc = FIND(sr, fft, n, &mc);
-    CHECK(rc == GRAPH_IO_ERR_NO_ROW, "%d/%d N=%d: graph_io rc=%d, want GRAPH_IO_ERR_NO_ROW", sr, fft, n, rc);
-    free(pool);
-    free(pool_f);
-}
-
-static void section_rows_without_graph(void) {
-    expect_no_row(16000, 256, 2);
-    expect_no_row(16000, 256, 8);
-    expect_no_row(16000, 256, 64);
-    expect_no_row(16000, 512, 2);
-    expect_no_row(16000, 512, 8);
-    expect_no_row(48000, 1024, 4);
-    expect_no_row(48000, 1024, 8);
-    printf("section_rows_without_graph: N in the model's range constructs; graph_io has no row for it\n");
 }
 
 int main(void) {
     section_refusal_order();
     section_delivered_rows();
-    section_rows_without_graph();
     printf("test_aiaec_catalog[%s]: %s\n", MODEL_E2E ? "deepvqe_s" : "align_ulcnet", g_fail ? "FAIL" : "PASS");
     return g_fail;
 }

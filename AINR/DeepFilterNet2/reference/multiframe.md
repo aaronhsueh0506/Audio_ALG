@@ -81,7 +81,7 @@ mask head does not depend on the deep-filter decoder, so the same checkpoint can
   frames behind the input. The grid's `df_lookahead` must be 0 (`DFN2_GRID_ERR_DF_LOOKAHEAD` otherwise), `df_order` is range-checked ([0, 16]) and stored as 0, and `df_bins` may reach `n_bins` (the full model needs `df_bins` < `n_bins`). The final attenuation-limit mix (`--atten-lim`, `dfn2_prepost_set_atten_lim`) stays and acts on
   the stage-1 output in Python and in C. `../tests/test_dfn2_mask_only_c.py` compares it with numpy.
 - Board sample: `alg_ai3_dfn.c` (`audio_sample/`, outside this repo) linked against the same archive as the full model (`make -C stream/ainr`) and built with `-DSAMPLE_MODEL_ID=2` (`cfg.model_id = AINR_MODEL_ID_LITE`) is the sample for this graph; the sample has no lite-specific code, and there is no lite archive or separate object directory. It binds I/O layout 9: inputs
-  `erb, spec, h_gru` (h_gru is `(1, 3, 1, 256)`), outputs `erb_mask, h_gru_out`. The graph file is `dfn2_lite/nvt_model_48k_n1.bin` (`AinrGraphInfo.file`) under the sample's `SAMPLE_MODEL_DIR`, and the output goes to `/mnt/sd/audio/output/ai3_ainr_m2/` (model ID 2). Its grid comes from
+  `erb, spec, h_gru` (h_gru is `(1, 3, 1, 256)`), outputs `erb_mask, h_gru_out`. The sample opens the graph as `nvt_model.bin` under its `SAMPLE_MODEL_DIR` (the same flat name for every model; the release decides which graph is delivered), and the output goes to `/mnt/sd/audio/output/ai3_ainr_m2/` (model ID 2). Its grid comes from
   `--sample-rate` and `--fft-size` (see [Choosing the grid](grid.md#choosing-the-grid)); not run on a board from this repo.
 
 No retraining: the quality of stage 1 alone is whatever the jointly trained mask gives (not measured here).

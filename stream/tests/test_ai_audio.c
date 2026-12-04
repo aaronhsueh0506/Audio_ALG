@@ -58,7 +58,7 @@ static void ainr_model(int model_id, int sr, int fft, const char *name) {
     CHECK(rc == AINR_OK, "%s %d/%d: get_mem_size rc %d (%s)", name, sr, fft, rc, ainr_status_text(rc));
     if (rc != AINR_OK) return;
     rc = ainr_get_graph_info(&cfg, &gi);
-    CHECK(rc == AINR_OK && gi.model_id == model_id && gi.file && gi.erb_file && gi.frames == 1, "%s: graph info rc %d", name, rc);
+    CHECK(rc == AINR_OK && gi.model_id == model_id && gi.n_erb > 0 && gi.frames == 1, "%s: graph info rc %d", name, rc);
     if (rc != AINR_OK) return;
     make_tables(gi.n_bins, gi.n_erb, &fwd, &inv);
     cfg.erb_fwd = fwd; cfg.erb_inv = inv; cfg.n_erb = gi.n_erb;
@@ -80,8 +80,8 @@ static void ainr_model(int model_id, int sr, int fft, const char *name) {
         CHECK(ainr_postprocess(ctx, submitted ? 0 : STREAM_RUN_NOT_STARTED, pcm) == AINR_OK, "%s block %d: postprocess", name, b);
     }
     CHECK(submitted, "%s: no block with a job within 4 blocks", name);
-    printf("ainr %-8s model %d %5d Hz / %4d: pool %llu, graph %s, %d in / %d out\n", name, model_id, sr, fft,
-           (unsigned long long)req.bytes, gi.file, gi.ports.signal_in_count, gi.ports.head_out_count);
+    printf("ainr %-8s model %d %5d Hz / %4d: pool %llu, %d in / %d out\n", name, model_id, sr, fft,
+           (unsigned long long)req.bytes, gi.ports.signal_in_count, gi.ports.head_out_count);
     free(pool); free(pcm); free(fwd); free(inv);
 }
 
@@ -104,7 +104,7 @@ static void aiaec_model(int model_id, int sr, int fft, const char *name) {
     CHECK(rc == AIAEC_OK, "%s %d/%d: get_mem_size rc %d (%s)", name, sr, fft, rc, aiaec_status_text(rc));
     if (rc != AIAEC_OK) return;
     rc = aiaec_get_graph_info(&cfg, &gi);
-    CHECK(rc == AIAEC_OK && gi.model_id == model_id && gi.file && gi.frames == 1, "%s: graph info rc %d", name, rc);
+    CHECK(rc == AIAEC_OK && gi.model_id == model_id && gi.frames == 1, "%s: graph info rc %d", name, rc);
     if (rc != AIAEC_OK) return;
     pool = alloc_aligned((size_t)req.bytes, req.alignment);
     s16 = (int16_t *)calloc((size_t)hop, sizeof(int16_t));
@@ -131,8 +131,8 @@ static void aiaec_model(int model_id, int sr, int fft, const char *name) {
             CHECK(aiaec_postprocess(ctx, 0, out) == AIAEC_OK, "%s: postprocess", name);
         }
     }
-    printf("aiaec %-8s model %2d %5d Hz / %4d: pool %llu, graph %s, kind %d, %d in / %d out\n", name, model_id, sr, fft,
-           (unsigned long long)req.bytes, gi.file, (int)gi.input_kind, gi.ports.signal_in_count, gi.ports.head_out_count);
+    printf("aiaec %-8s model %2d %5d Hz / %4d: pool %llu, kind %d, %d in / %d out\n", name, model_id, sr, fft,
+           (unsigned long long)req.bytes, (int)gi.input_kind, gi.ports.signal_in_count, gi.ports.head_out_count);
     free(pool); free(s16); free(out); free(f32);
 }
 
@@ -154,8 +154,50 @@ static void refused_ids(void) {
     }
 }
 
+/* The largest port counts seen over the reported graphs. */
+typedef struct Capacity { int signals, heads, inputs, outputs, graphs; } Capacity;
+
+static void capacity_take(Capacity *c, const StreamWiring *w) {
+    ++c->graphs;
+    if (w->signal_in_count > c->signals) c->signals = w->signal_in_count;
+    if (w->head_out_count > c->heads) c->heads = w->head_out_count;
+    if (w->input_count > c->inputs) c->inputs = w->input_count;
+    if (w->output_count > c->outputs) c->outputs = w->output_count;
+}
+
+/* The port capacities of the shared headers are exactly the largest graph of either library: every model id over the
+ * registered grids and N 1..64 through get_graph_info (21 graphs). */
+static void capacities(void) {
+    static const int ainr_ids[] = { AINR_MODEL_ID_FULL, AINR_MODEL_ID_LITE, AINR_MODEL_ID_FULL_L0 };
+    static const int aiaec_ids[] = { AIAEC_MODEL_ID_E2E, AIAEC_MODEL_ID_HYBRID };
+    static const int grids[][2] = { {16000, 256}, {16000, 512}, {32000, 512}, {48000, 1024} };
+    Capacity cap = { 0, 0, 0, 0, 0 };
+    int g, n;
+    size_t i;
+    for (g = 0; g < 4; ++g) for (n = 1; n <= 64; ++n) {
+        for (i = 0; i < sizeof ainr_ids / sizeof ainr_ids[0]; ++i) {
+            AinrConfig c = {0};
+            AinrGraphInfo gi;
+            c.sr = grids[g][0]; c.fft = grids[g][1]; c.hop_in = n * (grids[g][1] / 2); c.model_id = ainr_ids[i];
+            if (ainr_get_graph_info(&c, &gi) == AINR_OK) capacity_take(&cap, &gi.ports);
+        }
+        for (i = 0; i < sizeof aiaec_ids / sizeof aiaec_ids[0]; ++i) {
+            AiaecConfig c;
+            AiaecGraphInfo gi;
+            c.sr = grids[g][0]; c.fft = grids[g][1]; c.hop_in = n * (grids[g][1] / 2); c.model_id = aiaec_ids[i];
+            if (aiaec_get_graph_info(&c, &gi) == AIAEC_OK) capacity_take(&cap, &gi.ports);
+        }
+    }
+    CHECK(cap.graphs == 21, "%d graphs reported, want 21", cap.graphs);
+    CHECK(cap.signals == STREAM_WORK_MAX_INPUTS && cap.heads == STREAM_WORK_MAX_OUTPUTS && cap.inputs == STREAM_MAX_IN_PORTS &&
+          cap.outputs == STREAM_MAX_OUT_PORTS,
+          "largest graph %d signals / %d heads / %d in / %d out, capacities %d / %d / %d / %d", cap.signals, cap.heads,
+          cap.inputs, cap.outputs, STREAM_WORK_MAX_INPUTS, STREAM_WORK_MAX_OUTPUTS, STREAM_MAX_IN_PORTS, STREAM_MAX_OUT_PORTS);
+}
+
 int main(void) {
     refused_ids();
+    capacities();
     aiaec_model(AIAEC_MODEL_ID_E2E, 16000, 256, "e2e");
     aiaec_model(AIAEC_MODEL_ID_E2E, 48000, 1024, "e2e");
     aiaec_model(AIAEC_MODEL_ID_HYBRID, 16000, 256, "hybrid");

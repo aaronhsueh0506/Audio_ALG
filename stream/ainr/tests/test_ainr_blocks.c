@@ -10,7 +10,6 @@
 
 #include "ainr.h"
 #include "ainr_test_fixture.h"
-#include "graph_io_dfn2.h"
 
 #define STATE_N 8
 #define BLOCKS 20
@@ -120,9 +119,8 @@ static void run(const Row *r, int n, int freq, int slice_shift, int total_n, Out
     CHECK((freq ? ainr_init_freq_t(&cfg, &erb, pool, (size_t)req.bytes, &fq)
                 : ainr_init_t(&cfg, &erb, pool, (size_t)req.bytes, &pcm)) == AINR_OK,
           "%d Hz N %d: init", r->sr, n);
-    CHECK(ainr_get_graph_info(&cfg, &gi) == AINR_OK && gi.queue_frames == 0 &&
-          graph_io_dfn2_lookup(GRAPH_IO_DFN2_FULL, r->sr, r->fft, n, 0) != NULL,
-          "%d Hz N %d: queue_frames %d, want 0 (L + D), or no graph row", r->sr, n, gi.queue_frames);
+    CHECK(ainr_get_graph_info(&cfg, &gi) == AINR_OK && gi.queue_frames == 0,
+          "%d Hz N %d: queue_frames %d, want 0 (L + D)", r->sr, n, gi.queue_frames);
     out->queue = gi.queue_frames;
     out->pcm = freq ? NULL : (int16_t *)calloc((size_t)hop * (size_t)total_n * BLOCKS, sizeof(int16_t));
     out->spec = freq ? (float *)calloc((size_t)nb * 2u * (size_t)total_n * BLOCKS, sizeof(float)) : NULL;

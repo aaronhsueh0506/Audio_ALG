@@ -5,11 +5,11 @@
  *
  *   dump_work <sr> <fft> <hop_in> [family]        family 0 PCM (default), 1 _freq
  *     rc <int>                                    status of ainr_get_mem_size*() / ainr_init*() / the
- *                                                 preprocess calls (a refused config prints this line only)
+ *                                                 preprocess calls (a refused config, AINR_ERR_NO_GRAPH among
+ *                                                 them, prints this line only)
  *     info queue <int>                            dfn2_prepost_latency_frames() of the grid; equal to
- *                                                 AinrGraphInfo.queue_frames when there is a graph (else exit 3)
+ *                                                 AinrGraphInfo.queue_frames (else exit 3)
  *     info mask_lookahead <int>                   the grid's mask_lookahead
- *     graph <int>                                 ainr_get_graph_info() status (0, or AINR_ERR_NO_GRAPH)
  *     counts inputs <int> outputs <int>           StreamWork input_count / output_count
  *     in <i> <b> <c> <h> <w> <elements>           StreamWork.inputs[i], signal inputs only
  *     out <i> <b> <c> <h> <w> <elements>          StreamWork.outputs[i], heads only
@@ -86,9 +86,7 @@ int main(int argc, char **argv) {
     } else {
         printf("info queue %d\n", dfn2_prepost_latency_frames(&grid));
         printf("info mask_lookahead %d\n", grid.mask_lookahead);
-        i = ainr_get_graph_info(&cfg, &gi);
-        printf("graph %d\n", i);
-        if (i == AINR_OK && gi.queue_frames != dfn2_prepost_latency_frames(&grid)) rc = 3;
+        if (ainr_get_graph_info(&cfg, &gi) != AINR_OK || gi.queue_frames != dfn2_prepost_latency_frames(&grid)) rc = 3;
     }
     if (rc == 0) {
         printf("counts inputs %d outputs %d\n", work.input_count, work.output_count);

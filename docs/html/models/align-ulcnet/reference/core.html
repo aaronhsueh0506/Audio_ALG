@@ -58,7 +58,7 @@
 <div class="note">前後端固定在 host，GRU hidden 固定併成單一 <code>h_gru</code>，除 <code>--frames-per-call</code> 外沒有 layout 旗標。C 端把 state 清零（reset 或拒絕一幀）時，定點 accelerator 自己的
 state 緩衝不會跟著變，所以板端 sample 要追蹤 <code>ulcnet_prepost_state_generation()</code>（見下節），
 值一變就把 state 緩衝清成零。第一個 hop 的 state 全為 0（reset 值）。定點 state 埠的輸入與輸出兩端 <code>zero_point</code> 都必須是 0，清零才等於量化後的 0；
-sample 端的埠檢查（<code>stream_check_ports()</code>）在第一次送件前以 <code>STREAM_PORT_ERR_STATE_ZERO_POINT</code>（-110）拒絕不符的 graph；float 的 state 清零同樣是填位元組 0，與 <code>FLOAT_IN</code>／<code>FLOAT_OUT</code> 無關。</div>
+sample 的 <code>state_ports_guard</code> 在第一次送件前拒絕不符的 graph；float 的 state 清零同樣是填位元組 0，與 <code>FLOAT_IN</code>／<code>FLOAT_OUT</code> 無關。</div>
 
 <h2 id="section-3">Block diagram</h2>
 <pre>mic ────────┐                          far ──────────────┐

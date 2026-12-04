@@ -1,5 +1,4 @@
-/* Test helpers over a StreamWiring: a SUBMIT block shaped like its signals and heads, port-by-port equality, and
- * name equality (a library's copy of a table string need not share the test's address). */
+/* Test helpers over a StreamWiring: a SUBMIT block shaped like its signals and heads, and port-by-port equality. */
 
 #ifndef STREAM_TEST_WORK_H
 #define STREAM_TEST_WORK_H
@@ -44,12 +43,6 @@ static inline int stream_test_same_wiring(const StreamWiring *a, const StreamWir
     for (i = 0; i < STREAM_MAX_IN_PORTS; ++i) if (!stream_test_same_port(&a->inputs[i], &b->inputs[i])) return 0;
     for (i = 0; i < STREAM_MAX_OUT_PORTS; ++i) if (!stream_test_same_port(&a->outputs[i], &b->outputs[i])) return 0;
     return 1;
-}
-
-/* 1 when both names are non-NULL and equal. */
-static inline int stream_test_same_str(const char *a, const char *b)
-{
-    return a && b && strcmp(a, b) == 0;
 }
 
 #endif /* STREAM_TEST_WORK_H */

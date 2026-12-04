@@ -30,7 +30,7 @@ that runs N STFT frames per call. The graph and every recorded tensor carry N
 frames and --frames counts calls, so `--frames 2048 --frames-per-call 4`
 records 8192 frames. The library's graph rows (`aiaec_get_graph_info()`) register N = 1 at 16 kHz / FFT 256,
 N = 1 and 4 at 16 kHz / FFT 512 and N = 1 and 2 at 48 kHz / FFT 1024
-(`stream/aiaec/graph_io_*.h`); another N exports but gets `AIAEC_ERR_NO_GRAPH`, so no board sample binds it.
+(`stream/aiaec/graph_io_*.h`); every library entry (`aiaec_get_mem_size`, `aiaec_get_graph_info`, `aiaec_init`) refuses another N in 1..64 with `AIAEC_ERR_NO_GRAPH`; such an N still exports, but no board sample binds it.
 A file's short last block is dropped, except for Align-ULCNet with --events,
 which keeps it zero-completed.
 

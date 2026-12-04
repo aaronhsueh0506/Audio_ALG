@@ -9,17 +9,17 @@ ONNX names are read here, on the exporter side only), and at the registered cata
 1024) for the work-view check against ``make -C stream/ainr work-dumper``, which runs a real preprocess for each
 registered row, built once per model (``EXTRA_CFLAGS=-DAINR_TEST_MODEL_ID=<AINR_MODEL_ID_*>``): the full model, the lite
 one and the mask_lookahead 0 model (32 kHz / 512 at N 1 and 4, 48 kHz / 1024 at N 1 and 2, 16 kHz / 256 at N 1 and 8),
-all from the one archive. The library accepts any N up to 64 at a grid it knows; which N has a graph
-is its table, so an N without a row is accepted by the dumper (rc 0), absent from the graph-io dumper's rows and
-AINR_ERR_NO_GRAPH (-11) in the graph info, and N = 65 is the library's refusal (-6). Set AINR_PIN_DUMPERS to
-``<full dumper><pathsep><lite dumper>[<pathsep><mask_lookahead 0 dumper>]`` to compare other builds (the mutation
-check of this test).
+all from the one archive. Which N has a graph is the library's table: an N without a row is refused by every entry
+(AINR_ERR_NO_GRAPH, -11) and absent from the graph-io dumper's rows, and N = 65 is the library's refusal (-6). Set
+AINR_PIN_DUMPERS to ``<full dumper><pathsep><lite dumper>[<pathsep><mask_lookahead 0 dumper>]`` to compare other builds
+(the mutation check of this test).
 
 The DFN2 rows (stream/ainr/graph_io_dfn2.h) are pinned here as well: every row printed by
 ``make -C stream/ainr graph-io-dumper`` (set AINR_GRAPH_IO_DUMPER to compare another build) is compared with a fresh
-export at the production model dimensions: layout version, port counts and order, every input and output shape, the
-state shapes at both ends, the state output name ``<input>_out``, the mask_lookahead, the graph file and ERB file
-names, and the row set itself (a row id is ``dfn2_<full|lite>_<sr>_<fft>_n<N>_l<mask_lookahead>``).
+export at the production model dimensions: layout version (the library's, which the export metadata must carry), port
+counts and order, every input and output shape, the state shapes at both ends, the state output name ``<input>_out``,
+and the row set itself (a row id is ``dfn2_<full|lite>_<sr>_<fft>_n<N>``). The full rows serve both full models, so a
+48 kHz row is compared with the mask_lookahead 1 and the mask_lookahead 0 export.
 """
 
 import os
@@ -133,8 +133,6 @@ def run_work_dumper(path, sr, fft, hop_in, family=0):
             dump['rc'] = int(fields[1])
         elif fields[0] == 'info':
             dump['queue' if fields[1] == 'queue' else 'mask_lookahead'] = int(fields[2])
-        elif fields[0] == 'graph':
-            dump['graph'] = int(fields[1])
         elif fields[0] == 'counts':
             dump['counts'] = (int(fields[2]), int(fields[4]))
         elif fields[0] in ('in', 'out'):
@@ -205,24 +203,22 @@ def test_l0_library_work_views_are_the_exported_signals_and_heads(export, tmp_pa
 AINR_ERR_NO_GRAPH = -11
 
 
-def _row_key(lite, sr, fft, n, mask_lookahead):
-    return 'dfn2_%s_%d_%d_n%d_l%d' % ('lite' if lite else 'full', sr, fft, n, mask_lookahead)
+def _row_key(lite, sr, fft, n):
+    return 'dfn2_%s_%d_%d_n%d' % ('lite' if lite else 'full', sr, fft, n)
 
 
 def test_the_l0_customer_arithmetic(work_dumpers, graph_io_rows):
-    """The mask_lookahead 0 model: N = hop_in / (fft / 2) at every grid, any N up to 64 accepted (an N without a graph
-    row inits, and ainr_get_graph_info() refuses it with AINR_ERR_NO_GRAPH), N = 65 refused."""
+    """The mask_lookahead 0 model: N = hop_in / (fft / 2) at every grid; an N without a graph row is refused with
+    AINR_ERR_NO_GRAPH, N = 65 with AINR_ERR_FRAMES_PER_CALL."""
     l0 = work_dumpers['l0']
     for sr, fft, hop_in, n in ((16000, 256, 1024, 8), (32000, 512, 1024, 4), (48000, 1024, 1024, 2), (48000, 1024, 512, 1)):
         dump = run_work_dumper(l0, sr, fft, hop_in)
         assert dump['rc'] == 0 and dump['in'][0][0][2] == n + 2 and dump['out'][0][0][2] == n
-        assert dump['mask_lookahead'] == 0 and dump['queue'] == 0 and dump['graph'] == 0
-        assert _row_key(False, sr, fft, n, dump['mask_lookahead']) in graph_io_rows
-    for sr, fft, n in ((32000, 512, 3), (48000, 1024, 4), (16000, 256, 2)):   # accepted, no graph row
-        dump = run_work_dumper(l0, sr, fft, n * (fft // 2))
-        assert dump['rc'] == 0 and dump['in'][0][0][2] == n + 2 and dump['out'][0][0][2] == n
-        assert _row_key(False, sr, fft, n, dump['mask_lookahead']) not in graph_io_rows
-        assert dump['graph'] == AINR_ERR_NO_GRAPH
+        assert dump['mask_lookahead'] == 0 and dump['queue'] == 0
+        assert _row_key(False, sr, fft, n) in graph_io_rows
+    for sr, fft, n in ((32000, 512, 3), (48000, 1024, 4), (16000, 256, 2)):   # no graph row: refused
+        assert run_work_dumper(l0, sr, fft, n * (fft // 2))['rc'] == AINR_ERR_NO_GRAPH
+        assert _row_key(False, sr, fft, n) not in graph_io_rows
     assert run_work_dumper(l0, 32000, 512, 65 * 256)['rc'] == -6   # N = 65: AINR_ERR_FRAMES_PER_CALL
     assert run_work_dumper(l0, 32000, 512, 100)['rc'] == -4        # AINR_ERR_IN_HOP
     assert run_work_dumper(l0, 44100, 512, 256)['rc'] == -3        # AINR_ERR_GRID
@@ -230,32 +226,28 @@ def test_the_l0_customer_arithmetic(work_dumpers, graph_io_rows):
 
 def test_the_customer_arithmetic_picks_the_exported_n(work_dumpers, graph_io_rows):
     """N = hop_in / (fft / 2) at any mask_lookahead; the time axis of the signals is N + 2 and of the heads N; a
-    config with no graph row is accepted by the library (rc 0), absent from the table and AINR_ERR_NO_GRAPH in the graph
-    info; N = 65 is refused."""
+    config with no graph row is absent from the table and refused with AINR_ERR_NO_GRAPH; N = 65 is refused."""
     full, lite = work_dumpers[False], work_dumpers[True]
     for sr, fft, hop_in, n in ((16000, 256, 128, 1), (16000, 256, 1024, 8), (48000, 1024, 512, 1), (48000, 1024, 1024, 2)):
         dump = run_work_dumper(full, sr, fft, hop_in)
         assert dump['rc'] == 0 and dump['in'][0][0][2] == n + 2 and dump['out'][0][0][2] == n
-        assert _row_key(False, sr, fft, n, dump['mask_lookahead']) in graph_io_rows and dump['graph'] == 0
-    for sr, fft, n in ((16000, 256, 2), (48000, 1024, 4)):   # accepted, no graph row
-        dump = run_work_dumper(full, sr, fft, n * (fft // 2))
-        assert dump['rc'] == 0 and dump['in'][0][0][2] == n + 2 and dump['out'][0][0][2] == n
-        assert _row_key(False, sr, fft, n, dump['mask_lookahead']) not in graph_io_rows
-        assert dump['graph'] == AINR_ERR_NO_GRAPH
+        assert _row_key(False, sr, fft, n) in graph_io_rows
+    for sr, fft, n in ((16000, 256, 2), (48000, 1024, 4)):   # no graph row: refused
+        assert run_work_dumper(full, sr, fft, n * (fft // 2))['rc'] == AINR_ERR_NO_GRAPH
+        assert _row_key(False, sr, fft, n) not in graph_io_rows
     assert run_work_dumper(full, 16000, 256, 65 * 128)['rc'] == -6   # N = 65: AINR_ERR_FRAMES_PER_CALL
     assert run_work_dumper(full, 16000, 256, 100)['rc'] == -4       # AINR_ERR_IN_HOP
     assert run_work_dumper(full, 16000, 512, 256)['rc'] == -3       # AINR_ERR_GRID
     assert run_work_dumper(lite, 16000, 256, 128)['rc'] == -3       # lite has only 48 kHz / 1024
-    dump = run_work_dumper(lite, 48000, 1024, 3 * 512)               # lite N = 3: accepted, no row
-    assert dump['rc'] == 0 and _row_key(True, 48000, 1024, 3, dump['mask_lookahead']) not in graph_io_rows
-    assert dump['graph'] == AINR_ERR_NO_GRAPH
+    assert run_work_dumper(lite, 48000, 1024, 3 * 512)['rc'] == AINR_ERR_NO_GRAPH   # lite N = 3: no row
+    assert _row_key(True, 48000, 1024, 3) not in graph_io_rows
 
 
 # ---- the graph rows (stream/ainr/graph_io_dfn2.h) against a fresh export at the production dimensions ----
 
-# (row id, mask_only, sr, fft, n_erb, mask_lookahead, df_lookahead, N): the rows of the header, spelled out here from
-# the exporter's arguments, never from the header. The 48 kHz N = 1 and N = 2 graphs exist for mask_lookahead 1 and 0;
-# the shapes do not depend on the lookahead pair, so the two rows of an N share one shape and differ in file and key.
+# (export id, mask_only, sr, fft, n_erb, mask_lookahead, df_lookahead, N): the exports the header's rows are compared
+# with, spelled out here from the exporter's arguments, never from the header. The 48 kHz N = 1 and N = 2 graphs exist
+# for mask_lookahead 1 and 0; the shapes do not depend on the lookahead pair, so both exports meet one full row.
 GRAPH_IO_CASES = [
     ('dfn2_full_16000_256_n1_l0', False, 16000, 256, 24, 0, 0, 1),
     ('dfn2_full_16000_256_n8_l0', False, 16000, 256, 24, 0, 0, 8),
@@ -269,11 +261,9 @@ GRAPH_IO_CASES = [
 ]
 
 
-def _graph_file(mask_only, sr, mask_la, n):
-    """dfn2[_l0|_lite]/nvt_model_<sr/1000>k_n<N>.bin: the mask_lookahead 0 model has its own directory except at 16 kHz,
-    whose graphs it shares with the full model."""
-    tag = '_lite' if mask_only else '_l0' if mask_la == 0 and sr != 16000 else ''
-    return 'dfn2%s/nvt_model_%dk_n%d.bin' % (tag, sr // 1000, n)
+def _case_row(case):
+    _eid, mask_only, sr, fft, _n_erb, _mla, _dla, n = case
+    return _row_key(mask_only, sr, fft, n)
 
 
 @pytest.fixture(scope='module')
@@ -290,8 +280,7 @@ def graph_io_dumper():
 
 @pytest.fixture(scope='module')
 def graph_io_rows(graph_io_dumper):
-    """row id -> {'layout', 'counts' (signals, heads, inputs, outputs), 'mask_lookahead', 'file', 'erb_file', 'in',
-    'out'} as the header's rows expand."""
+    """row id -> {'layout', 'counts' (signals, heads, inputs, outputs), 'in', 'out'} as the header's rows expand."""
     rows = {}
     current = None
     text = subprocess.run([graph_io_dumper], check=True, capture_output=True, text=True).stdout
@@ -301,8 +290,6 @@ def graph_io_rows(graph_io_dumper):
             current = {'layout': int(fields[3]), 'counts': tuple(int(v) for v in fields[5:9]), 'in': [], 'out': []}
             assert fields[1] not in rows, 'duplicate row ' + fields[1]
             rows[fields[1]] = current
-        elif fields[0] == 'file':
-            current['mask_lookahead'], current['file'], current['erb_file'] = int(fields[1]), fields[2], fields[3]
         else:
             kind, index, b, c, h, w, elements = fields
             assert int(index) == len(current[kind])
@@ -338,15 +325,13 @@ def graph_io_exports(export, tmp_path_factory):
 
 
 def test_the_sample_rows_are_exactly_the_registered_rows(graph_io_rows):
-    assert sorted(graph_io_rows) == sorted(case[0] for case in GRAPH_IO_CASES)
-    files = [row['file'] for row in graph_io_rows.values()]
-    assert len(set(files)) == len(files), 'two rows share a graph file'
+    assert sorted(graph_io_rows) == sorted({_case_row(case) for case in GRAPH_IO_CASES})
 
 
 @pytest.mark.parametrize('case', GRAPH_IO_CASES, ids=[case[0] for case in GRAPH_IO_CASES])
 def test_sample_row_equals_a_fresh_export(case, graph_io_rows, graph_io_exports):
-    rid, mask_only, sr, fft, n_erb, mask_la, _dla, n = case
-    row = graph_io_rows[rid]
+    _eid, mask_only, _sr, _fft, _n_erb, _mla, _dla, n = case
+    row = graph_io_rows[_case_row(case)]
     graph, metadata = graph_io_exports[case]
     in_names = [v.name for v in graph.input]
     out_names = [v.name for v in graph.output]
@@ -356,9 +341,6 @@ def test_sample_row_equals_a_fresh_export(case, graph_io_rows, graph_io_exports)
     states = ['h_gru'] if mask_only else ['h_gru', 'df_convp_history']
 
     assert row['layout'] == metadata['state_layout_version']
-    assert row['mask_lookahead'] == mask_la
-    assert row['file'] == _graph_file(mask_only, sr, mask_la, n)
-    assert row['erb_file'] == 'fb_%d_%d.bin' % (sr, n_erb)
     assert in_names == SIGNALS + states and out_names == heads + [name + '_out' for name in states]
     assert row['counts'] == (len(SIGNALS), len(heads), len(in_names), len(out_names))
     assert row['in'] == shapes_in, 'input shapes (signals, then states) differ from the exported graph'

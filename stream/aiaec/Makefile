@@ -129,7 +129,7 @@ define RUN_PER_MODEL
 	done
 endef
 
-# test_aiaec_catalog: refusal order, the N values with no graph row (accepted by the library), and the registered
+# test_aiaec_catalog: refusal order (an N in range without a graph row is AIAEC_ERR_NO_GRAPH), and the registered
 # rows (both models: 16k/256 N=1, 16k/512 N=1 and N=4, 48k/1024 N=1 and N=2).
 test-aiaec-catalog: $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,test_aiaec_catalog,)
@@ -168,7 +168,7 @@ test-aiaec-model-id: $(TEST_DEPS) | _cfg_guard
 test-aiaec-graph-io: $(TEST_DEPS) tests/test_aiaec_graph_io.c graph_io_deepvqes.h graph_io_alignulcnet.h ../common/graph_io.h | _cfg_guard
 	$(call RUN_PER_MODEL,test_aiaec_graph_io,,../common/stream_check.c)
 
-# graph-io-dumper: tests/dump_graph_io.c prints the rows of both graph tables and their layout constants;
+# graph-io-dumper: tests/dump_graph_io.c prints the rows of both graph tables with the libraries' layout versions;
 # AIAEC/tests/test_aiaec_bind_info_pin.py compares them with a fresh export. Prints the binary path.
 $(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_deepvqes.h graph_io_alignulcnet.h ../common/graph_io.h ../common/stream_run.h | _cfg_guard
 	$(CC) $(CFLAGS) tests/dump_graph_io.c -lm -o "$@"

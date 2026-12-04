@@ -14,7 +14,7 @@
  *     frame_reset <v0> ... <vN-1>         Align-ULCNet at N > 1 only: the last signal's N control values
  *
  * Only the signal and head views a sample binds are printed: the graph's recurrent-state ports are not part of
- * StreamWork, and the library has no record of them. N and hop_in are not printed: they are the arguments. */
+ * StreamWork (the graph rows hold them, see dump_graph_io.c). N and hop_in are not printed: they are the arguments. */
 
 #include <stdio.h>
 #include <stdlib.h>

@@ -38,7 +38,7 @@ static void run_model(int model_id, const char *name) {
     rc = aiaec_get_mem_size(&cfg, &req);
     if (rc != AIAEC_OK) { FAIL("%s 16kHz/256/N=1 row: rc=%d (%s)", name, rc, aiaec_status_text(rc)); return; }
     rc = aiaec_get_graph_info(&cfg, &gi);
-    if (rc != AIAEC_OK || !gi.file || gi.frames != 1 || gi.model_id != model_id || gi.ports.signal_in_count < 1) {
+    if (rc != AIAEC_OK || gi.frames != 1 || gi.model_id != model_id || gi.ports.signal_in_count < 1) {
         FAIL("%s row graph info rc=%d (%s)", name, rc, aiaec_status_text(rc));
         return;
     }
@@ -71,7 +71,8 @@ static void run_model(int model_id, const char *name) {
             aiaec_postprocess(ctx, 0, out) != AIAEC_OK)
             FAIL("%s row block round trip", name);
         else
-            printf("link_only_aiaec: %s 16kHz/256/N=1 row constructs and runs a block (%s)\n", name, gi.file);
+            printf("link_only_aiaec: %s 16kHz/256/N=1 row constructs and runs a block (%d inputs, %d outputs)\n", name,
+                   gi.ports.input_count, gi.ports.output_count);
     }
     if (aiaec_init_freq(&cfg, pool_f, (size_t)rf.bytes, &cf) != AIAEC_OK)
         FAIL("%s row _freq entries", name);

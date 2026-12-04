@@ -111,7 +111,7 @@ static int run_round_trip(void) {
     cfg.model_id = EXPECT_MODEL_ID;
 
     if (ainr_get_mem_size(&cfg, &req) != AINR_OK) { fprintf(stderr, "ainr_get_mem_size fail\n"); return 1; }
-    if (ainr_get_graph_info(&cfg, &gi) != AINR_OK || !gi.file || !gi.erb_file || gi.frames != 1 ||
+    if (ainr_get_graph_info(&cfg, &gi) != AINR_OK || gi.frames != 1 ||
         gi.n_bins != EXPECT_N_BINS || gi.n_erb != EXPECT_N_ERB || gi.queue_frames != EXPECT_QUEUE ||
         gi.ports.signal_in_count != EXPECT_INPUT_COUNT || gi.ports.head_out_count != EXPECT_OUTPUT_COUNT) {
         fprintf(stderr, "ainr_get_graph_info: not this model's graph\n");

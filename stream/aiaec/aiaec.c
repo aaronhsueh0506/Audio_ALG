@@ -1,7 +1,7 @@
 /* aiaec.h implementation: a block-level (hop_in samples per call) wrapper over deepvqe_stream's and
- * ulcnet_stream's packet APIs (N model hops per call). The catalog below is the only place that knows which
- * (model, sample_rate, n_fft) grids exist; graph_io_<model>.h holds which (grid, N) has a graph and its ports, which
- * aiaec_get_graph_info() reports. Opening the file and moving tensors are the sample's.
+ * ulcnet_stream's packet APIs (N model hops per call). graph_io_<model>.h is the only place that knows the model's grids
+ * (a (sample_rate, n_fft) with a row) and which N of a grid has a graph, with its ports: every entry refuses an N without
+ * one, and aiaec_get_graph_info() reports the ports. Opening the graph and moving tensors are the sample's.
  *
  * One archive holds both models; cfg->model_id (AIAEC_MODEL_ID_*) picks the one a context runs, and every entry refuses
  * AIAEC_MODEL_ID_NONE or an unknown value with AIAEC_ERR_MODEL_ID before anything else. */
@@ -23,15 +23,18 @@
 
 /* The per-model facts: the input kind, the model stream's frames_per_call range and its graph table. */
 typedef struct AiaecModelInfo {
-    int            model_id;
-    AiaecInputKind input_kind;
-    int            max_frames_per_call;
-    int          (*graph_find)(int sr, int fft, int n, GraphIoConfig *g);
+    int               model_id;
+    AiaecInputKind    input_kind;
+    int               max_frames_per_call;
+    const GraphIoRow *rows;
+    int               row_count;
 } AiaecModelInfo;
 
 static const AiaecModelInfo AIAEC_MODELS[] = {
-    { AIAEC_MODEL_ID_E2E,    AIAEC_INPUT_MIC_FAR,      DEEPVQE_MODEL_MAX_FRAMES_PER_CALL,   graph_io_deepvqes_find },
-    { AIAEC_MODEL_ID_HYBRID, AIAEC_INPUT_RESIDUAL_FAR, ULCNET_MODEL_IO_MAX_FRAMES_PER_CALL, graph_io_alignulcnet_find },
+    { AIAEC_MODEL_ID_E2E,    AIAEC_INPUT_MIC_FAR,      DEEPVQE_MODEL_MAX_FRAMES_PER_CALL,
+      GRAPH_IO_DEEPVQES_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DEEPVQES_ROWS) },
+    { AIAEC_MODEL_ID_HYBRID, AIAEC_INPUT_RESIDUAL_FAR, ULCNET_MODEL_IO_MAX_FRAMES_PER_CALL,
+      GRAPH_IO_ALIGNULCNET_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_ALIGNULCNET_ROWS) },
 };
 #define AIAEC_MODEL_ROWS ((int)(sizeof(AIAEC_MODELS) / sizeof(AIAEC_MODELS[0])))
 
@@ -44,23 +47,8 @@ static const AiaecModelInfo *aiaec_model_find(int model_id)
     return (const AiaecModelInfo *)0;
 }
 
-typedef struct AiaecModelEntry {
-    int model_id;
-    int sample_rate, n_fft;
-} AiaecModelEntry;
-
 /* Physical delay span of every grid; D = ceil(0.5 s * sample_rate / hop): 32 at hop 256, 63 at hop 128, 47 at 48 kHz. */
 #define AIAEC_MAX_DELAY_SECONDS 0.5f
-
-static const AiaecModelEntry AIAEC_CATALOG[] = {
-    { AIAEC_MODEL_ID_E2E,    16000, 256 },
-    { AIAEC_MODEL_ID_E2E,    16000, 512 },
-    { AIAEC_MODEL_ID_E2E,    48000, 1024 },
-    { AIAEC_MODEL_ID_HYBRID, 16000, 256 },
-    { AIAEC_MODEL_ID_HYBRID, 16000, 512 },
-    { AIAEC_MODEL_ID_HYBRID, 48000, 1024 },
-};
-#define AIAEC_CATALOG_ROWS ((int)(sizeof(AIAEC_CATALOG) / sizeof(AIAEC_CATALOG[0])))
 
 /* ---------------------------------------------------------------------------------------------
  * Context
@@ -92,10 +80,10 @@ typedef struct AiaecCore {
 struct AiaecCtx { AiaecCore core; };
 struct AiaecFreqCtx { AiaecCore core; };
 
-/* A configuration resolved for one family: its model and catalog row, N, the model's grid and the pool sizes. */
+/* A configuration resolved for one family: its model and graph row, N, the model's grid and the pool sizes. */
 typedef struct AiaecPlan {
     const AiaecModelInfo  *model;
-    const AiaecModelEntry *entry;
+    const GraphIoRow      *graph;
     int                    n;
     union {
         DeepVqeGrid deepvqe;
@@ -137,8 +125,9 @@ static int aiaec_layout(AiaecPlan *plan, unsigned char *base, AiaecCore **core_o
     return 0;
 }
 
-/* cfg to its plan for `family`, the checks in aiaec_get_mem_size()'s order: model_id names a model; a (model, sr, fft)
- * row; hop_in a positive multiple of fft / 2; N within the model stream's range; then the grid and the pool sizes. */
+/* cfg to its plan for `family`, the checks in aiaec_get_mem_size()'s order: model_id names a model; a graph row of the
+ * model at (sr, fft), any N; hop_in a positive multiple of fft / 2; N within the model stream's range; a graph for
+ * (sr, fft, N); then the grid and the pool sizes. */
 static int aiaec_plan(const AiaecConfig *cfg, AiaecFamily family, AiaecPlan *plan)
 {
     int i, model_hop, delay_depth;
@@ -148,20 +137,17 @@ static int aiaec_plan(const AiaecConfig *cfg, AiaecFamily family, AiaecPlan *pla
     plan->model = aiaec_model_find(cfg->model_id);
     if (!plan->model) return AIAEC_ERR_MODEL_ID;
 
-    for (i = 0; i < AIAEC_CATALOG_ROWS; ++i) {
-        if (AIAEC_CATALOG[i].model_id == cfg->model_id &&
-            AIAEC_CATALOG[i].sample_rate == cfg->sr && AIAEC_CATALOG[i].n_fft == cfg->fft) {
-            plan->entry = &AIAEC_CATALOG[i];
-            break;
-        }
-    }
-    if (!plan->entry) return AIAEC_ERR_GRID;
+    for (i = 0; i < plan->model->row_count; ++i)
+        if (plan->model->rows[i].sample_rate == cfg->sr && plan->model->rows[i].fft == cfg->fft) break;
+    if (i == plan->model->row_count) return AIAEC_ERR_GRID;
 
     model_hop = cfg->fft / 2;
     if (model_hop <= 0 || cfg->hop_in <= 0 || cfg->hop_in % model_hop != 0) return AIAEC_ERR_IN_HOP;
     plan->n = cfg->hop_in / model_hop;
     if (plan->n > plan->model->max_frames_per_call) return AIAEC_ERR_FRAMES_PER_CALL;
-    delay_depth = (int)ceilf(AIAEC_MAX_DELAY_SECONDS * (float)plan->entry->sample_rate / (float)model_hop);
+    plan->graph = graph_io_find(plan->model->rows, plan->model->row_count, cfg->sr, cfg->fft, plan->n);
+    if (!plan->graph) return AIAEC_ERR_NO_GRAPH;
+    delay_depth = (int)ceilf(AIAEC_MAX_DELAY_SECONDS * (float)cfg->sr / (float)model_hop);
 
     if (cfg->model_id == AIAEC_MODEL_ID_E2E) {
         DeepVqeGridSpec spec;
@@ -169,8 +155,8 @@ static int aiaec_plan(const AiaecConfig *cfg, AiaecFamily family, AiaecPlan *pla
         DeepVqeStreamMemReq sreq;
 
         memset(&spec, 0, sizeof(spec));
-        spec.sample_rate = plan->entry->sample_rate;
-        spec.n_fft = plan->entry->n_fft;
+        spec.sample_rate = cfg->sr;
+        spec.n_fft = cfg->fft;
         spec.delay_depth = delay_depth;
         spec.frames_per_call = plan->n;
         if (deepvqe_grid_make(&plan->grid.deepvqe, &spec) != DEEPVQE_GRID_OK) return AIAEC_ERR_GRID;
@@ -184,8 +170,8 @@ static int aiaec_plan(const AiaecConfig *cfg, AiaecFamily family, AiaecPlan *pla
         UlcnetStreamMemReq ureq;
 
         memset(&spec, 0, sizeof(spec));
-        spec.sample_rate = plan->entry->sample_rate;
-        spec.n_fft = plan->entry->n_fft;
+        spec.sample_rate = cfg->sr;
+        spec.n_fft = cfg->fft;
         spec.delay_depth = delay_depth;
         if (ulcnet_grid_make(&plan->grid.align, &spec) != ULCNET_GRID_OK) return AIAEC_ERR_GRID;
         aiaec_ulcnet_stream_cfg(family, &plan->grid.align, plan->n, &ucfg);
@@ -220,7 +206,7 @@ static int aiaec_core_init(const AiaecConfig *cfg, AiaecFamily family, void *poo
     void *inner_pool = (void *)0;
     int status;
 
-    status = aiaec_plan(cfg, family, &plan);   /* NULL cfg, the model, the grid, hop_in, N: as aiaec_get_mem_size() */
+    status = aiaec_plan(cfg, family, &plan);   /* aiaec_get_mem_size()'s refusals, in its order */
     if (status != AIAEC_OK) return status;
     if (!pool) return AIAEC_ERR_NULL;
     if (pool_bytes < plan.total) return AIAEC_ERR_POOL;
@@ -311,19 +297,16 @@ int aiaec_get_mem_size_freq(const AiaecConfig *cfg, StreamMemReq *req)
 int aiaec_get_graph_info(const AiaecConfig *cfg, AiaecGraphInfo *info)
 {
     AiaecPlan plan;
-    GraphIoConfig g;
     int rc;
 
     if (!info) return AIAEC_ERR_NULL;
     memset(info, 0, sizeof *info);
     rc = aiaec_plan(cfg, AIAEC_FAMILY_PCM, &plan);   /* the sizing call's refusals, in its order */
     if (rc != AIAEC_OK) return rc;
-    if (plan.model->graph_find(cfg->sr, cfg->fft, plan.n, &g) != GRAPH_IO_OK) return AIAEC_ERR_NO_GRAPH;
-    info->file = g.file;
+    if (graph_io_expand(plan.graph, &info->ports) != GRAPH_IO_OK) return AIAEC_ERR_NO_GRAPH;
     info->model_id = cfg->model_id;
     info->frames = plan.n;
     info->input_kind = plan.model->input_kind;
-    info->ports = g.wiring;
     return AIAEC_OK;
 }
 
@@ -568,7 +551,7 @@ const char *aiaec_status_text(int code)
     case AIAEC_OK: return "ok";
     case AIAEC_ERR_NULL: return "null argument";
     case AIAEC_ERR_MODEL_ID: return "model_id is AIAEC_MODEL_ID_NONE or no model of this library";
-    case AIAEC_ERR_GRID: return "no catalog entry for (model, sr, fft)";
+    case AIAEC_ERR_GRID: return "no grid of the model at (sr, fft)";
     case AIAEC_ERR_IN_HOP: return "hop_in is not a positive multiple of model_hop";
     case AIAEC_ERR_FRAMES_PER_CALL: return "frames per call (hop_in / model_hop) outside the model stream's range";
     case AIAEC_ERR_POOL: return "pool too small or misaligned";

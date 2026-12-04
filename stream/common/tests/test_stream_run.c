@@ -25,12 +25,10 @@ static void test_constants(void)
     CHECK(not_started == 0x4E53 && not_started > 0, "NOT_STARTED is the positive 0x4E53 (got %d)", not_started);
     for (i = 0; i < sizeof plausible / sizeof plausible[0]; ++i)
         CHECK(not_started != plausible[i], "NOT_STARTED collides with %d", plausible[i]);
-    CHECK(not_started != GRAPH_IO_ERR_NULL && not_started != GRAPH_IO_ERR_INDEX &&
+    CHECK(not_started != GRAPH_IO_ERR_NULL && not_started != GRAPH_IO_ERR_ROW &&
           STREAM_RUN_FAILED != GRAPH_IO_ERR_NULL, "status values clear of GRAPH_IO_ERR_*");
     CHECK(STREAM_WORK_MAX_INPUTS == 5 && STREAM_WORK_MAX_OUTPUTS == 3, "work capacities %d / %d",
           STREAM_WORK_MAX_INPUTS, STREAM_WORK_MAX_OUTPUTS);
-    CHECK(STREAM_WORK_MAX_INPUTS == GRAPH_IO_MAX_SIGNALS && STREAM_WORK_MAX_OUTPUTS == GRAPH_IO_MAX_HEADS,
-          "work capacities equal the graph_io signal / head tables");
 }
 
 static void test_layout(void)

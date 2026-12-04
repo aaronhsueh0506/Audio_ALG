@@ -1,9 +1,10 @@
 /* AIAEC customer interface. The caller sets {sr, fft, hop_in, model_id}: the model (AIAEC_MODEL_ID_*, one archive
- * holds them all) and the grid; the compiled-in catalog resolves N = hop_in / (fft / 2), the delay depth and the graph.
+ * holds them all) and the grid; the library resolves N = hop_in / (fft / 2), the delay depth and the graph from its
+ * compiled-in graph table.
  * The accelerator (open the graph, move tensors, run, read back) and every file are the sample's:
  *
  *     AiaecConfig cfg = { sr, fft, hop_in, AIAEC_MODEL_ID_E2E };
- *     aiaec_get_mem_size(&cfg, &req);  aiaec_get_graph_info(&cfg, &gi);   // gi.file, gi.ports: the graph to open
+ *     aiaec_get_mem_size(&cfg, &req);  aiaec_get_graph_info(&cfg, &gi);   // gi.ports: the graph's ports
  *     ...allocate...  aiaec_init(&cfg, pool, req.bytes, &ctx);             // no SDK, no file
  *     per block of hop_in samples:
  *         aiaec_preprocess(ctx, &in, &work);        // work.action: SUBMIT or BYPASS
@@ -26,9 +27,9 @@
  *
  * The residual input (AIAEC_INPUT_RESIDUAL_FAR) takes the linear AEC's float residual, the raw far of the same hop and
  * one AiaecAlignEvent per model hop: a pipeline with its own AEC passes them directly; a standalone sample links
- * front/ (libaiaec_front.a) and calls aiaec_front_preprocess(). A configuration with no registered grid or hop_in, or N
- * outside the model stream's range, is refused by aiaec_get_mem_size(), aiaec_get_graph_info() and aiaec_init(); one
- * without a graph by aiaec_get_graph_info(). The PCM (no suffix) and "_freq" families share configuration, catalog and
+ * front/ (libaiaec_front.a) and calls aiaec_front_preprocess(). A configuration with no registered grid or hop_in, N
+ * outside the model stream's range or no graph for its N is refused by aiaec_get_mem_size(), aiaec_get_graph_info() and
+ * aiaec_init(). The PCM (no suffix) and "_freq" families share configuration, graph table and
  * graph; both fill a StreamWork. A context is used from one thread at a time. */
 
 #ifndef AIAEC_H
@@ -152,7 +153,7 @@ enum {
     AIAEC_OK = 0,
     AIAEC_ERR_NULL = -1,
     AIAEC_ERR_MODEL_ID = -2,          /* cfg->model_id is AIAEC_MODEL_ID_NONE or no model of this library */
-    AIAEC_ERR_GRID = -3,              /* no catalog entry for (model, sr, fft) */
+    AIAEC_ERR_GRID = -3,              /* the model has no grid for (sr, fft) */
     AIAEC_ERR_IN_HOP = -4,            /* hop_in is not a positive multiple of model_hop */
     AIAEC_ERR_FRAMES_PER_CALL = -5,   /* N = hop_in / model_hop is outside the model stream's range */
     AIAEC_ERR_POOL = -6,              /* pool too small or misaligned */
@@ -161,7 +162,7 @@ enum {
     AIAEC_ERR_INPUT_SIZE = -9,        /* samples != hop_in, or (residual input) event_count != N (before any state write) */
     AIAEC_ERR_NONFINITE_INPUT = -10,  /* NaN/Inf in an input plane, or a residual PCM sample beyond AIAEC_PCM_LIMIT_BITS
                                        * (before any state write: no block is open, the generation does not move) */
-    AIAEC_ERR_NO_GRAPH = -11          /* the configuration is valid but no graph is registered for it */
+    AIAEC_ERR_NO_GRAPH = -11          /* the model has no graph for (sr, fft, N) */
 };
 
 /* Largest accepted |sample| of the float PCM residual_in and far_in, as IEEE bits: 2^112, so the analysis
@@ -186,11 +187,9 @@ typedef enum AiaecInputKind {
     AIAEC_INPUT_RESIDUAL_FAR = 2
 } AiaecInputKind;
 
-/* The graph a configuration runs: the file to open under the sample's model directory, the model's ID (cfg->model_id,
- * for logs), N, the input kind and the ports in order (StreamWiring; a state port's peer is its other end). The file
- * string is the library's, valid for the program's life. */
+/* The graph a configuration runs: the model's ID (cfg->model_id, for logs), N, the input kind and the ports in order
+ * (StreamWiring; a state port's peer is its other end). */
 typedef struct AiaecGraphInfo {
-    const char     *file;
     int             model_id;
     int             frames;
     AiaecInputKind  input_kind;
@@ -224,11 +223,11 @@ typedef struct AiaecInput {
 typedef struct AiaecCtx AiaecCtx;
 
 /* Exact pool size for cfg: AIAEC_OK (req filled) or an AIAEC_ERR_* (req untouched). Check order: the model, the grid,
- * hop_in divisibility, N within the model stream's range. */
+ * hop_in divisibility, N within the model stream's range, a graph for N. */
 int aiaec_get_mem_size(const AiaecConfig *cfg, StreamMemReq *req);
 
-/* The graph of cfg (either family), before aiaec_init(): AIAEC_OK (info filled), aiaec_get_mem_size()'s refusals in its
- * order, then AIAEC_ERR_NO_GRAPH; info is zeroed on a refusal. */
+/* The graph of cfg (either family), before aiaec_init(): AIAEC_OK (info filled) or aiaec_get_mem_size()'s refusals in
+ * its order; info is zeroed on a refusal. */
 int aiaec_get_graph_info(const AiaecConfig *cfg, AiaecGraphInfo *info);
 
 /* Constructs in caller memory (aligned to req.alignment, pool_bytes >= get_mem_size()): AIAEC_OK with
@@ -250,7 +249,7 @@ int aiaec_preprocess(AiaecCtx *ctx, const AiaecInput *input, StreamWork *work);
 int aiaec_postprocess(AiaecCtx *ctx, int run_status, int16_t *pcm_out);
 
 /* ---------------------------------------------------------------------------------------------
- * _freq family (AiaecFreqInput spectra in, no STFT / ISTFT): the same hop_in, catalog and StreamWork as the
+ * _freq family (AiaecFreqInput spectra in, no STFT / ISTFT): the same hop_in, graph table and StreamWork as the
  * PCM family; the enhanced spectrum comes out.
  * ------------------------------------------------------------------------------------------- */
 

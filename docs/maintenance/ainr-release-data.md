@@ -28,16 +28,16 @@ ID 數值在發布紀錄指定正式值之前是暫定。量化資料夾不是�
 | 同上 | 32000／512 | 28 | 96 | 5 | 0 | 0 | 1、4 |
 | 同上 | 48000／1024 | 32 | 96 | 5 | 0 | 0 | 1、2 |
 
-函式庫接受所選模型（`cfg.model_id`）的 grid 上任何 1..64 的 N（`AINR_ERR_FRAMES_PER_CALL` 只在 N 超過 64 時回）；哪個 N 有 graph 是函式庫內部的 `graph_io_dfn2.h` 表，沒有列的組態由 `ainr_get_graph_info()` 回 `AINR_ERR_NO_GRAPH`（-11），sample 在任何 SDK 呼叫之前拒絕。
+所選模型（`cfg.model_id`）的 grid 上，哪個 N 有 graph 是函式庫內部的 `graph_io_dfn2.h` 表；1..64 內沒有列的 N，`ainr_get_mem_size()`、`ainr_get_graph_info()` 與 `ainr_init()`（PCM 與 `_freq`）都回 `AINR_ERR_NO_GRAPH`（-11），N 超過 64 先回 `AINR_ERR_FRAMES_PER_CALL`。
 
-N>1 在任何 mask lookahead 都可用：full 的 48 kHz／1024 有 N = 1、2 兩列（同一個 checkpoint；第一包的前 M 個 head 屬於串流開始之前的 frame，輸出靜音，加速器的遞迴 state 比 N=1 多看過 M 個 frame），lite 沒有 N>1 的列。mask_lookahead 0 的模型另有一組列：板端以 1024 樣本一塊錄音時 N = 1024／模型 hop（16 kHz 為 8、32 kHz 為 4、48 kHz 為 2），一包是一次 job、沒有額外延遲。這個模型是自己的 id，因為它的 48 kHz／1024 與 mask_lookahead 1 的模型是 shape 相同的不同 graph：graph 表的鍵是 (模型, sr, fft, N, `mask_lookahead`)，`mask_lookahead` 由 `cfg.model_id` 所選的模型決定（不另外出現在 `AinrConfig`，也不在 `AinrGraphInfo`）；其 df lookahead 暫取 0（交付的 graph 才是準）。
+N>1 在任何 mask lookahead 都可用：full 的 48 kHz／1024 有 N = 1、2 兩列（同一個 checkpoint；第一包的前 M 個 head 屬於串流開始之前的 frame，輸出靜音，加速器的遞迴 state 比 N=1 多看過 M 個 frame），lite 沒有 N>1 的列。mask_lookahead 0 的模型另有一組列：板端以 1024 樣本一塊錄音時 N = 1024／模型 hop（16 kHz 為 8、32 kHz 為 4、48 kHz 為 2），一包是一次 job、沒有額外延遲。這個模型是自己的 id，因為它的 48 kHz／1024 與 mask_lookahead 1 的模型是埠完全相同的不同 graph，任何埠比對都分不出；`mask_lookahead` 由 `cfg.model_id` 所選的模型決定（不在 `AinrConfig`，也不在 `AinrGraphInfo`）。graph 列只以 (sr, fft, N) 為鍵，兩個 full 模型共用 `GRAPH_IO_DFN2_ROWS`（形狀與 lookahead 組合無關），lite 用 `GRAPH_IO_DFN2_LITE_ROWS`；其 df lookahead 暫取 0（交付的 graph 才是準）。
 
 ## Graph 與 ERB 檔
 
-- `graph_io_dfn2.h` 的每一列帶 graph 檔在模型目錄下的相對路徑（`AinrGraphInfo.file`）：`dfn2/nvt_model_16k_n1.bin`、`dfn2/nvt_model_16k_n8.bin`、`dfn2/nvt_model_48k_n1.bin`、`dfn2/nvt_model_48k_n2.bin`；mask_lookahead 0 的模型自己的 `dfn2_l0/nvt_model_48k_n1.bin`、`dfn2_l0/nvt_model_48k_n2.bin`、`dfn2_l0/nvt_model_32k_n1.bin`、`dfn2_l0/nvt_model_32k_n4.bin`（其 16 kHz 兩列與 full 同檔）；lite 的 `dfn2_lite/nvt_model_48k_n1.bin`。DeepVQE-S 與 Align-ULCNet 每個模型一個檔（`deepvqes/nvt_model.bin`、`alignulcnet/nvt_model.bin`，見 `graph_io_deepvqes.h`、`graph_io_alignulcnet.h`），開圖後的埠檢查拒絕其他 grid 或 N 的 graph。
-- 檔案路徑與量化資料夾是 sample 的：sample 開 `SAMPLE_MODEL_DIR "/" gi.file`（巨集，預設 `/mnt/sd/audio_model/16x16`）。不同量化放在不同資料夾，檔名相同。
-- ERB 矩陣檔依 `(sr, n_erb)` 命名，與量化無關，形如 `fb_<sr>_<n_erb>.bin`（`ainr_get_graph_info()` 的 `gi.erb_file` 給名稱，連同 `gi.n_bins`、`gi.n_erb`，`ainr_init()` 之前就要）。sample 以 `stream/ainr/ainr_erb_file.h` 的 `ainr_erb_file_load()` 從 `SAMPLE_TABLE_DIR`（預設 `/mnt/sd/audio_model/tables`）讀入，把兩個表指標與 `n_erb = gi.n_erb` 放進 `AinrConfig`。格式見 `docs/html/models/dfn2/reference/grid.html` 的 ERB 一節（`export_erb_matrix.py --format bin` 的 `erb_matrix.bin` 改名）。
-- 登錄的 graph 是否已交付、量化版本是否與該列的 grid 與 N 相符，本庫沒有核對紀錄。full 16 kHz／256／N=8 與 mask_lookahead 0 模型的 32 kHz、48 kHz 各列都只有檔名；交付與是否相符待交付端確認。
+- `graph_io_dfn2.h` 的每一列只描述 graph 的埠（輸入與輸出的 shape、state 數量），不帶檔名；`AinrGraphInfo` 沒有 `file`，函式庫不回報檔名。每支 board sample 對每個模型、grid 與 N 都開同一個平放的檔 `SAMPLE_MODEL_DIR "/nvt_model.bin"`（巨集，預設 `/mnt/sd/audio_model/16x16`；不同量化放在不同資料夾，檔名相同）；放進去的是哪一個 model.bin，由發布端控管，不在本庫。DeepVQE-S 與 Align-ULCNet 同樣開 `nvt_model.bin`（列見 `graph_io_deepvqes.h`、`graph_io_alignulcnet.h`）。
+- graph 與組態不符時，release sample 不做 pre-check：輸入 buffer 依 `gi.ports` 配置並以該 shape 交給加速器，shape 的比對由加速器 SDK 在 `net_set`／`net_proc` 做（比對完整 shape 還是只比 size 未驗證）；兩個 full 模型的 48 kHz graph 埠相同，任何比對都分不出。
+- ERB 矩陣檔依 `(sr, n_erb)` 命名，與量化無關；檔名由 sample 組成 `SAMPLE_TABLE_DIR "/fb_<cfg.sr>_<gi.n_erb>.bin"`（`fb_16000_24.bin`、`fb_32000_28.bin`、`fb_48000_32.bin`；`cfg.sr` 是模型 grid 的取樣率，16 kHz host 上的橋接 sample 用 48000），`gi.n_bins`、`gi.n_erb` 由 `ainr_get_graph_info()` 在 `ainr_init()` 之前給。sample 以 `stream/ainr/ainr_erb_file.h` 的 `ainr_erb_file_load()` 從 `SAMPLE_TABLE_DIR`（預設 `/mnt/sd/audio_model/tables`）讀入並核對檔頭的 `n_bins`、`n_erb`，把兩個表指標與 `n_erb = gi.n_erb` 放進 `AinrConfig`。格式見 `docs/html/models/dfn2/reference/grid.html` 的 ERB 一節（`export_erb_matrix.py --format bin` 的 `erb_matrix.bin` 改名）。
+- 登錄的 graph 是否已交付、量化版本是否與該列的 grid 與 N 相符，本庫沒有核對紀錄。full 16 kHz／256／N=8 與 mask_lookahead 0 模型的 32 kHz、48 kHz 各列都只有 graph 列；交付與是否相符待交付端確認。
 
 ## 驗收入口
 

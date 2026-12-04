@@ -1,9 +1,9 @@
 /* The DFN2 graph rows (stream/ainr/graph_io_dfn2.h) against this build's library and the StreamWork a real preprocess
- * returns: every row's file names, ERB file and grid; for a configuration with a row ainr_get_graph_info() gives exactly
- * that row (file, ERB file, n_bins, n_erb, queue, every port with its peer) and its blocks pass stream_check_work(); a
- * configuration the library accepts without a row is AINR_ERR_NO_GRAPH; every ainr_get_mem_size() refusal comes back
- * from both inits (*ctx NULL) and from ainr_get_graph_info() (info zeroed). Rows against an export:
- * test_dfn2_port_order.py. */
+ * returns: every row expands, has a unique key, follows its grid (N + 2 frame windows, N heads, the grid's n_erb) and is
+ * owned by a model's grid; for a configuration with a row ainr_get_graph_info() gives exactly that row (n_bins, n_erb,
+ * queue, every port with its peer) and its blocks pass stream_check_work(); a grid and N without a row is
+ * AINR_ERR_NO_GRAPH; every ainr_get_mem_size() refusal comes back from both inits (*ctx NULL) and from
+ * ainr_get_graph_info() (info zeroed). Rows against an export: test_dfn2_port_order.py. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -19,23 +19,31 @@
 #include "stream_check.h"
 #include "../../common/tests/stream_test_work.h"
 
-/* The model under test (-DAINR_TEST_MODEL_ID; the Makefile runs all three): its graph table model, the configurations the
- * library accepts in the sweep below (its grids x N 1..8) and the rows it owns. */
+/* The model under test (-DAINR_TEST_MODEL_ID; the Makefile runs all three): its graph table, the other model's, the
+ * configurations of its grids in the sweep below (grids x N 1..8) and the rows it owns. */
 #if AINR_TEST_MODEL_ID == AINR_MODEL_ID_FULL
-#define ROW_MODEL GRAPH_IO_DFN2_FULL
-#define EXPECTED_ACCEPTED 16   /* 2 grids x N 1..8 */
-#define EXPECTED_ROWS 4        /* 16 kHz N 1, 8; 48 kHz mask_lookahead 1 N 1, 2 */
+#define IS_LITE 0
+#define EXPECTED_GRID_CONFIGS 16   /* 2 grids x N 1..8 */
+#define EXPECTED_ROWS 4            /* 16 kHz N 1, 8; 48 kHz N 1, 2 */
 #elif AINR_TEST_MODEL_ID == AINR_MODEL_ID_FULL_L0
-#define ROW_MODEL GRAPH_IO_DFN2_FULL
-#define EXPECTED_ACCEPTED 24   /* 3 grids x N 1..8 */
-#define EXPECTED_ROWS 6        /* 16 kHz N 1, 8; 32 kHz N 1, 4; 48 kHz mask_lookahead 0 N 1, 2 */
+#define IS_LITE 0
+#define EXPECTED_GRID_CONFIGS 24   /* 3 grids x N 1..8 */
+#define EXPECTED_ROWS 6            /* 16 kHz N 1, 8; 32 kHz N 1, 4; 48 kHz N 1, 2 */
 #elif AINR_TEST_MODEL_ID == AINR_MODEL_ID_LITE
-#define ROW_MODEL GRAPH_IO_DFN2_LITE
-#define EXPECTED_ACCEPTED 8    /* 1 grid x N 1..8 */
-#define EXPECTED_ROWS 1        /* 48 kHz mask_lookahead 1 N 1 */
+#define IS_LITE 1
+#define EXPECTED_GRID_CONFIGS 8    /* 1 grid x N 1..8 */
+#define EXPECTED_ROWS 1            /* 48 kHz N 1 */
 #else
 #error "AINR_TEST_MODEL_ID must be AINR_MODEL_ID_FULL, AINR_MODEL_ID_FULL_L0 or AINR_MODEL_ID_LITE"
 #endif
+#if IS_LITE
+#define ROWS GRAPH_IO_DFN2_LITE_ROWS
+#define OTHER_ROWS GRAPH_IO_DFN2_ROWS
+#else
+#define ROWS GRAPH_IO_DFN2_ROWS
+#define OTHER_ROWS GRAPH_IO_DFN2_LITE_ROWS
+#endif
+#define ROW_COUNT GRAPH_IO_ROW_COUNT(ROWS)
 
 static int g_fail;
 #define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); \
@@ -45,13 +53,12 @@ static int info_zeroed(const AinrGraphInfo *gi)
 {
     AinrGraphInfo z;
     memset(&z, 0, sizeof z);
-    return gi->file == NULL && gi->erb_file == NULL && gi->model_id == 0 && gi->frames == 0 && gi->n_bins == 0 &&
-           gi->n_erb == 0 && gi->queue_frames == 0 && stream_test_same_wiring(&gi->ports, &z.ports);
+    return gi->model_id == 0 && gi->frames == 0 && gi->n_bins == 0 && gi->n_erb == 0 && gi->queue_frames == 0 &&
+           stream_test_same_wiring(&gi->ports, &z.ports);
 }
 
-static void compare_work(const char *tag, const GraphIoConfig *gc, const StreamWork *work)
+static void compare_work(const char *tag, const StreamWiring *w, const StreamWork *work)
 {
-    const StreamWiring *w = &gc->wiring;
     int rc;
 
     CHECK(work->action == STREAM_WORK_SUBMIT, "%s action %d", tag, (int)work->action);
@@ -79,6 +86,8 @@ static void check_refusals(const ErbTables *erb)
         { 48000, 1024, 65 * 512 + 1, AINR_ERR_IN_HOP, "hop_in is checked before N" },
         { 48000, 1024, 0, AINR_ERR_IN_HOP, "hop_in 0" },
         { 22000, 333, 65 * 166, AINR_ERR_GRID, "unregistered grid, N = 65" },
+        { 48000, 1024, 4 * 512, AINR_ERR_NO_GRAPH, "48 kHz N = 4 has no graph" },
+        { 48000, 1024, 64 * 512, AINR_ERR_NO_GRAPH, "48 kHz N = 64 has no graph" },
 #if AINR_TEST_MODEL_ID != AINR_MODEL_ID_FULL_L0
         { 32000, 512, 256, AINR_ERR_GRID, "32 kHz is not a grid of this model" },
 #endif
@@ -109,7 +118,7 @@ static void check_refusals(const ErbTables *erb)
 /* One pre call of `family` (0 PCM, 1 _freq) on a fresh init: the blocks without a job (the first mask_lookahead after
  * init at N = 1) must be all-zero BYPASS works that the row refuses; the first block with a job is compared with the row,
  * then the block is closed and the next one compared. */
-static void run_family(const AinrConfig *cfg, int family, int n, const GraphIoConfig *gc, int mask_lookahead,
+static void run_family(const AinrConfig *cfg, int family, int n, const StreamWiring *gw, int mask_lookahead,
                        const char *tag)
 {
     StreamWork work;
@@ -125,7 +134,7 @@ static void run_family(const AinrConfig *cfg, int family, int n, const GraphIoCo
     rc = family == 0 ? ainr_get_mem_size(cfg, &req) : ainr_get_mem_size_freq(cfg, &req);
     CHECK(rc == AINR_OK, "%s mem size %d", tag, rc);
     if (rc != AINR_OK) return;
-    erb = erb_tables(bins, (int)gc->wiring.outputs[0].w, ERB_BAND0);
+    erb = erb_tables(bins, (int)gw->outputs[0].w, ERB_BAND0);
     if (posix_memalign(&pool, req.alignment, (size_t)req.bytes) != 0) exit(2);
     rc = family == 0 ? ainr_init_t(cfg, &erb, pool, (size_t)req.bytes, &pcm)
                      : ainr_init_freq_t(cfg, &erb, pool, (size_t)req.bytes, &freq);
@@ -146,7 +155,7 @@ static void run_family(const AinrConfig *cfg, int family, int n, const GraphIoCo
             CHECK(work.input_count == 0 && work.output_count == 0 && work.state_generation == 0u,
                   "%s BYPASS work is not all zero (%d inputs, %d outputs, generation %u)", tag, work.input_count,
                   work.output_count, work.state_generation);
-            CHECK(stream_check_work(&gc->wiring, &work) != STREAM_PORT_OK, "%s the row accepted a BYPASS work", tag);
+            CHECK(stream_check_work(gw, &work) != STREAM_PORT_OK, "%s the row accepted a BYPASS work", tag);
             rc = family == 0 ? ainr_postprocess(pcm, STREAM_RUN_NOT_STARTED, pcm_in)
                              : ainr_postprocess_freq(freq, STREAM_RUN_NOT_STARTED, out_re, out_im);
             CHECK(rc == AINR_OK, "%s postprocess of a BYPASS block %d", tag, rc);
@@ -154,13 +163,12 @@ static void run_family(const AinrConfig *cfg, int family, int n, const GraphIoCo
         }
         CHECK(bypassed == want_bypassed, "%s %d BYPASS blocks after init, want %d", tag, bypassed, want_bypassed);
         if (rc == AINR_OK) {
-            GraphIoConfig other;
-            int other_model = ROW_MODEL == GRAPH_IO_DFN2_LITE ? GRAPH_IO_DFN2_FULL : GRAPH_IO_DFN2_LITE;
-            compare_work(tag, gc, &work);
+            const GraphIoRow *other = graph_io_find(OTHER_ROWS, GRAPH_IO_ROW_COUNT(OTHER_ROWS), cfg->sr, cfg->fft, n);
+            StreamWiring ow;
+            compare_work(tag, gw, &work);
             /* the other model's row of the same grid must refuse this model's work */
-            if (graph_io_dfn2_find(other_model, cfg->sr, cfg->fft, n, mask_lookahead, &other) == GRAPH_IO_OK)
-                CHECK(stream_check_work(&other.wiring, &work) != STREAM_PORT_OK,
-                      "%s the other model's row accepted this work", tag);
+            if (other && graph_io_expand(other, &ow) == GRAPH_IO_OK)
+                CHECK(stream_check_work(&ow, &work) != STREAM_PORT_OK, "%s the other model's row accepted this work", tag);
             fill_heads(&work);
             rc = family == 0 ? ainr_postprocess(pcm, 0, pcm_in) : ainr_postprocess_freq(freq, 0, out_re, out_im);
             CHECK(rc == AINR_OK, "%s postprocess %d", tag, rc);
@@ -168,71 +176,58 @@ static void run_family(const AinrConfig *cfg, int family, int n, const GraphIoCo
             rc = family == 0 ? ainr_preprocess(pcm, pcm_in, &work)
                              : ainr_preprocess_freq(freq, zeros, zeros, zeros, zeros, &work);
             CHECK(rc == AINR_OK, "%s second preprocess %d", tag, rc);
-            if (rc == AINR_OK) compare_work(tag, gc, &work);
+            if (rc == AINR_OK) compare_work(tag, gw, &work);
         }
     }
     free(pool); free(pcm_in); free(zeros); free(out_re); free(out_im);
     erb_tables_free(&erb);
 }
 
-/* The model ids whose grid table (dfn2_grids.h) has this row's (sr, fft) at the row's mask_lookahead and whose model (mask_only) is
- * the row's: a bitmask over AINR_MODEL_ID_*. */
-static unsigned owners_of(const GraphIoDfn2Row *r)
+/* The model ids whose grid table (dfn2_grids.h) has this row's (sr, fft), with the row's n_erb, in the row's table (lite
+ * or full): a bitmask over AINR_MODEL_ID_*. */
+static unsigned owners_of(const GraphIoRow *r, int lite_table)
 {
     static const int ids[] = { AINR_MODEL_ID_FULL, AINR_MODEL_ID_FULL_L0, AINR_MODEL_ID_LITE };
     unsigned mask = 0;
     size_t i;
     for (i = 0; i < sizeof(ids) / sizeof(ids[0]); ++i) {
-        const DFN2GridSpec *g = dfn2_grids_find(ids[i], r->row.sample_rate, r->row.fft);
-        const int lite = ids[i] == AINR_MODEL_ID_LITE;
-        if (g && g->mask_lookahead == r->mask_lookahead && lite == (r->row.model == GRAPH_IO_DFN2_LITE) &&
-            g->n_erb == (int)r->row.signal[0][3])
-            mask |= 1u << ids[i];
+        const DFN2GridSpec *g = dfn2_grids_find(ids[i], r->sample_rate, r->fft);
+        if (g && g->mask_only == lite_table && g->n_erb == (int)r->input[0][3]) mask |= 1u << ids[i];
     }
     return mask;
 }
 
-static void check_row_table(void)
+/* Every row of one table: expands, its key finds itself, its windows hold N + 2 frames and its heads N, and a model's
+ * grid owns it. */
+static void check_rows(const GraphIoRow *rows, int count, int lite_table)
 {
-    int i, j;
-    for (i = 0; i < GRAPH_IO_DFN2_ROW_COUNT; ++i) {
-        const GraphIoDfn2Row *r = &GRAPH_IO_DFN2_ROWS[i];
-        char want[96];
-        const char *dir = r->row.model == GRAPH_IO_DFN2_LITE ? "dfn2_lite"
-                          : (r->mask_lookahead == 0 && r->row.sample_rate != 16000) ? "dfn2_l0" : "dfn2";
-        GraphIoConfig c;
-
-        snprintf(want, sizeof want, "%s/nvt_model_%dk_n%d.bin", dir, r->row.sample_rate / 1000, r->row.n);
-        CHECK(r->row.file && strcmp(r->row.file, want) == 0, "row %d: file %s, want %s", i, r->row.file ? r->row.file : "(null)", want);
-        CHECK(graph_io_dfn2_row(i, &c) == GRAPH_IO_OK && c.file && strcmp(c.file, r->row.file) == 0, "row %d expands with its file", i);
-        snprintf(want, sizeof want, "fb_%d_%d.bin", r->row.sample_rate, (int)r->row.signal[0][3]);
-        CHECK(r->erb_file && strcmp(r->erb_file, want) == 0, "row %d: erb_file %s, want %s", i, r->erb_file ? r->erb_file : "(null)", want);
-        CHECK(graph_io_dfn2_lookup(r->row.model, r->row.sample_rate, r->row.fft, r->row.n, r->mask_lookahead) == r,
-              "row %d: its key does not find itself (duplicate key)", i);
-        CHECK(owners_of(r) != 0, "row %d (%s): no model's grid owns it", i, r->row.file);
-        for (j = i + 1; j < GRAPH_IO_DFN2_ROW_COUNT; ++j)
-            CHECK(strcmp(r->row.file, GRAPH_IO_DFN2_ROWS[j].row.file) != 0, "rows %d and %d share the file %s", i, j, r->row.file);
+    int i;
+    const char *tag = lite_table ? "lite" : "full";
+    for (i = 0; i < count; ++i) {
+        const GraphIoRow *r = &rows[i];
+        StreamWiring w;
+        const unsigned n = (unsigned)r->frames;
+        CHECK(graph_io_expand(r, &w) == GRAPH_IO_OK, "%s row %d: expand", tag, i);
+        CHECK(graph_io_find(rows, count, r->sample_rate, r->fft, r->frames) == r,
+              "%s row %d: its key does not find itself (duplicate key)", tag, i);
+        CHECK(w.signal_in_count == 2 && w.head_out_count == (lite_table ? 1 : 3) &&
+              w.inputs[0].h == n + 2u && w.inputs[1].h == n + 2u && w.inputs[1].c == 2u && w.outputs[0].h == n &&
+              w.outputs[0].w == w.inputs[0].w && (lite_table || (w.outputs[1].c == n && w.outputs[2].h == n)),
+              "%s row %d (%d Hz N %d): windows of N + 2 frames, heads of N", tag, i, r->sample_rate, r->frames);
+        CHECK(owners_of(r, lite_table) != 0, "%s row %d (%d Hz N %d): no model's grid owns it", tag, i, r->sample_rate,
+              r->frames);
     }
-    CHECK(graph_io_dfn2_row(GRAPH_IO_DFN2_ROW_COUNT, NULL) == GRAPH_IO_ERR_NULL, "row NULL cfg");
 }
 
 int main(void)
 {
     static const int srs[] = { 8000, 16000, 32000, 48000 };
     static const int ffts[] = { 128, 256, 512, 1024, 2048 };
-    int si, fi, n, i, accepted = 0, own_rows = 0, compared = 0, no_row = 0;
+    int si, fi, n, i, grid_configs = 0, own_rows = 0, compared = 0, no_row = 0;
 
-    /* The wiring table and the library name the same graph layouts. */
-    CHECK(GRAPH_IO_DFN2_LAYOUT_FULL == DFN2_MODEL_IO_LAYOUT_VERSION_FULL,
-          "full layout version: table %d, dfn2_model_io.h %d", (int)GRAPH_IO_DFN2_LAYOUT_FULL,
-          (int)DFN2_MODEL_IO_LAYOUT_VERSION_FULL);
-    CHECK(GRAPH_IO_DFN2_LAYOUT_LITE == DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY,
-          "lite layout version: table %d, dfn2_model_io.h %d", (int)GRAPH_IO_DFN2_LAYOUT_LITE,
-          (int)DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY);
-
-    check_row_table();
-    for (i = 0; i < GRAPH_IO_DFN2_ROW_COUNT; ++i)
-        own_rows += (owners_of(&GRAPH_IO_DFN2_ROWS[i]) >> AINR_TEST_MODEL_ID) & 1u;
+    check_rows(GRAPH_IO_DFN2_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_ROWS), 0);
+    check_rows(GRAPH_IO_DFN2_LITE_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_LITE_ROWS), 1);
+    for (i = 0; i < ROW_COUNT; ++i) own_rows += (owners_of(&ROWS[i], IS_LITE) >> AINR_TEST_MODEL_ID) & 1u;
     CHECK(own_rows == EXPECTED_ROWS, "the table has %d rows owned by model %d, expected %d", own_rows,
           (int)AINR_TEST_MODEL_ID, EXPECTED_ROWS);
 
@@ -246,49 +241,38 @@ int main(void)
         AinrConfig cfg = {0};
         cfg.model_id = AINR_TEST_MODEL_ID;
         AinrGraphInfo gi;
-        GraphIoConfig gc;
+        StreamWiring gw;
         StreamMemReq req;
         const DFN2GridSpec *grid;
-        const GraphIoDfn2Row *row;
-        int lib_rc, info_rc, lib_ok, row_ok, row_rc, family;
+        const GraphIoRow *row;
+        int lib_rc, info_rc, lib_ok, family;
 
         cfg.sr = srs[si]; cfg.fft = ffts[fi]; cfg.hop_in = n * (ffts[fi] / 2);
         grid = dfn2_grids_find(AINR_TEST_MODEL_ID, cfg.sr, cfg.fft);
+        row = grid ? graph_io_find(ROWS, ROW_COUNT, cfg.sr, cfg.fft, n) : NULL;
         lib_rc = ainr_get_mem_size(&cfg, &req);
         lib_ok = lib_rc == AINR_OK;
         memset(&gi, 0x5a, sizeof gi);
         info_rc = ainr_get_graph_info(&cfg, &gi);
-        accepted += lib_ok;
-        CHECK(lib_ok == (grid != NULL), "sr %d fft %d N %d: library %s, grid table %s", cfg.sr, cfg.fft, n,
-              lib_ok ? "accepts" : "refuses", grid ? "has the grid" : "has no grid");
-        if (!lib_ok || !grid) {
+        grid_configs += grid != NULL;
+        CHECK(lib_ok == (row != NULL), "sr %d fft %d N %d: library %s, graph table %s", cfg.sr, cfg.fft, n,
+              lib_ok ? "accepts" : "refuses", row ? "has the row" : "has no row");
+        if (!lib_ok) {
             CHECK(info_rc == lib_rc && info_zeroed(&gi), "sr %d fft %d N %d: graph info rc %d, get_mem_size %d", cfg.sr,
                   cfg.fft, n, info_rc, lib_rc);
+            if (grid) {   /* a grid of the model, no graph for N: refused before any accelerator call */
+                CHECK(lib_rc == AINR_ERR_NO_GRAPH, "sr %d fft %d N %d: rc %d, want NO_GRAPH", cfg.sr, cfg.fft, n, lib_rc);
+                ++no_row;
+            }
             continue;
         }
-        row_rc = graph_io_dfn2_find(ROW_MODEL, cfg.sr, cfg.fft, n, grid->mask_lookahead, &gc);
-        row_ok = row_rc == GRAPH_IO_OK;
-        CHECK(row_ok || (gc.n == 0 && gc.wiring.input_count == 0 && gc.file == NULL), "a refused find leaves cfg zeroed");
-        if (!row_ok) {   /* accepted by the library, no graph delivered: refused before any accelerator call */
-            CHECK(row_rc == GRAPH_IO_ERR_NO_ROW, "sr %d fft %d N %d: expected GRAPH_IO_ERR_NO_ROW", cfg.sr, cfg.fft, n);
-            CHECK(info_rc == AINR_ERR_NO_GRAPH && info_zeroed(&gi), "sr %d fft %d N %d: graph info rc %d, want NO_GRAPH",
-                  cfg.sr, cfg.fft, n, info_rc);
-            ++no_row;
-            continue;
-        }
-        row = graph_io_dfn2_lookup(ROW_MODEL, cfg.sr, cfg.fft, n, grid->mask_lookahead);
-        CHECK(info_rc == AINR_OK && row && stream_test_same_str(gi.file, row->row.file) &&
-              stream_test_same_str(gi.erb_file, row->erb_file) && gi.frames == n &&
-              gi.model_id == AINR_TEST_MODEL_ID && gi.n_bins == cfg.fft / 2 + 1 && gi.n_erb == grid->n_erb &&
-              gi.queue_frames == grid->mask_lookahead + grid->df_lookahead && stream_test_same_wiring(&gi.ports, &gc.wiring),
+        CHECK(graph_io_expand(row, &gw) == GRAPH_IO_OK, "sr %d fft %d N %d: expand", cfg.sr, cfg.fft, n);
+        CHECK(info_rc == AINR_OK && gi.frames == n && gi.model_id == AINR_TEST_MODEL_ID && gi.n_bins == cfg.fft / 2 + 1 &&
+              gi.n_erb == grid->n_erb && gi.queue_frames == grid->mask_lookahead + grid->df_lookahead &&
+              stream_test_same_wiring(&gi.ports, &gw),
               "sr %d fft %d N %d: graph info rc %d is not the row", cfg.sr, cfg.fft, n, info_rc);
-        CHECK(gc.model == ROW_MODEL && gc.n == n && gc.sample_rate == cfg.sr && gc.fft == cfg.fft && gc.file,
-              "key echo");
-        CHECK(gc.layout_version == (ROW_MODEL == GRAPH_IO_DFN2_LITE ? DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY
-                                                                    : DFN2_MODEL_IO_LAYOUT_VERSION_FULL),
-              "layout version");
-        CHECK((int)gc.wiring.outputs[0].w == grid->n_erb, "sr %d fft %d N %d: row erb width %u, grid %d", cfg.sr, cfg.fft, n,
-              gc.wiring.outputs[0].w, grid->n_erb);
+        CHECK((int)gw.outputs[0].w == grid->n_erb, "sr %d fft %d N %d: row erb width %u, grid %d", cfg.sr, cfg.fft, n,
+              gw.outputs[0].w, grid->n_erb);
         {   /* the row's state count against the library's (the model's: DFN2Grid.mask_only) at this grid and N */
             DFN2GridSpec gs = *grid;
             DFN2Grid dgrid;
@@ -296,32 +280,26 @@ int main(void)
             gs.frames_per_call = n;
             CHECK(dfn2_grid_make(&dgrid, &gs) == DFN2_GRID_OK && dfn2_model_io_descriptor_default(&dgrid, &desc) == 0,
                   "sr %d fft %d N %d: no descriptor to compare the state count with", cfg.sr, cfg.fft, n);
-            CHECK(gc.wiring.input_count - gc.wiring.signal_in_count == desc.state_tensor_count,
+            CHECK(gw.input_count - gw.signal_in_count == desc.state_tensor_count,
                   "sr %d fft %d N %d: row has %d states, the library %d", cfg.sr, cfg.fft, n,
-                  gc.wiring.input_count - gc.wiring.signal_in_count, desc.state_tensor_count);
+                  gw.input_count - gw.signal_in_count, desc.state_tensor_count);
         }
         for (family = 0; family < 2; ++family) {
             char tag[96];
             snprintf(tag, sizeof tag, "sr %d fft %d N %d family %d", cfg.sr, cfg.fft, n, family);
-            run_family(&cfg, family, n, &gc, grid->mask_lookahead, tag);
+            run_family(&cfg, family, n, &gw, grid->mask_lookahead, tag);
         }
         ++compared;
     }
-    /* the sweep's accepted configurations are exactly the model's grids x N, and every row this model owns was compared */
-    CHECK(accepted == EXPECTED_ACCEPTED, "library accepted %d configs, expected %d", accepted, EXPECTED_ACCEPTED);
-    CHECK(compared == EXPECTED_ROWS, "compared %d rows, expected %d", compared, EXPECTED_ROWS);
-    CHECK(no_row == EXPECTED_ACCEPTED - EXPECTED_ROWS, "%d accepted configs without a row, expected %d", no_row,
-          EXPECTED_ACCEPTED - EXPECTED_ROWS);
-    /* the model switch: a model with no row at a grid is refused, an unknown model id is refused */
-    {
-        GraphIoConfig c;
-        CHECK(graph_io_dfn2_find(GRAPH_IO_DFN2_LITE, 16000, 256, 1, 0, &c) == GRAPH_IO_ERR_NO_ROW, "lite has no 16 kHz row");
-        CHECK(graph_io_dfn2_find(GRAPH_IO_DEEPVQES, 16000, 256, 1, 0, &c) == GRAPH_IO_ERR_NO_ROW, "foreign model");
-        CHECK(graph_io_dfn2_find(GRAPH_IO_DFN2_FULL, 16000, 256, 1, 0, NULL) == GRAPH_IO_ERR_NULL, "NULL cfg");
-        CHECK(graph_io_dfn2_find(GRAPH_IO_DFN2_FULL, 16000, 256, 2, 0, &c) == GRAPH_IO_ERR_NO_ROW, "16 kHz N = 2 has no row");
-        CHECK(graph_io_dfn2_find(GRAPH_IO_DFN2_FULL, 48000, 1024, 4, 1, &c) == GRAPH_IO_ERR_NO_ROW, "48 kHz N = 4 has no row");
-        CHECK(graph_io_dfn2_find(GRAPH_IO_DFN2_FULL, 48000, 1024, 1, 2, &c) == GRAPH_IO_ERR_NO_ROW, "48 kHz mask_lookahead 2 has no row");
-    }
+    /* the sweep met every grid configuration of the model, accepted exactly its rows and refused the rest */
+    CHECK(grid_configs == EXPECTED_GRID_CONFIGS, "%d grid configs, expected %d", grid_configs, EXPECTED_GRID_CONFIGS);
+    CHECK(compared == EXPECTED_ROWS && no_row == grid_configs - compared, "compared %d, NO_GRAPH %d, expected %d rows",
+          compared, no_row, EXPECTED_ROWS);
+    /* the tables: lite has no 16 kHz row, the full models no 16 kHz N = 2 or 48 kHz N = 4 */
+    CHECK(!graph_io_find(GRAPH_IO_DFN2_LITE_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_LITE_ROWS), 16000, 256, 1),
+          "lite has no 16 kHz row");
+    CHECK(!graph_io_find(GRAPH_IO_DFN2_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_ROWS), 16000, 256, 2), "16 kHz N = 2 has no row");
+    CHECK(!graph_io_find(GRAPH_IO_DFN2_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_ROWS), 48000, 1024, 4), "48 kHz N = 4 has no row");
     {
         AinrConfig cfg = {0};
         cfg.model_id = AINR_TEST_MODEL_ID;
@@ -332,8 +310,7 @@ int main(void)
         CHECK(strcmp(ainr_status_text(AINR_ERR_NO_GRAPH), "unknown ainr status") != 0, "NO_GRAPH has a text");
     }
     if (g_fail) return 1;
-    printf("test_ainr_graph_io[%s id %d]: PASS (library-accepted configs %d, rows %d of %d, real pre calls compared %d)\n",
-           ROW_MODEL == GRAPH_IO_DFN2_LITE ? "lite" : "full", (int)AINR_TEST_MODEL_ID, accepted,
-           own_rows, GRAPH_IO_DFN2_ROW_COUNT, compared * 2);
+    printf("test_ainr_graph_io[%s id %d]: PASS (grid configs %d, rows %d of %d, NO_GRAPH %d, real pre calls compared %d)\n",
+           IS_LITE ? "lite" : "full", (int)AINR_TEST_MODEL_ID, grid_configs, own_rows, ROW_COUNT, no_row, compared * 2);
     return 0;
 }

@@ -34,8 +34,6 @@
 #include "aiaec.h"
 #include "aiaec_test_fixture.h"
 #include "audio_stft.h"
-#include "graph_io.h"
-#include "graph_io_alignulcnet.h"
 #include "stream_mem.h"
 #include "stream_run.h"
 #include "ulcnet_prepost.h"
@@ -878,7 +876,6 @@ static int section_gates(void) {
     StreamWork w;
     AiaecAlignEvent one[1] = { { 0, 0 } };
     AiaecConfig n1 = cfg_n(1), n2 = cfg_n(2), n16 = cfg_n(16), n65 = cfg_n(65), bad = cfg_n(NF);
-    GraphIoConfig gc;
     StreamMemReq rq;
     unsigned int gen0;
 
@@ -909,11 +906,9 @@ static int section_gates(void) {
     CHECK(aiaec_postprocess(c.blk, 0, pcm) == AIAEC_OK, "postprocess");
     CHECK(aiaec_postprocess(c.blk, 0, pcm) == AIAEC_ERR_SEQUENCE, "second postprocess");
 
-    /* N in the model's range is the library's to accept; a graph for it is the sample's graph_io lookup */
-    CHECK(aiaec_get_mem_size(&n2, &rq) == AIAEC_OK && graph_io_alignulcnet_find(16000, 512, 2, &gc) == GRAPH_IO_ERR_NO_ROW,
-          "N=2: accepted, no graph_io row");
-    CHECK(aiaec_get_mem_size(&n16, &rq) == AIAEC_OK && graph_io_alignulcnet_find(16000, 512, 16, &gc) == GRAPH_IO_ERR_NO_ROW,
-          "N=16: accepted, no graph_io row");
+    /* an N in the model stream's range without a graph is refused */
+    CHECK(aiaec_get_mem_size(&n2, &rq) == AIAEC_ERR_NO_GRAPH, "N=2: no graph");
+    CHECK(aiaec_get_mem_size(&n16, &rq) == AIAEC_ERR_NO_GRAPH, "N=16: no graph");
     CHECK(aiaec_get_mem_size(&n65, &rq) == AIAEC_ERR_FRAMES_PER_CALL, "N=65 is beyond the model stream's range");
     bad.hop_in = HOP_IN + 1;
     CHECK(aiaec_get_mem_size(&bad, &rq) == AIAEC_ERR_IN_HOP, "hop_in 1025 is refused");

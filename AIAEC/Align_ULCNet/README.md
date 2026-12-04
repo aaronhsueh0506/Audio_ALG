@@ -29,7 +29,7 @@ The logit window of the graph is the score kernel's time size and is fixed per g
 
 ## Release data kept out of the customer manual
 
-The customer manual lists only `{sr, fft, hop_in, model_id}` (`AIAEC_MODEL_ID_HYBRID`, 10, is this model's id; the customer header carries no model name). The rest is resolved by the compiled-in catalog of `stream/aiaec/aiaec.c`, which serves both AEC models from one archive: the delay depth. The graph file of a configuration is reported by `aiaec_get_graph_info()` (`AiaecGraphInfo.file`, `alignulcnet/nvt_model.bin` for every row, from the library's table `stream/aiaec/graph_io_alignulcnet.h`) and opened by the sample under its `SAMPLE_MODEL_DIR`. The delay depth is `D = ceil(0.5 s * sr / model_hop)`: 63 at 16 kHz / FFT 256 (hop 128) and 32 at 16 kHz / FFT 512 (hop 256). The exported alignment depth must equal it; when the checkpoint's depth differs, pass `--max-delay-frames D` to export and calibration (for example `--max-delay-frames 32` for a 16 kHz / FFT 512 export). Quantization choices (the sample's model directory) and the physical graph files are release data, not manual content.
+The customer manual lists only `{sr, fft, hop_in, model_id}` (`AIAEC_MODEL_ID_HYBRID`, 10, is this model's id; the customer header carries no model name). The rest is resolved by `stream/aiaec/aiaec.c`, which serves both AEC models from one archive: the delay depth. The library's table (`stream/aiaec/graph_io_alignulcnet.h`, reported by `aiaec_get_graph_info()`) names no graph file: the sample opens `SAMPLE_MODEL_DIR "/nvt_model.bin"` for every row, and which `model.bin` is delivered is controlled by the release. The delay depth is `D = ceil(0.5 s * sr / model_hop)`: 63 at 16 kHz / FFT 256 (hop 128) and 32 at 16 kHz / FFT 512 (hop 256). The exported alignment depth must equal it; when the checkpoint's depth differs, pass `--max-delay-frames D` to export and calibration (for example `--max-delay-frames 32` for a 16 kHz / FFT 512 export). Quantization choices (the sample's model directory) and the physical graph files are release data, not manual content.
 
 ## Graph port order
 
@@ -42,7 +42,7 @@ graph's wiring (`AiaecGraphInfo.ports`, including the four state shapes, `logit_
 position, never by name. The stream computes `frame_reset` from the per-hop events (hop 3 of a packet alone: `0 0 1 0 0 0 0 0`) and the
 sample moves it like any other signal input. `AIAEC/tests/test_aiaec_bind_info_pin.py` compares the `StreamWork` views of real pre calls
 with a fresh export for N = 1 and N = 4 (16 kHz / FFT 512) and asserts this name order. Fixed-point state ports need `zero_point` 0 at both ends
-(the sample's optional `stream_check_ports()` refuses a graph that does not).
+(the sample's `state_ports_guard` refuses a graph that does not). The sample sizes every input buffer from `gi.ports` and hands that shape to the accelerator, so a graph exported for another grid, N or D is left to the accelerator SDK at `net_set` / `net_proc`; whether the SDK compares the full shape or only the size is unverified.
 
 ## Alignment events in Python (`--events`)
 

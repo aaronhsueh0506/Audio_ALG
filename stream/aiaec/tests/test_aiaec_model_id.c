@@ -38,7 +38,7 @@ static void expect_model_refused(int model_id, const char *what) {
     CHECK(aiaec_get_mem_size_freq(&cfg, &req) == AIAEC_ERR_MODEL_ID && req.bytes == 0xA5A5A5A5A5A5A5A5ull, "%s: get_mem_size_freq", what);
     memset(&gi, 0x5a, sizeof gi);
     rc = aiaec_get_graph_info(&cfg, &gi);
-    CHECK(rc == AIAEC_ERR_MODEL_ID && gi.file == NULL && gi.model_id == 0 && gi.frames == 0 && gi.ports.input_count == 0,
+    CHECK(rc == AIAEC_ERR_MODEL_ID && gi.model_id == 0 && gi.frames == 0 && gi.ports.input_count == 0,
           "%s: get_graph_info rc=%d, info not zeroed", what, rc);
     CHECK(aiaec_init(&cfg, pool, sizeof pool, &ctx) == AIAEC_ERR_MODEL_ID && ctx == NULL, "%s: init", what);
     CHECK(aiaec_init_freq(&cfg, pool, sizeof pool, &cf) == AIAEC_ERR_MODEL_ID && cf == NULL, "%s: init_freq", what);
@@ -92,7 +92,7 @@ static unsigned long long check_model(int model_id, AiaecInputKind kind, const c
     CHECK(rc == AIAEC_OK, "%s: N=1 get_mem_size rc=%d (%s)", what, rc, aiaec_status_text(rc));
     if (rc != AIAEC_OK) return 0;
     rc = aiaec_get_graph_info(&n1, &gi);
-    CHECK(rc == AIAEC_OK && gi.model_id == model_id && gi.input_kind == kind && gi.frames == 1 && gi.file != NULL &&
+    CHECK(rc == AIAEC_OK && gi.model_id == model_id && gi.input_kind == kind && gi.frames == 1 &&
           gi.ports.signal_in_count >= 2, "%s: N=1 graph info rc=%d model %d kind %d", what, rc, gi.model_id, (int)gi.input_kind);
     rc = init_cfg(&n1, &pool, &ctx);
     CHECK(rc == AIAEC_OK && ctx != NULL, "%s: N=1 init rc=%d", what, rc);

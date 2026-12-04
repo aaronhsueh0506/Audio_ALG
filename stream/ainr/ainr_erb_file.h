@@ -1,4 +1,4 @@
-/* Reads fb_<sample_rate>_<n_erb>.bin (AinrGraphInfo.erb_file), the ERB matrices of one grid, into caller buffers for
+/* Reads fb_<sample_rate>_<n_erb>.bin (sizes AinrGraphInfo.n_bins / n_erb), the ERB matrices of one grid, into buffers for
  * AinrConfig.erb_fwd / erb_inv. Sample-side and header-only: no library archive reads a file. The file is int32
  * n_bins, int32 n_erb, then n_bins * n_erb float32 forward and inverse, both bin-major, and nothing after. */
 

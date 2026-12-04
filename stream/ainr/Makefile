@@ -153,8 +153,8 @@ work-dumper: $(OBJ_DIR)/dump_work
 	@echo "$(abspath $(OBJ_DIR))/dump_work"
 
 # test-ainr-model-id: cfg->model_id picks the model at run time (tests/test_ainr_model_id.c): NONE and an unknown id are
-# refused by every entry before the grid is read; each of the three models resolves its grids (every N 1..64 sized, the
-# table's rows initialised with their graph and head count, the others AINR_ERR_NO_GRAPH, N = 65 refused).
+# refused by every entry before the grid is read; each of the three models resolves its grids (the table's rows sized,
+# initialised and given their graph and head count, every other N in 1..64 AINR_ERR_NO_GRAPH, N = 65 refused).
 test-ainr-model-id: tests/test_ainr_model_id.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_ONE,test_ainr_model_id,test_ainr_model_id.c,,)
 

@@ -1,7 +1,7 @@
 /* ainr.h implementation: a block-level (hop_in samples per call) wrapper over dfn2_stream's hop entries (N == 1) and
  * packet entries (N > 1). cfg->model_id (AINR_MODEL_ID_*) picks the model, all in one archive; its grid comes from
- * dfn2_grids.h (mask_only for the lite model), its graphs from graph_io_dfn2.h; the ERB tables are the caller's, and the
- * library reads no file. */
+ * dfn2_grids.h (mask_only for the lite model), its graphs from graph_io_dfn2.h (every entry refuses an N without one);
+ * the ERB tables are the caller's, and the library reads no file. */
 
 #include "ainr.h"
 
@@ -33,8 +33,16 @@ struct AinrFreqCtx { AinrCore core; };
 
 typedef enum AinrFamily { AINR_FAMILY_PCM = 0, AINR_FAMILY_FREQ } AinrFamily;
 
-/* cfg to the model's grid and N. Order: cfg->model_id names a model; a grid for (sr, fft);
- * hop_in divisibility; N within DFN2_MODEL_MAX_FRAMES_PER_CALL. Which N has a graph is ainr_get_graph_info()'s. */
+/* The graph row of the mask-only or a full model at (sr, fft, N), or NULL. */
+static const GraphIoRow *ainr_graph(int mask_only, int sr, int fft, int n)
+{
+    if (mask_only)
+        return graph_io_find(GRAPH_IO_DFN2_LITE_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_LITE_ROWS), sr, fft, n);
+    return graph_io_find(GRAPH_IO_DFN2_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_ROWS), sr, fft, n);
+}
+
+/* cfg to the model's grid and N. Order: cfg->model_id names a model; a grid for (sr, fft); hop_in divisibility; N within
+ * DFN2_MODEL_MAX_FRAMES_PER_CALL; a graph for (sr, fft, N). */
 static int ainr_resolve(const AinrConfig *cfg, DFN2Grid *grid, int *n_out)
 {
     const DFN2GridSpec *row;
@@ -50,6 +58,7 @@ static int ainr_resolve(const AinrConfig *cfg, DFN2Grid *grid, int *n_out)
     if (model_hop <= 0 || cfg->hop_in <= 0 || cfg->hop_in % model_hop != 0) return AINR_ERR_IN_HOP;
     n = cfg->hop_in / model_hop;
     if (n > DFN2_MODEL_MAX_FRAMES_PER_CALL) return AINR_ERR_FRAMES_PER_CALL;
+    if (!ainr_graph(row->mask_only, cfg->sr, cfg->fft, n)) return AINR_ERR_NO_GRAPH;
 
     spec = *row;
     spec.frames_per_call = n;
@@ -139,8 +148,6 @@ int ainr_get_mem_size_freq(const AinrConfig *cfg, StreamMemReq *req)
 
 int ainr_get_graph_info(const AinrConfig *cfg, AinrGraphInfo *info)
 {
-    const GraphIoDfn2Row *row;
-    GraphIoConfig g;
     StreamMemReq req;
     DFN2Grid grid;
     int n, rc;
@@ -150,14 +157,10 @@ int ainr_get_graph_info(const AinrConfig *cfg, AinrGraphInfo *info)
     rc = ainr_resolve(cfg, &grid, &n);
     if (rc == AINR_OK) rc = ainr_mem_size_resolved(AINR_FAMILY_PCM, n, &grid, &req);   /* the sizing call's refusals */
     if (rc != AINR_OK) return rc;
-    row = graph_io_dfn2_lookup(grid.mask_only ? GRAPH_IO_DFN2_LITE : GRAPH_IO_DFN2_FULL, cfg->sr, cfg->fft, n,
-                               grid.mask_lookahead);
-    if (!row || graph_io_expand(&row->row, &g) != GRAPH_IO_OK) return AINR_ERR_NO_GRAPH;
-    info->file = g.file;
+    if (graph_io_expand(ainr_graph(grid.mask_only, cfg->sr, cfg->fft, n), &info->ports) != GRAPH_IO_OK)
+        return AINR_ERR_NO_GRAPH;
     info->model_id = cfg->model_id;
     info->frames = n;
-    info->ports = g.wiring;
-    info->erb_file = row->erb_file;
     info->n_bins = grid.n_bins;
     info->n_erb = grid.n_erb;
     info->queue_frames = dfn2_prepost_latency_frames(&grid);

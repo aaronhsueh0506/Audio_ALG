@@ -10,23 +10,23 @@
 <nav aria-label="導覽"><a href="../../index.html">Audio_ALG</a> / <a href="../index.html">模型開發與部署</a></nav>
 <main>
 <h1>Align-ULCNet</h1>
-<p>輸入是線性 AEC 的 error（殘差）hop、原始 far 參考，以及每個模型 hop 一筆的對齊事件（<code>changed</code>、<code>solid</code>）。殘差與 far 都是滿幅約 1.0 的 float，輸出是 int16 PCM（或頻譜，見下方）。客戶只設三個值：<code>sr</code>、<code>fft</code>、<code>hop_in</code>。每包張數 N = <code>hop_in / (fft / 2)</code>，grid 與其餘參數由產品的 catalog 決定，graph 檔與埠表由 <code>aiaec_get_graph_info()</code> 在 init 之前回報；介面在 <a href="../../../../stream/aiaec/aiaec.h">aiaec.h</a>。</p>
+<p>輸入是線性 AEC 的 error（殘差）hop、原始 far 參考，以及每個模型 hop 一筆的對齊事件（<code>changed</code>、<code>solid</code>）。殘差與 far 都是滿幅約 1.0 的 float，輸出是 int16 PCM（或頻譜，見下方）。客戶只設三個值：<code>sr</code>、<code>fft</code>、<code>hop_in</code>。每包張數 N = <code>hop_in / (fft / 2)</code>，grid 與 N 由函式庫的 graph 表決定，其餘參數由函式庫算出，埠表由 <code>aiaec_get_graph_info()</code> 在 init 之前回報；介面在 <a href="../../../../stream/aiaec/aiaec.h">aiaec.h</a>。</p>
 
 <h2>支援的組態</h2>
 <table>
 <thead><tr><th>sr / fft</th><th>hop_in → N</th><th>graph（<code>aiaec_get_graph_info()</code>）</th></tr></thead>
 <tbody>
 <tr><th>16000 / 256</th><td>128 → 1</td><td>有列</td></tr>
-<tr><th>16000 / 256</th><td>1024 → 8</td><td>沒有列；函式庫接受，sample 在開圖前拒絕</td></tr>
+<tr><th>16000 / 256</th><td>1024 → 8</td><td>沒有列；<code>aiaec_get_mem_size()</code>、<code>aiaec_get_graph_info()</code>、<code>aiaec_init()</code> 回 <code>AIAEC_ERR_NO_GRAPH</code></td></tr>
 <tr><th>16000 / 512</th><td>256 → 1</td><td>有列</td></tr>
 <tr><th>16000 / 512</th><td>1024 → 4</td><td>有列（封包 graph）</td></tr>
-<tr><th>16000 / 512</th><td>2048 → 8</td><td>沒有列；函式庫接受，sample 在開圖前拒絕</td></tr>
+<tr><th>16000 / 512</th><td>2048 → 8</td><td>沒有列；<code>aiaec_get_mem_size()</code>、<code>aiaec_get_graph_info()</code>、<code>aiaec_init()</code> 回 <code>AIAEC_ERR_NO_GRAPH</code></td></tr>
 <tr><th>48000 / 1024</th><td>512 → 1</td><td>有列</td></tr>
 <tr><th>48000 / 1024</th><td>1024 → 2</td><td>有列（封包 graph）</td></tr>
 </tbody></table>
 
-<p>函式庫接受模型 stream 收的任何 N（1..64），N 超出範圍回 <code>AIAEC_ERR_FRAMES_PER_CALL</code>；哪個 N 有 graph 是函式庫內部的表：有效但沒有列的組態由 <code>aiaec_get_graph_info()</code> 回 <code>AIAEC_ERR_NO_GRAPH</code>（-11），sample 在任何 SDK 呼叫之前拒絕。表外的 <code>(sr, fft)</code> 回 <code>AIAEC_ERR_GRID</code>；不是模型 hop 倍數的 <code>hop_in</code>（例如 16 kHz／256 的 129）回 <code>AIAEC_ERR_IN_HOP</code>。</p>
-<p>板端 graph 檔：每個模型一個檔，所有列共用 <code>alignulcnet/nvt_model.bin</code>，sample 開 <code>SAMPLE_MODEL_DIR "/" gi.file</code>（預設 <code>/mnt/sd/audio_model/16x16</code>；量化資料夾是 sample 的選擇）。卡上的檔是哪個 grid 與 N 匯出的，就只能跑那個組態：其他組態在開圖後被 sample 的 <code>stream_check_ports()</code> 拒絕，不會執行任何推論。sample <code>alg_ai3_alignulcnet.c</code> 的預設命令列（不帶選項，等於 <code>--sample-rate 16000 --fft-size 256 --hop-in 128</code>）是 16 kHz／fft 256／<code>hop_in</code> 128（N=1，129 bins，D = 63）；<code>--fft-size 512</code> 選 16 kHz／512／256（257 bins，D = 32），<code>--fft-size 512 --hop-in 1024</code> 選 16 kHz／512 的 N=4（一包 1024 點，封包 graph）。16 kHz／256 只有 N=1 的列：<code>--hop-in 1024</code> 在 fft 256 是 N=8，沒有列，sample 在開圖前拒絕。</p>
+<p>N 超出 1..64 回 <code>AIAEC_ERR_FRAMES_PER_CALL</code>（先檢查）；N 在 1..64 內但沒有 graph 列的組態，由 <code>aiaec_get_mem_size()</code>、<code>aiaec_get_graph_info()</code>、<code>aiaec_init()</code>（PCM 與 <code>_freq</code> 兩個家族）都回 <code>AIAEC_ERR_NO_GRAPH</code>（-11）；哪個 N 有 graph 是函式庫內部的表。表外的 <code>(sr, fft)</code> 回 <code>AIAEC_ERR_GRID</code>；不是模型 hop 倍數的 <code>hop_in</code>（例如 16 kHz／256 的 129）回 <code>AIAEC_ERR_IN_HOP</code>。</p>
+<p>板端 graph 檔：函式庫不回報檔名，sample 對所有列、grid 與 N 開同一個檔 <code>SAMPLE_MODEL_DIR "/nvt_model.bin"</code>（預設目錄 <code>/mnt/sd/audio_model/16x16</code>；量化資料夾是 sample 的選擇），放哪一個 model.bin 由 release 控管，不在本庫。卡上的檔是哪個 grid 與 N 匯出的，就只能跑那個組態。sample 依 <code>gi.ports</code> 配每個輸入 buffer（含 state）並以同一份形狀描述給加速器，開圖後只查埠數與 state 的 <code>zero_point</code>；形狀與卡上的圖不符時由加速器 SDK 在 <code>net_set</code>／<code>net_proc</code> 處理，SDK 比對完整形狀還是只比對大小未驗證，同形狀 state 的順序對調則沒有任何比對看得到。sample <code>alg_ai3_alignulcnet.c</code> 的預設命令列（不帶選項，等於 <code>--sample-rate 16000 --fft-size 256 --hop-in 128</code>）是 16 kHz／fft 256／<code>hop_in</code> 128（N=1，129 bins，D = 63）；<code>--fft-size 512</code> 選 16 kHz／512／256（257 bins，D = 32），<code>--fft-size 512 --hop-in 1024</code> 選 16 kHz／512 的 N=4（一包 1024 點，封包 graph）。16 kHz／256 只有 N=1 的列：<code>--hop-in 1024</code> 在 fft 256 是 N=8，沒有列，<code>aiaec_get_mem_size()</code> 回 <code>AIAEC_ERR_NO_GRAPH</code>，sample 在開圖前結束。</p>
 
 <h2>建置與連結</h2>
 <p>一份 <code>libaiaec.a</code> 同時服務 DeepVQE-S 與 Align-ULCNet，模型由呼叫端在執行期以 <code>AiaecConfig.model_id</code> 選：sample 設 <code>cfg.model_id = AIAEC_MODEL_ID_HYBRID</code>（10）。<code>AIAEC_MODEL_ID_NONE</code>（0）與其他值在讀 grid 之前以 <code>AIAEC_ERR_MODEL_ID</code> 拒絕，沒有預設模型。<code>libaiaec.a</code> 由 <code>make -C stream/aiaec lib</code> 建置（不帶 <code>AIAEC_MODEL=</code>），連結時一定要有 <code>libulcnet_stream.a</code> 與 <code>libdeepvqe_stream.a</code> 兩款 backend。路徑一律用 <code>print-lib-path</code> 查，且查詢要帶與建置相同的 <code>SIMD</code>、<code>CC</code>、<code>EXTRA_CFLAGS</code>，否則得到另一組設定的路徑。</p>
@@ -56,7 +56,7 @@ cc app.c -Istream/aiaec -Istream/aiaec/front -Istream/common -I$AUDIOLIB/common 
 <p>也可改連 <code>make -C stream</code> 合併的 <code>libai_audio.a</code>（<code>make -s -C stream print-lib-path</code> 查路徑；<code>print-sources</code> 列出 SDK makefile 要編的 12 個來源）：它含 aiaec、deepvqe_s、ulcnet、ainr、dfn2 五個 stream archive，取代上面的 <code>libaiaec.a</code> 與兩款 backend；順序為前端、<code>libai_audio.a</code>、AEC、audiolib。<code>libaiaec_front.a</code>、<code>libainr_bridge.a</code> 與 audiolib 仍是各自獨立的 archive。<code>make -C stream test</code> 把它與 audiolib 一起 force-load 成一支程式與一個 shared object，每個 model id 各跑一遍 get_mem_size → get_graph_info → init → 一包 → postprocess，並稽核成員與匯出符號。</p>
 
 <h2 id="graph-wiring">Graph 接線</h2>
-<p><code>aiaec_init()</code> 不回報圖。init 之前，<code>aiaec_get_graph_info(&amp;cfg, &amp;gi)</code>（讀 <code>model_id</code>、<code>sr</code>、<code>fft</code>、<code>hop_in</code>）從同一份組態回報：graph 檔在模型目錄下的路徑 <code>gi.file</code>、<code>gi.model_id</code>（回應 <code>cfg.model_id</code>）、N（<code>gi.frames</code>）、<code>gi.input_kind</code>（<code>AIAEC_INPUT_RESIDUAL_FAR</code>）與埠表 <code>gi.ports</code>（<code>StreamWiring</code>：訊號與 head 的 shape、四組 state 的 shape，每個 state 埠的 <code>peer</code> 指向另一端；N=1 四個訊號、N&gt;1 五個）。字串由函式庫持有、程式存活期間有效。<code>aiaec_get_graph_info()</code> 的拒絕與 <code>aiaec_get_mem_size()</code> 完全相同、順序相同，其後才是：有效但沒有登錄 graph 的組態回 <code>AIAEC_ERR_NO_GRAPH</code>（-11），失敗時 <code>gi</code> 歸零。表本身是函式庫內部的（<code>stream/aiaec/graph_io_alignulcnet.h</code>：一個描述產生器依 (sr, fft, N) 的 grid 列（bins、<code>ta_bins</code>、延遲深度 D）產生一列，layout 18 與 19 共用同一段邏輯），sample 不引用 <code>graph_io*.h</code>。SDK 無關的選用檢查器 <code>stream/common/stream_check.{h,c}</code> 做開圖後的埠檢查與送件前的核對，<code>aiaec.h</code> 不引用，函式庫不含；sample 在 <code>SAMPLE_CHECK</code>（預設 1）時加 <code>-I stream/common -I stream/aiaec</code> 並編譯 <code>stream/common/stream_check.c</code>。開圖後埠與 <code>gi.ports</code> 不符，由 sample 的啟動檢查在任何 SDK 呼叫之前拒絕。</p>
+<p><code>aiaec_init()</code> 不回報圖。init 之前，<code>aiaec_get_graph_info(&amp;cfg, &amp;gi)</code>（讀 <code>model_id</code>、<code>sr</code>、<code>fft</code>、<code>hop_in</code>）從同一份組態回報：<code>gi.model_id</code>（回應 <code>cfg.model_id</code>）、N（<code>gi.frames</code>）、<code>gi.input_kind</code>（<code>AIAEC_INPUT_RESIDUAL_FAR</code>）與埠表 <code>gi.ports</code>（<code>StreamWiring</code>：訊號與 head 的 shape、四組 state 的 shape，每個 state 埠的 <code>peer</code> 指向另一端；N=1 四個訊號、N&gt;1 五個）。<code>aiaec_get_graph_info()</code> 的拒絕與 <code>aiaec_get_mem_size()</code> 完全相同、順序相同（沒有登錄 graph 的 N 回 <code>AIAEC_ERR_NO_GRAPH</code>，-11，<code>aiaec_init()</code> 同樣），失敗時 <code>gi</code> 歸零；<code>gi</code> 不含檔名。表本身是函式庫內部的（<code>stream/aiaec/graph_io_alignulcnet.h</code>：每個登錄的 (sr, fft, N) 一列：輸入與輸出兩份埠清單，各自最後 <code>state_count</code> 個是 state，兩端同形狀；logit window W、延遲深度 D 與 <code>ta_bins</code> 都寫在該列的 shape 裡），sample 不引用 <code>graph_io*.h</code>。SDK 無關的除錯用檢查器 <code>stream/common/stream_check.{h,c}</code>（獨立 archive <code>libstream_check.a</code>）留在本庫，<code>aiaec.h</code> 不引用、函式庫不含、release sample 不連結。sample 沒有送件前檢查：開圖後只查埠數與 state 兩端的 <code>zero_point</code>（<code>state_ports_guard</code>），特徵複製進 buffer、綁定輸出與讀 head 時核對元素數。</p>
 <p>圖的埠順序只有一條規則：輸入 = 訊號輸入，再接 state 輸入；輸出 = head 輸出，再接 state 輸出；第 k 組 state 是輸入 <code>signal_in_count + k</code> 與輸出 <code>head_out_count + k</code>，兩端同形狀。sample 依數量迴圈處理，不比對名稱：</p>
 <table>
 <thead><tr><th>N</th><th>layout</th><th><code>signal_in_count</code></th><th><code>head_out_count</code></th><th>輸入／輸出埠數</th><th>state 組數</th></tr></thead>
@@ -82,7 +82,7 @@ cc app.c -Istream/aiaec -Istream/aiaec/front -Istream/common -I$AUDIOLIB/common 
 StreamMemReq req;
 if (aiaec_get_mem_size(&amp;cfg, &amp;req) != AIAEC_OK) return -1;   /* 未登錄組態在此被拒 */
 AiaecGraphInfo gi;
-int rc = aiaec_get_graph_info(&amp;cfg, &amp;gi);       /* 檔名、埠表（N&gt;1 多一個 frame_reset）、input_kind；AIAEC_ERR_NO_GRAPH＝沒有 graph */
+int rc = aiaec_get_graph_info(&amp;cfg, &amp;gi);       /* 埠表（N&gt;1 多一個 frame_reset）、input_kind；AIAEC_ERR_NO_GRAPH＝沒有 graph */
 if (rc != AIAEC_OK) { log(aiaec_status_text(rc)); return -1; }
 void *pool = alloc_aligned(req.alignment, req.bytes);
 AiaecCtx *ctx;
@@ -94,9 +94,8 @@ int err = AIAEC_OK;
 size_t front_bytes = aiaec_front_get_mem_size(&amp;cfg);          /* 0：被拒 */
 AiaecFront *front = aiaec_front_init(alloc_aligned(AIAEC_FRONT_ALIGNMENT, front_bytes), front_bytes, &amp;cfg, &amp;err);
 
-open_graph(path_of(SAMPLE_MODEL_DIR, gi.file));      /* sample 的 AI3 */
-char msg[160];
-if (stream_check_ports(&amp;gi.ports, din, n_in, dout, n_out, msg, sizeof msg) != STREAM_PORT_OK) return -1;
+open_graph(SAMPLE_MODEL_DIR "/nvt_model.bin");       /* sample 的 AI3；每個模型、grid 與 N 都是這個檔名 */
+if (!port_counts_match(&amp;gi.ports) || state_ports_guard(&amp;gi.ports) != 0) return -1;   /* 埠數與 state 兩端 zero_point 的守衛；不比對形狀 */
 unsigned seen = aiaec_state_generation(ctx);
 
 while (read_blocks(mic, far, hop_in)) {
@@ -105,8 +104,7 @@ while (read_blocks(mic, far, hop_in)) {
     if (aiaec_front_preprocess(front, ctx, mic, far, &amp;work) != AIAEC_OK) return -1;
     int run_status = STREAM_RUN_NOT_STARTED;       /* BYPASS 區塊不讀 */
     if (work.action == STREAM_WORK_SUBMIT) {
-        if (stream_check_work(&amp;gi.ports, &amp;work) != STREAM_PORT_OK) run_status = STREAM_RUN_NOT_STARTED;   /* 不符：不送件，仍呼叫 post */
-        else if (work.state_generation != seen &amp;&amp; zero_state_buffers() != 0) run_status = STREAM_RUN_NOT_STARTED;   /* 清零失敗：seen 不更新，下一包再清 */
+        if (work.state_generation != seen &amp;&amp; zero_state_buffers() != 0) run_status = STREAM_RUN_NOT_STARTED;   /* 清零失敗：seen 不更新，下一包再清 */
         else {
             seen = work.state_generation;
             /* 填 work.inputs（含 N&gt;1 的 frame_reset），執行，讀回 work.outputs[0]（複數 mask）；
@@ -124,7 +122,7 @@ in.u.residual_far.residual_in = residual;          /* 線性 AEC 的 float error
 in.u.residual_far.far_in      = raw_far;           /* 同一 hop 的原始 far */
 in.u.residual_far.events      = ev;
 in.u.residual_far.event_count = N;</code></pre>
-<p><code>aiaec_init()</code> 回 0 或負的 <code>AIAEC_ERR_*</code>，pool 小於 <code>aiaec_get_mem_size()</code> 的位元組數或未對齊時回 <code>AIAEC_ERR_POOL</code>，較大的 pool 可以。<code>aiaec_preprocess()</code> 成功回 <code>AIAEC_OK</code>（0），是否要跑加速器看 <code>work.action</code>。每包 pre／post 只交換這一包的特徵（前四個訊號輸入；N&gt;1 的最後一個訊號輸入是 <code>frame_reset</code>）與模型 head（複數 mask）。開圖後、第一次執行前，選用的 SDK 無關檢查器 <code>stream_check_ports(&amp;gi.ports, ...)</code>（<code>stream/common/stream_check.{h,c}</code>，<code>libaiaec.a</code> 不含它，sample 在 <code>SAMPLE_CHECK</code> 時編譯）檢查每個埠的格式、軸、stride、容量與 state 配對；每包送件前 <code>stream_check_work(&amp;gi.ports, &amp;work)</code> 再核對 <code>work</code> 的數量與 shape（不符回 <code>STREAM_PORT_ERR_WORK</code>，-111）。N&gt;1 的每一包恆為一次 SUBMIT；N=1 時事件 hop 是 BYPASS。</p>
+<p><code>aiaec_init()</code> 回 0 或負的 <code>AIAEC_ERR_*</code>，pool 小於 <code>aiaec_get_mem_size()</code> 的位元組數或未對齊時回 <code>AIAEC_ERR_POOL</code>，較大的 pool 可以。<code>aiaec_preprocess()</code> 成功回 <code>AIAEC_OK</code>（0），是否要跑加速器看 <code>work.action</code>。每包 pre／post 只交換這一包的特徵（前四個訊號輸入；N&gt;1 的最後一個訊號輸入是 <code>frame_reset</code>）與模型 head（複數 mask）。sample 不做送件前的埠或 <code>work</code> 檢查：buffer 依 <code>gi.ports</code> 配置並以同一份形狀描述給加速器，形狀與開圖的 graph 不符時由加速器 SDK 在 <code>net_set</code>／<code>net_proc</code> 處理（SDK 比對完整形狀還是只比對大小，未驗證）；特徵複製進 buffer、綁定輸出與讀 head 時仍核對元素數。N&gt;1 的每一包恆為一次 SUBMIT；N=1 時事件 hop 是 BYPASS。</p>
 <p><b>輸入檢查</b>：<code>aiaec_preprocess()</code> 與 <code>aiaec_preprocess_freq()</code> 在 kind、size、NULL 檢查之後，由 stream 在任何狀態移動之前掃一次輸入（stream 回 <code>ULCNET_STREAM_ERR_RANGE</code>／<code>DEEPVQE_STREAM_ERR_RANGE</code>（-2），product 轉成 <code>AIAEC_ERR_NONFINITE_INPUT</code>）。<code>_freq</code> 的四個平面（各 N × n_bins 個 float）有任何一個 NaN 或 Inf，或 PCM 入口的 <code>residual_in</code>、<code>far_in</code> 有任何一個 NaN、Inf，或絕對值超過 2<sup>112</sup>（<code>AIAEC_PCM_LIMIT_BITS</code>；float PCM 自己的分析在 2<sup>120</sup> 起溢位，限值留 8 個位元的餘裕），整包以 <code>AIAEC_ERR_NONFINITE_INPUT</code>（-10）拒絕。拒絕時 stream、分析器與 state generation 都沒有動，也沒有開啟的 block：sample 不要跑加速器，也不要呼叫 post，同一個 ctx 直接接下一包，輸出與從未收到這包相同。有限的頻譜 bin（到 FLT_MAX 為止）照常處理，送進加速器的特徵都是有限值，模型無法表示的結果由函式庫旁路，不會輸出 Inf。<code>aiaec_front_preprocess()</code> 的殘差在線性 AEC 跑完之後才掃到：回這個碼時 reset front 與 ctx。</p>
 <p>pool 大小（本庫 host 建置讀出，單位 bytes）：</p>
 <table>
@@ -141,7 +139,7 @@ in.u.residual_far.event_count = N;</code></pre>
 <h2>State</h2>
 <ul>
 <li>recurrent state 留在 AI3 的 buffer。每對 state 輸入與輸出依位置（輸入 <code>signal_in_count + k</code> 與輸出 <code>head_out_count + k</code>）綁同一塊 buffer；Align-ULCNet 有 4 對。</li>
-<li>定點 state 埠兩端的 <code>zero_point</code> 都必須是 0（清零用位元組填 0，只有 zero_point 0 時才等於量化後的 0）。5/5、0/5、5/0 都在第一次送件前被埠檢查（<code>stream_check_ports()</code>）以 <code>STREAM_PORT_ERR_STATE_ZERO_POINT</code>（-110）拒絕；float 的 state 埠不看 zero_point，清零仍是填位元組 0，不受 <code>FLOAT_IN</code>／<code>FLOAT_OUT</code> 影響（見<a href="../dfn2/reference/board.html#float-io">Float I/O 模式</a>）。</li>
+<li>定點 state 埠兩端的 <code>zero_point</code> 都必須是 0（清零用位元組填 0，只有 zero_point 0 時才等於量化後的 0）。5/5、0/5、5/0 都在第一次送件前被 sample 的 <code>state_ports_guard</code> 拒絕（啟動失敗，不執行任何推論）；float 的 state 埠不看 zero_point，清零仍是填位元組 0，不受 <code>FLOAT_IN</code>／<code>FLOAT_OUT</code> 影響（見<a href="../dfn2/reference/board.html#float-io">Float I/O 模式</a>）。</li>
 <li>init 時每塊 state buffer 清零一次（memset 加 cache flush）。正常連續推論不碰 state，每包只交換特徵與 head。</li>
 <li>函式庫在 reset、輸出被拒（非有限）、回報的狀態表示執行可能已碰過 state 時讓 <code>work.state_generation</code> 改變；sample 看到 generation 改變就清。狀態值見 <code>aiaec.h</code>：STREAM_RUN_OK（0）＝每個 head 寫完；STREAM_RUN_NOT_STARTED＝沒有啟動執行、裝置 state 沒被碰，generation 不動（N&gt;1 封包內有事件 hop 時例外：graph 沒跑到那次重設，函式庫改成 generation +1）；其他值（含 STREAM_RUN_FAILED）＝state 可能髒了，generation +1。sample 不必自己追蹤失敗，下一次送件前比較 generation 即可。N&gt;1 封包的事件 hop 由 graph 內的 <code>frame_reset</code> 重設模型 state，generation 不變，host 不需要清 buffer。</li>
 </ul>
@@ -188,16 +186,16 @@ in.u.residual_far.event_count = N;</code></pre>
 <table>
 <thead><tr><th>組態</th><th>主機替身</th><th>ONNX Runtime</th><th>正式 bin</th><th>板端</th></tr></thead>
 <tbody>
-<tr><th>16k／256／N=1</th><td>主機測試已測</td><td>已驗：C <code>_freq</code> 家族接 ONNX Runtime 執行 layout 18 的單拍 graph（<code>config_16k_256.ini</code> 模型，隨機權重）</td><td>函式庫的 graph 表有檔名；符合性未驗</td><td>未驗</td></tr>
-<tr><th>16k／512／N=1</th><td>主機測試已測</td><td>已驗：C <code>_freq</code> 家族接 ONNX Runtime 執行 layout 18 的單拍 graph（隨機權重）</td><td>函式庫的 graph 表有檔名；符合性未驗</td><td>未驗</td></tr>
-<tr><th>16k／512／N=4</th><td>主機測試已測；<code>test_front_block</code>（AEC 前端接 block）N=4 對 N=1 逐樣本一致</td><td>已驗：C <code>_freq</code> 家族接 ONNX Runtime 執行 layout 19 的封包 graph（隨機權重）</td><td>函式庫的 graph 表有檔名；符合性未驗</td><td>未驗</td></tr>
-<tr><th>48k／1024／N=1、N=2</th><td>主機測試已測；<code>test_front_block_48k</code>（AEC 前端接 block）N=2 對 N=1 逐樣本一致、輸出為殘差晚一個 hop</td><td>隨機權重匯出圖的 shape 已驗（<code>test_aiaec_bind_info_pin.py</code>）；未經 ONNX Runtime 串流</td><td>函式庫的 graph 表有檔名；符合性未驗</td><td>未驗</td></tr>
+<tr><th>16k／256／N=1</th><td>主機測試已測</td><td>已驗：C <code>_freq</code> 家族接 ONNX Runtime 執行 layout 18 的單拍 graph（<code>config_16k_256.ini</code> 模型，隨機權重）</td><td>sample 開固定檔名 <code>nvt_model.bin</code>；符合性未驗</td><td>未驗</td></tr>
+<tr><th>16k／512／N=1</th><td>主機測試已測</td><td>已驗：C <code>_freq</code> 家族接 ONNX Runtime 執行 layout 18 的單拍 graph（隨機權重）</td><td>sample 開固定檔名 <code>nvt_model.bin</code>；符合性未驗</td><td>未驗</td></tr>
+<tr><th>16k／512／N=4</th><td>主機測試已測；<code>test_front_block</code>（AEC 前端接 block）N=4 對 N=1 逐樣本一致</td><td>已驗：C <code>_freq</code> 家族接 ONNX Runtime 執行 layout 19 的封包 graph（隨機權重）</td><td>sample 開固定檔名 <code>nvt_model.bin</code>；符合性未驗</td><td>未驗</td></tr>
+<tr><th>48k／1024／N=1、N=2</th><td>主機測試已測；<code>test_front_block_48k</code>（AEC 前端接 block）N=2 對 N=1 逐樣本一致、輸出為殘差晚一個 hop</td><td>隨機權重匯出圖的 shape 已驗（<code>test_aiaec_bind_info_pin.py</code>）；未經 ONNX Runtime 串流</td><td>sample 開固定檔名 <code>nvt_model.bin</code>；符合性未驗</td><td>未驗</td></tr>
 <tr><th>16k／256／N=8、16k／512／N=8</th><td>不存在，init 拒絕</td><td>不適用</td><td>不適用</td><td>不適用</td></tr>
 </tbody></table>
 <ul>
-<li><b>主機替身</b>：<code>make -C stream/aiaec test</code> 涵蓋 catalog 拒絕順序、PCM／<code>_freq</code> 兩個家族、16k／512 的 N=4 封包（含事件與 N=1 逐樣本對照）、work 的形狀與 <code>frame_reset</code> 值，以及 <code>make -C stream/aiaec test-aiaec-model-id</code>（<code>model_id</code> 的拒絕與兩個 id 各自的組態）。替身加速器自己實作 <code>frame_reset</code> 語意，不是 AI3 的圖。</li>
+<li><b>主機替身</b>：<code>make -C stream/aiaec test</code> 涵蓋拒絕順序（含 <code>AIAEC_ERR_NO_GRAPH</code>）、PCM／<code>_freq</code> 兩個家族、16k／512 的 N=4 封包（含事件與 N=1 逐樣本對照）、work 的形狀與 <code>frame_reset</code> 值，以及 <code>make -C stream/aiaec test-aiaec-model-id</code>（<code>model_id</code> 的拒絕與兩個 id 各自的組態）。替身加速器自己實作 <code>frame_reset</code> 語意，不是 AI3 的圖。</li>
 <li><b>ONNX Runtime</b>：<code>AIAEC/tests/test_aiaec_packet_ort.py</code> 在 16k／512 把 N=4 封包逐 frame 與 Python 逐 hop 串流及 C 的 N=1 串流比對，事件組合包含無事件、單一與多個事件、相鄰事件、每包一個、每 frame 都是、solid 邊緣與跨包邊緣，並驗證 N=4 每包只呼叫一次加速器、事件不改變 generation；16k／256 只有 N=1，以 <code>config_16k_256.ini</code> 模型的單拍 graph 跑 C 的 N=1 串流對 Python 逐 hop。<code>test_aiaec_packet_ort_events.py</code>（16k／512）以同一份事件記錄檔，比對 <code>inference.py --events</code>（N=1、N=4）與 C 的 <code>frame_reset</code>、加速器呼叫數與 PCM。</li>
-<li><b>work 對匯出圖</b>（不跑推論）：<code>AIAEC/tests/test_aiaec_bind_info_pin.py</code> 以隨機權重匯出 16k／256 N=1、16k／512 N=1、N=4 與 48k／1024 N=1、N=2，依位置比對兩個家族真實 <code>aiaec_preprocess*()</code> 給出的 <code>StreamWork</code> 與匯出圖的訊號輸入、head 輸出（N=1：4 個訊號；N&gt;1：5 個，<code>frame_reset</code> 為最後一個）與形狀，檢查匯出器的 ONNX 名稱順序符合上述規則（含 state 兩端同 shape），並固定 16k／512 N=4 第 3 個 hop 事件的 <code>frame_reset</code> 為 <code>0010</code>、N=1 事件 hop 是沒有任何 tensor 的 BYPASS。函式庫不保存 state 的 shape；函式庫內部表的各列（<code>graph_io_alignulcnet.h</code>）同一個測試用 <code>make -C stream/aiaec graph-io-dumper</code> 傾印，逐列比對全新匯出的圖（layout 版本、埠數與順序、各輸入輸出 shape、state 名稱與順序、兩端同 shape、N&gt;1 時 <code>frame_reset</code> 為最後一個訊號），列集合恰為匯出的案例；C 端 <code>aiaec_get_graph_info()</code> 回報的列對 <code>StreamWork</code> 由 <code>test-aiaec-graph-io</code> 檢查。</li>
+<li><b>work 對匯出圖</b>（不跑推論）：<code>AIAEC/tests/test_aiaec_bind_info_pin.py</code> 以隨機權重匯出 16k／256 N=1、16k／512 N=1、N=4 與 48k／1024 N=1、N=2，依位置比對兩個家族真實 <code>aiaec_preprocess*()</code> 給出的 <code>StreamWork</code> 與匯出圖的訊號輸入、head 輸出（N=1：4 個訊號；N&gt;1：5 個，<code>frame_reset</code> 為最後一個）與形狀，檢查匯出器的 ONNX 名稱順序符合上述規則（含 state 兩端同 shape），並固定 16k／512 N=4 第 3 個 hop 事件的 <code>frame_reset</code> 為 <code>0010</code>、N=1 事件 hop 是沒有任何 tensor 的 BYPASS。<code>StreamWork</code> 不含 state；state 的 shape 在函式庫內部表的各列（<code>graph_io_alignulcnet.h</code>）同一個測試用 <code>make -C stream/aiaec graph-io-dumper</code> 傾印，逐列比對全新匯出的圖（layout 版本、埠數與順序、各輸入輸出 shape、state 名稱與順序、兩端同 shape、N&gt;1 時 <code>frame_reset</code> 為最後一個訊號），列集合恰為匯出的案例；C 端 <code>aiaec_get_graph_info()</code> 回報的列對 <code>StreamWork</code> 由 <code>test-aiaec-graph-io</code> 檢查。</li>
 </ul>
 
 <h2>參考</h2>

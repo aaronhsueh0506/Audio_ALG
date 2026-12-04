@@ -1,8 +1,8 @@
 /* cfg->model_id picks the model at run time, every model in one archive. AINR_MODEL_ID_NONE and an unknown id are refused
  * with AINR_ERR_MODEL_ID by every entry of both families before the grid or hop_in is read (req untouched, info zeroed,
- * *ctx NULL). Each model resolves {sr, fft, hop_in} against its own grids: every N 1..64 sized, the table's rows initialised
- * and given their row as the graph (file, ERB file, the model id echoed, the queue), the other N AINR_ERR_NO_GRAPH, N = 65
- * and a grid of another model refused; the lite model's work has one head, the full models' three, and the entries past
+ * *ctx NULL). Each model resolves {sr, fft, hop_in} against its own grids: at the N of the graph table's rows sized,
+ * initialised and given that row as the graph (every port, the model id echoed, the ERB size, the queue); every other N in
+ * 1..64 refused by every entry with AINR_ERR_NO_GRAPH, N = 65 and a grid of another model refused; the lite model's work has one head, the full models' three, and the entries past
  * the counts of a SUBMIT block are zero. */
 
 #include <stdint.h>
@@ -85,7 +85,7 @@ static void expect_refused(const AinrConfig *cfg, int want, const char *what) {
     CHECK(ainr_init_freq(cfg, pool, sizeof(pool), &cf) == want && cf == NULL, "%s: init_freq", what);
     memset(&gi, 0x5a, sizeof(gi));
     rc = ainr_get_graph_info(cfg, &gi);
-    CHECK(rc == want && gi.file == NULL && gi.erb_file == NULL && gi.model_id == 0 && gi.frames == 0,
+    CHECK(rc == want && gi.model_id == 0 && gi.frames == 0 && gi.n_erb == 0 && gi.ports.input_count == 0,
           "%s: graph info rc=%d, want %d with info zeroed", what, rc, want);
 }
 
@@ -99,48 +99,47 @@ static void expect_model_refused(int model_id, const char *what) {
     expect_refused(&c, AINR_ERR_MODEL_ID, what);
 }
 
-typedef struct GridWant { int sr, fft, mask_lookahead, queue_frames; } GridWant;
+typedef struct GridWant { int sr, fft, queue_frames; } GridWant;
 
-/* Every N in 1..64 of model_id at the grid: sized; at the N of the table's rows, initialised and given that row as its
- * graph (the model id echoed, `heads` heads in the work), elsewhere AINR_ERR_NO_GRAPH; N = 65 refused. */
-static void check_grid(int model_id, const GridWant *g, int row_model, int heads) {
+/* Every N in 1..64 of model_id at the grid: at the N of the rows, sized, initialised and given that row as its graph (the
+ * model id echoed, `heads` heads in the work); every other N refused with AINR_ERR_NO_GRAPH; N = 65 refused. */
+static void check_grid(int model_id, const GridWant *g, const GraphIoRow *rows, int row_count, int heads) {
     AinrConfig cfg = cfg_of(model_id, g->sr, g->fft, 0);
     StreamMemReq req;
     AinrGraphInfo gi;
-    int n, rows = 0, rc;
+    int n, hit = 0, rc;
     for (n = 1; n <= 64; ++n) {
-        const GraphIoDfn2Row *row;
+        const GraphIoRow *row = graph_io_find(rows, row_count, g->sr, g->fft, n);
+        StreamWiring w;
+        char what[64];
         cfg.hop_in = n * (g->fft / 2);
+        if (!row) {
+            snprintf(what, sizeof what, "model %d %d Hz N %d without a graph", model_id, g->sr, n);
+            expect_refused(&cfg, AINR_ERR_NO_GRAPH, what);
+            continue;
+        }
+        ++hit;
         rc = ainr_get_mem_size(&cfg, &req);
         CHECK(rc == AINR_OK, "model %d %d Hz N %d: get_mem_size rc=%d (%s)", model_id, g->sr, n, rc, ainr_status_text(rc));
+        CHECK(init_ok(&cfg, heads) == AINR_OK, "model %d %d Hz N %d init", model_id, g->sr, n);
         memset(&gi, 0x5a, sizeof(gi));
         rc = ainr_get_graph_info(&cfg, &gi);
-        row = graph_io_dfn2_lookup(row_model, g->sr, g->fft, n, g->mask_lookahead);
-        if (row) {
-            ++rows;
-            CHECK(init_ok(&cfg, heads) == AINR_OK, "model %d %d Hz N %d init", model_id, g->sr, n);
-            CHECK(rc == AINR_OK && stream_test_same_str(gi.file, row->row.file) &&
-                  stream_test_same_str(gi.erb_file, row->erb_file) && gi.frames == n &&
-                  gi.model_id == model_id && gi.queue_frames == g->queue_frames &&
-                  gi.n_bins == g->fft / 2 + 1 && gi.n_erb == (int)row->row.signal[0][3] && gi.ports.head_out_count == heads,
-                  "model %d %d Hz N %d: graph info rc %d model %d queue %d heads %d, want the mask_lookahead %d row, %d, %d",
-                  model_id, g->sr, n, rc, gi.model_id, gi.queue_frames, gi.ports.head_out_count, g->mask_lookahead,
-                  g->queue_frames, heads);
-        } else {
-            CHECK(rc == AINR_ERR_NO_GRAPH && gi.file == NULL && gi.queue_frames == 0,
-                  "model %d %d Hz N %d: graph info rc %d, want AINR_ERR_NO_GRAPH", model_id, g->sr, n, rc);
-        }
+        CHECK(rc == AINR_OK && graph_io_expand(row, &w) == GRAPH_IO_OK && stream_test_same_wiring(&gi.ports, &w) &&
+              gi.frames == n && gi.model_id == model_id && gi.queue_frames == g->queue_frames &&
+              gi.n_bins == g->fft / 2 + 1 && gi.n_erb == (int)row->input[0][3] && gi.ports.head_out_count == heads,
+              "model %d %d Hz N %d: graph info rc %d model %d queue %d heads %d, want the row, queue %d, %d heads",
+              model_id, g->sr, n, rc, gi.model_id, gi.queue_frames, gi.ports.head_out_count, g->queue_frames, heads);
     }
-    CHECK(rows > 0, "model %d %d Hz: the graph_io table has no row at mask_lookahead %d", model_id, g->sr, g->mask_lookahead);
+    CHECK(hit > 0, "model %d %d Hz: the graph table has no row", model_id, g->sr);
     cfg.hop_in = 65 * (g->fft / 2);
     rc = ainr_get_mem_size(&cfg, &req);
     CHECK(rc == AINR_ERR_FRAMES_PER_CALL, "model %d %d Hz N 65: rc=%d, want AINR_ERR_FRAMES_PER_CALL", model_id, g->sr, rc);
 }
 
 int main(void) {
-    static const GridWant full[] = { { 16000, 256, 0, 0 }, { 48000, 1024, 1, 2 } };
-    static const GridWant l0[] = { { 16000, 256, 0, 0 }, { 32000, 512, 0, 0 }, { 48000, 1024, 0, 0 } };
-    static const GridWant lite[] = { { 48000, 1024, 1, 1 } };
+    static const GridWant full[] = { { 16000, 256, 0 }, { 48000, 1024, 2 } };
+    static const GridWant l0[] = { { 16000, 256, 0 }, { 32000, 512, 0 }, { 48000, 1024, 0 } };
+    static const GridWant lite[] = { { 48000, 1024, 1 } };
     AinrConfig c;
     size_t i;
 
@@ -148,9 +147,12 @@ int main(void) {
     expect_model_refused(999, "model 999");
     expect_model_refused(-1, "model -1");
 
-    for (i = 0; i < sizeof full / sizeof full[0]; ++i) check_grid(AINR_MODEL_ID_FULL, &full[i], GRAPH_IO_DFN2_FULL, 3);
-    for (i = 0; i < sizeof l0 / sizeof l0[0]; ++i) check_grid(AINR_MODEL_ID_FULL_L0, &l0[i], GRAPH_IO_DFN2_FULL, 3);
-    for (i = 0; i < sizeof lite / sizeof lite[0]; ++i) check_grid(AINR_MODEL_ID_LITE, &lite[i], GRAPH_IO_DFN2_LITE, 1);
+    for (i = 0; i < sizeof full / sizeof full[0]; ++i)
+        check_grid(AINR_MODEL_ID_FULL, &full[i], GRAPH_IO_DFN2_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_ROWS), 3);
+    for (i = 0; i < sizeof l0 / sizeof l0[0]; ++i)
+        check_grid(AINR_MODEL_ID_FULL_L0, &l0[i], GRAPH_IO_DFN2_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_ROWS), 3);
+    for (i = 0; i < sizeof lite / sizeof lite[0]; ++i)
+        check_grid(AINR_MODEL_ID_LITE, &lite[i], GRAPH_IO_DFN2_LITE_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_LITE_ROWS), 1);
     c = cfg_of(AINR_MODEL_ID_FULL, 32000, 512, 256);
     expect_refused(&c, AINR_ERR_GRID, "full: 32 kHz is the mask_lookahead 0 model's grid");
     c = cfg_of(AINR_MODEL_ID_FULL_L0, 44100, 256, 128);

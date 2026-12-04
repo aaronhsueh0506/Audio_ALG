@@ -1,12 +1,12 @@
 /* AINR customer interface. The customer sets {sr, fft, hop_in}, the model (model_id, AINR_MODEL_ID_*) and the grid's
- * ERB tables; the library resolves the model's grid, N = hop_in / (fft / 2) and graph. Files (graph, ERB tables)
+ * ERB tables; the library resolves the model's grid, N = hop_in / (fft / 2) and graph ports. Files (graph, ERB tables)
  * and the accelerator (open graph, move tensors, run, read back) stay the sample's:
  *
  *     AinrConfig cfg = { sr, fft, hop_in };  cfg.model_id = AINR_MODEL_ID_FULL;
- *     ainr_get_mem_size(&cfg, &req);  ainr_get_graph_info(&cfg, &gi);   // gi.file, gi.ports, gi.erb_file
- *     ...load gi.erb_file (ainr_erb_file.h) into erb_fwd / erb_inv; cfg.erb_fwd, cfg.erb_inv, cfg.n_erb = gi.n_erb...
+ *     ainr_get_mem_size(&cfg, &req);  ainr_get_graph_info(&cfg, &gi);   // gi.ports, gi.n_bins, gi.n_erb
+ *     ...load the grid's ERB file (ainr_erb_file.h); cfg.erb_fwd, cfg.erb_inv, cfg.n_erb = gi.n_erb...
  *     ...allocate req.bytes at req.alignment...  ainr_init(&cfg, pool, req.bytes, &ctx);   // no SDK, no file
- *     ...open gi.file, seed the state sync from ainr_state_generation()...
+ *     ...open the graph, seed the state sync from ainr_state_generation()...
  *     for each block of hop_in samples:
  *         ainr_preprocess(ctx, pcm_in, &work);          // work.action: SUBMIT or BYPASS
  *         ...SUBMIT: run the accelerator on work (state sync and readback recovery are the sample's);
@@ -18,7 +18,7 @@
  * is seeded after init. The status of a BYPASS block is not read.
  *
  * A block whose run did not succeed still calls ainr_postprocess() with its run status. A config without a graph is
- * refused by ainr_get_graph_info() (AINR_ERR_NO_GRAPH) before any SDK call. Every successful preprocess pairs with one
+ * refused by every entry (AINR_ERR_NO_GRAPH) before any SDK call. Every successful preprocess pairs with one
  * postprocess, a SUBMIT block also with one run. A BYPASS block occurs only at N == 1, among the first blocks after
  * init or reset of a model with a mask lookahead (work.action says which): no job, its work is all zero
  * (state_generation included), its output is silence. At N > 1 every block is one SUBMIT job whose graph reads N + 2
@@ -162,23 +162,20 @@ enum {
     AINR_ERR_ERB_TABLES = -8,                   /* erb_fwd / erb_inv NULL, n_erb not the grid's, a non-finite or negative forward value, or an inverse that is not a partition of unity */
     AINR_ERR_SEQUENCE = -9,                     /* preprocess/postprocess not called in pairs */
     AINR_ERR_NONFINITE_INPUT = -10,             /* _freq bin NaN/Inf or beyond 2^63 * sqrt(fft); NaN/Inf atten_lim */
-    AINR_ERR_NO_GRAPH = -11                     /* the configuration is valid but no graph is registered for it */
+    AINR_ERR_NO_GRAPH = -11                     /* the model has no graph for (sr, fft, N) */
 };
 
 /* Short text for a status code, for a log line. Never NULL. */
 const char *ainr_status_text(int code);
 
-/* The graph a configuration runs and what the sample needs before init: the file to open under the sample's model
- * directory, the model's ID (cfg->model_id, for logs), N, the ports in order (StreamWiring; a state port's peer is its
- * other end), the ERB table file of the grid (fb_<sr>_<n_erb>.bin) with its n_bins x n_erb, and queue_frames: the
- * final PCM trails the input by queue_frames + 1 model hops (_freq: after the caller's own ISTFT), for every N. The
- * strings are the library's, valid for the program's life. */
+/* The graph a configuration runs and what the sample needs before init: the model's ID (cfg->model_id, for logs), N,
+ * the ports in order (StreamWiring; a state port's peer is its other end), the size n_bins x n_erb of the grid's ERB
+ * tables (shipped as fb_<sr>_<n_erb>.bin) and queue_frames: the final PCM trails the input by queue_frames + 1 model
+ * hops (_freq: after the caller's own ISTFT), for every N. */
 typedef struct AinrGraphInfo {
-    const char   *file;
     int           model_id;
     int           frames;
     StreamWiring  ports;
-    const char   *erb_file;
     int           n_bins, n_erb;
     int           queue_frames;
 } AinrGraphInfo;
@@ -189,11 +186,11 @@ typedef struct AinrGraphInfo {
 typedef struct AinrCtx AinrCtx;
 
 /* Pool size and alignment for cfg: AINR_OK (req filled) or an AINR_ERR_* (req untouched). Checked in order:
- * the model, its grid, hop_in divisibility, N range. */
+ * the model, its grid, hop_in divisibility, N range, a graph for N. */
 int ainr_get_mem_size(const AinrConfig *cfg, StreamMemReq *req);
 
-/* The graph of cfg (either family; reads model_id, sr, fft and hop_in only), before ainr_init(): AINR_OK (info filled),
- * ainr_get_mem_size()'s refusals in its order, then AINR_ERR_NO_GRAPH; info is zeroed on a refusal. */
+/* The graph of cfg (either family; reads model_id, sr, fft and hop_in only), before ainr_init(): AINR_OK (info filled)
+ * or ainr_get_mem_size()'s refusals in its order; info is zeroed on a refusal. */
 int ainr_get_graph_info(const AinrConfig *cfg, AinrGraphInfo *info);
 
 /* Constructs in the pool (AINR_ALIGNMENT-aligned, >= ainr_get_mem_size() bytes) over cfg's ERB tables. AINR_OK sets
