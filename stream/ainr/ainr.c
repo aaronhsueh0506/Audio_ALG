@@ -1,5 +1,5 @@
-/* ainr.h implementation: a block-level (hop_in samples per call) wrapper over dfn2_stream's hop entries (N == 1) and
- * packet entries (N > 1). cfg->model_id (AINR_MODEL_ID_*) picks the model, all in one archive; its grid comes from
+/* ainr.h implementation: a block-level (hop_in samples per call) wrapper over dfn2_stream, which runs N = hop_in /
+ * model_hop frames per call. cfg->model_id (AINR_MODEL_ID_*) picks the model, all in one archive; its grid comes from
  * dfn2_grids.h (mask_only for the lite model), its graphs from graph_io_dfn2.h (every entry refuses an N without one);
  * the ERB tables are the caller's, and the library reads no file. */
 
@@ -14,17 +14,18 @@
 #include "graph_io_dfn2.h"
 #include "stream_mem.h"
 
+#define AINR_ALIGNMENT 16u
+
 /* The recurrent state is never host-registered: the accelerator owns it, so StreamWork lists only the
  * per-hop tensors (erb and spec windows in; mask, coefs, alpha out). */
 
 /* One context for both families (PCM, _freq): the public Ainr*Ctx types are one-member wrappers around
- * it. scratch (_freq only) holds the block's MODEL-scale est/app input, 4 * n * n_bins floats. The _freq
- * family's inner stream is freq_only. */
+ * it. The _freq family's inner stream is freq_only. */
 typedef struct AinrCore {
     DFN2Stream  *inner;
     DFN2Grid     grid;
-    int          n;            /* frames_per_call */
-    float       *scratch;
+    int          model_id;
+    int          frames_per_call;
     int          block_open;
 } AinrCore;
 
@@ -33,39 +34,28 @@ struct AinrFreqCtx { AinrCore core; };
 
 typedef enum AinrFamily { AINR_FAMILY_PCM = 0, AINR_FAMILY_FREQ } AinrFamily;
 
-/* The graph row of the mask-only or a full model at (sr, fft, N), or NULL. */
-static const GraphIoRow *ainr_graph(int mask_only, int sr, int fft, int n)
-{
-    if (mask_only)
-        return graph_io_find(GRAPH_IO_DFN2_LITE_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_LITE_ROWS), sr, fft, n);
-    return graph_io_find(GRAPH_IO_DFN2_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_ROWS), sr, fft, n);
-}
+/* The models of this library and the graph rows of each. */
+typedef struct AinrModel {
+    int               model_id;
+    const GraphIoRow *rows;
+    int               row_count;
+} AinrModel;
 
-/* cfg to the model's grid and N. Order: cfg->model_id names a model; a grid for (sr, fft); hop_in divisibility; N within
- * DFN2_MODEL_MAX_FRAMES_PER_CALL; a graph for (sr, fft, N). */
-static int ainr_resolve(const AinrConfig *cfg, DFN2Grid *grid, int *n_out)
-{
-    const DFN2GridSpec *row;
-    DFN2GridSpec spec;
-    int model_hop, n;
+static const AinrModel AINR_MODELS[] = {
+    { AINR_MODEL_ID_FULL,    GRAPH_IO_DFN2_ROWS,      GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_ROWS) },
+    { AINR_MODEL_ID_LITE,    GRAPH_IO_DFN2_LITE_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_LITE_ROWS) },
+    { AINR_MODEL_ID_FULL_L0, GRAPH_IO_DFN2_ROWS,      GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_ROWS) },
+};
 
-    if (!cfg || !grid || !n_out) return AINR_ERR_NULL;
-    if (!dfn2_grids_has_model(cfg->model_id)) return AINR_ERR_MODEL_ID;   /* NONE or an unknown id: before the grid */
-    row = dfn2_grids_find(cfg->model_id, cfg->sr, cfg->fft);
-    if (!row) return AINR_ERR_GRID;
-
-    model_hop = cfg->fft / 2;
-    if (model_hop <= 0 || cfg->hop_in <= 0 || cfg->hop_in % model_hop != 0) return AINR_ERR_IN_HOP;
-    n = cfg->hop_in / model_hop;
-    if (n > DFN2_MODEL_MAX_FRAMES_PER_CALL) return AINR_ERR_FRAMES_PER_CALL;
-    if (!ainr_graph(row->mask_only, cfg->sr, cfg->fft, n)) return AINR_ERR_NO_GRAPH;
-
-    spec = *row;
-    spec.frames_per_call = n;
-    if (dfn2_grid_make(grid, &spec) != DFN2_GRID_OK) return AINR_ERR_GRID;
-    *n_out = n;
-    return AINR_OK;
-}
+/* What a config resolves to: the model, its graph row, N, the grid, the inner stream's pool and the whole pool. */
+typedef struct AinrPlan {
+    const AinrModel *model;
+    const GraphIoRow *row;
+    int              frames_per_call;
+    DFN2Grid         grid;
+    StreamPoolDesc   inner;
+    size_t           total;
+} AinrPlan;
 
 /* The inner stream's config: no HPF, attenuation limit off (ainr_set_atten_lim), freq_only for _freq. The ERB pointers
  * may be NULL for sizing. */
@@ -79,128 +69,135 @@ static void ainr_stream_config(AinrFamily family, const DFN2Grid *grid, const fl
     scfg->erb_inv = erb_inv;
 }
 
+/* The pool: the core header, then the inner DFN2Stream's own region (stream_mem.h's overflow-checked stream_carve()).
+ * base NULL only sizes. */
 typedef struct AinrLayout {
-    AinrCore         *core;
-    float            *scratch;
-    void             *inner_pool;
-    DFN2StreamMemReq  sreq;
-    size_t            total;
+    AinrCore *core;
+    void     *inner_pool;
+    size_t    total;
 } AinrLayout;
 
-/* Carves (base != NULL) or just sizes (base == NULL) the core header, the _freq scratch and the inner
- * DFN2Stream's own pool region, in that order, using stream_mem.h's overflow-checked stream_carve(). */
-static int ainr_pool_layout(AinrFamily family, int n, const DFN2Grid *grid, unsigned char *base, AinrLayout *out)
+static int ainr_pool_layout(const AinrPlan *plan, unsigned char *base, AinrLayout *out)
 {
     size_t cursor = 0;
     void *p;
-    DFN2StreamConfig scfg;
 
     memset(out, 0, sizeof(*out));
     if (stream_carve(base, &cursor, sizeof(AinrCore), &p) != 0) return -1;
     out->core = (AinrCore *)p;
-
-    if (family == AINR_FAMILY_FREQ) {
-        if (stream_carve(base, &cursor, (size_t)n * (size_t)grid->n_bins * 4u * sizeof(float), &p) != 0) return -1;
-        out->scratch = (float *)p;
-    }
-
-    ainr_stream_config(family, grid, (const float *)0, (const float *)0, &scfg);
-    if (dfn2_stream_get_mem_size(&scfg, &out->sreq) != 0) return -1;
-
-    if (stream_carve(base, &cursor, (size_t)out->sreq.bytes, &p) != 0) return -1;
+    if (stream_carve(base, &cursor, (size_t)plan->inner.bytes, &p) != 0) return -1;
     out->inner_pool = p;
-
     out->total = cursor;
     return 0;
 }
 
-/* The pool size of a resolved grid. */
-static int ainr_mem_size_resolved(AinrFamily family, int n, const DFN2Grid *grid, StreamMemReq *req)
+/* cfg to the plan. Order: cfg->model_id names a model; a grid for (sr, fft); hop_in divisibility; N within
+ * DFN2_MODEL_MAX_FRAMES_PER_CALL; a graph for (sr, fft, N); a pool size. */
+static int ainr_plan(const AinrConfig *cfg, AinrFamily family, AinrPlan *plan)
 {
+    const DFN2GridSpec *row;
+    DFN2GridSpec spec;
+    DFN2StreamConfig scfg;
     AinrLayout lay;
+    size_t k;
+    int model_hop, n;
 
-    if (ainr_pool_layout(family, n, grid, (unsigned char *)0, &lay) != 0) return AINR_ERR_POOL;
-    req->alignment = AINR_ALIGNMENT;
-    req->bytes = (uint64_t)lay.total;
+    if (!cfg || !plan) return AINR_ERR_NULL;
+    plan->model = NULL;
+    for (k = 0; k < sizeof AINR_MODELS / sizeof AINR_MODELS[0]; ++k)
+        if (AINR_MODELS[k].model_id == cfg->model_id) plan->model = &AINR_MODELS[k];
+    if (!plan->model) return AINR_ERR_MODEL_ID;   /* 0 or an unknown id: before the grid */
+    row = dfn2_grids_find(cfg->model_id, cfg->sr, cfg->fft);
+    if (!row) return AINR_ERR_GRID;
+
+    model_hop = cfg->fft / 2;
+    if (model_hop <= 0 || cfg->hop_in <= 0 || cfg->hop_in % model_hop != 0) return AINR_ERR_IN_HOP;
+    n = cfg->hop_in / model_hop;
+    if (n > DFN2_MODEL_MAX_FRAMES_PER_CALL) return AINR_ERR_FRAMES_PER_CALL;
+    plan->row = graph_io_find(plan->model->rows, plan->model->row_count, cfg->sr, cfg->fft, n);
+    if (!plan->row) return AINR_ERR_NO_GRAPH;
+
+    spec = *row;
+    spec.frames_per_call = n;
+    if (dfn2_grid_make(&spec, &plan->grid) != DFN2_GRID_OK) return AINR_ERR_GRID;
+    plan->frames_per_call = n;
+
+    ainr_stream_config(family, &plan->grid, NULL, NULL, &scfg);
+    if (dfn2_stream_get_mem_size(&scfg, &plan->inner) != 0) return AINR_ERR_POOL;
+    if (ainr_pool_layout(plan, NULL, &lay) != 0) return AINR_ERR_POOL;
+    plan->total = lay.total;
     return AINR_OK;
 }
 
-static int ainr_get_mem_size_family(AinrFamily family, const AinrConfig *cfg, StreamMemReq *req)
+static int ainr_core_mem_size(const AinrConfig *cfg, AinrFamily family, StreamMemReq *req)
 {
-    int n, status;
-    DFN2Grid grid;
+    AinrPlan plan;
+    int rc;
 
     if (!req) return AINR_ERR_NULL;
-    status = ainr_resolve(cfg, &grid, &n);
-    if (status != AINR_OK) return status;
-    return ainr_mem_size_resolved(family, n, &grid, req);
+    rc = ainr_plan(cfg, family, &plan);
+    if (rc != AINR_OK) return rc;
+    req->alignment = AINR_ALIGNMENT;
+    req->bytes = (uint64_t)plan.total;
+    return AINR_OK;
 }
 
 int ainr_get_mem_size(const AinrConfig *cfg, StreamMemReq *req)
 {
-    return ainr_get_mem_size_family(AINR_FAMILY_PCM, cfg, req);
+    return ainr_core_mem_size(cfg, AINR_FAMILY_PCM, req);
 }
 
 int ainr_get_mem_size_freq(const AinrConfig *cfg, StreamMemReq *req)
 {
-    return ainr_get_mem_size_family(AINR_FAMILY_FREQ, cfg, req);
+    return ainr_core_mem_size(cfg, AINR_FAMILY_FREQ, req);
 }
 
 int ainr_get_graph_info(const AinrConfig *cfg, AinrGraphInfo *info)
 {
-    StreamMemReq req;
-    DFN2Grid grid;
-    int n, rc;
+    AinrPlan plan;
+    int rc;
 
     if (!info) return AINR_ERR_NULL;
     memset(info, 0, sizeof *info);
-    rc = ainr_resolve(cfg, &grid, &n);
-    if (rc == AINR_OK) rc = ainr_mem_size_resolved(AINR_FAMILY_PCM, n, &grid, &req);   /* the sizing call's refusals */
+    rc = ainr_plan(cfg, AINR_FAMILY_PCM, &plan);
     if (rc != AINR_OK) return rc;
-    if (graph_io_expand(ainr_graph(grid.mask_only, cfg->sr, cfg->fft, n), &info->ports) != GRAPH_IO_OK)
-        return AINR_ERR_NO_GRAPH;
-    info->model_id = cfg->model_id;
-    info->frames = n;
-    info->n_bins = grid.n_bins;
-    info->n_erb = grid.n_erb;
-    info->queue_frames = dfn2_prepost_latency_frames(&grid);
+    if (graph_io_expand(plan.row, &info->ports) != GRAPH_IO_OK) return AINR_ERR_NO_GRAPH;
+    info->model_id = plan.model->model_id;
+    info->frames = plan.frames_per_call;
+    info->n_bins = plan.grid.n_bins;
+    info->n_erb = plan.grid.n_erb;
+    info->queue_frames = dfn2_prepost_latency_frames(&plan.grid);
     return AINR_OK;
 }
 
 /* Shared by both families. Writes *core only on success; a refused pool is not written. */
-static int ainr_init_common(AinrFamily family, const AinrConfig *cfg, void *pool, size_t pool_bytes,
-                            AinrCore **core_out)
+static int ainr_core_init(const AinrConfig *cfg, AinrFamily family, void *pool, size_t pool_bytes, AinrCore **core_out)
 {
-    StreamMemReq req;
-    int status;
-    int n;
-    DFN2Grid grid;
+    AinrPlan plan;
     DFN2StreamConfig scfg;
     AinrLayout lay;
+    int rc;
 
-    *core_out = (AinrCore *)0;
-    if (!cfg) return AINR_ERR_NULL;
-    status = ainr_resolve(cfg, &grid, &n);
-    if (status != AINR_OK) return status;
+    if (!cfg || !core_out) return AINR_ERR_NULL;
+    rc = ainr_plan(cfg, family, &plan);
+    if (rc != AINR_OK) return rc;
     if (!pool) return AINR_ERR_NULL;
-    status = ainr_mem_size_resolved(family, n, &grid, &req);
-    if (status != AINR_OK) return status;
-    if (pool_bytes < (size_t)req.bytes) return AINR_ERR_POOL;
-    if (((uintptr_t)pool % (uintptr_t)req.alignment) != 0u) return AINR_ERR_POOL;
-    if (!cfg->erb_fwd || !cfg->erb_inv || cfg->n_erb != grid.n_erb) return AINR_ERR_ERB_TABLES;
+    if (pool_bytes < plan.total) return AINR_ERR_POOL;
+    if (((uintptr_t)pool % (uintptr_t)AINR_ALIGNMENT) != 0u) return AINR_ERR_POOL;
+    if (!cfg->erb_fwd || !cfg->erb_inv || cfg->n_erb != plan.grid.n_erb) return AINR_ERR_ERB_TABLES;
 
-    memset(pool, 0, (size_t)req.bytes);
-    if (ainr_pool_layout(family, n, &grid, (unsigned char *)pool, &lay) != 0 ||
-        lay.total != (size_t)req.bytes)   /* sizing/carve agreement */
+    memset(pool, 0, plan.total);
+    if (ainr_pool_layout(&plan, (unsigned char *)pool, &lay) != 0 ||
+        lay.total != plan.total)   /* sizing/carve agreement */
         return AINR_ERR_POOL;
 
-    ainr_stream_config(family, &grid, cfg->erb_fwd, cfg->erb_inv, &scfg);
-    lay.core->inner = dfn2_stream_init(&scfg, lay.inner_pool, (size_t)lay.sreq.bytes);
+    ainr_stream_config(family, &plan.grid, cfg->erb_fwd, cfg->erb_inv, &scfg);
+    lay.core->inner = dfn2_stream_init(&scfg, lay.inner_pool, (size_t)plan.inner.bytes, &plan.inner);
     if (!lay.core->inner) return AINR_ERR_ERB_TABLES;
 
-    lay.core->grid = grid;
-    lay.core->n = n;
-    lay.core->scratch = lay.scratch;
+    lay.core->grid = plan.grid;
+    lay.core->model_id = plan.model->model_id;
+    lay.core->frames_per_call = plan.frames_per_call;
     lay.core->block_open = 0;
     *core_out = lay.core;
     return AINR_OK;
@@ -210,36 +207,38 @@ static int ainr_init_common(AinrFamily family, const AinrConfig *cfg, void *pool
  * context pointer. *ctx is NULL on every refusal. */
 int ainr_init(const AinrConfig *cfg, void *pool, size_t pool_bytes, AinrCtx **ctx)
 {
-    AinrCore *core = (AinrCore *)0;
+    AinrCore *core = NULL;
     int rc;
 
     if (!ctx) return AINR_ERR_NULL;
-    rc = ainr_init_common(AINR_FAMILY_PCM, cfg, pool, pool_bytes, &core);
-    *ctx = (AinrCtx *)core;
+    *ctx = NULL;
+    rc = ainr_core_init(cfg, AINR_FAMILY_PCM, pool, pool_bytes, &core);
+    if (rc == AINR_OK) *ctx = (AinrCtx *)core;
     return rc;
 }
 
 int ainr_init_freq(const AinrConfig *cfg, void *pool, size_t pool_bytes, AinrFreqCtx **ctx)
 {
-    AinrCore *core = (AinrCore *)0;
+    AinrCore *core = NULL;
     int rc;
 
     if (!ctx) return AINR_ERR_NULL;
-    rc = ainr_init_common(AINR_FAMILY_FREQ, cfg, pool, pool_bytes, &core);
-    *ctx = (AinrFreqCtx *)core;
+    *ctx = NULL;
+    rc = ainr_core_init(cfg, AINR_FAMILY_FREQ, pool, pool_bytes, &core);
+    if (rc == AINR_OK) *ctx = (AinrFreqCtx *)core;
     return rc;
 }
 
-static void ainr_reset_core(AinrCore *c)
+static void ainr_core_reset(AinrCore *c)
 {
     dfn2_stream_reset(c->inner);
     c->block_open = 0;
 }
 
-void ainr_reset(AinrCtx *ctx) { if (ctx) ainr_reset_core(&ctx->core); }
-void ainr_reset_freq(AinrFreqCtx *ctx) { if (ctx) ainr_reset_core(&ctx->core); }
+void ainr_reset(AinrCtx *ctx) { if (ctx) ainr_core_reset(&ctx->core); }
+void ainr_reset_freq(AinrFreqCtx *ctx) { if (ctx) ainr_core_reset(&ctx->core); }
 
-static int ainr_set_atten_lim_core(AinrCore *c, float atten_lim_db)
+static int ainr_core_set_atten_lim(AinrCore *c, float atten_lim_db)
 {
     if (!isfinite(atten_lim_db)) return AINR_ERR_NONFINITE_INPUT;
     return dfn2_stream_set_atten_lim(c->inner, atten_lim_db) == 0 ? AINR_OK : AINR_ERR_SEQUENCE;
@@ -247,145 +246,81 @@ static int ainr_set_atten_lim_core(AinrCore *c, float atten_lim_db)
 
 int ainr_set_atten_lim(AinrCtx *ctx, float atten_lim_db)
 {
-    return ctx ? ainr_set_atten_lim_core(&ctx->core, atten_lim_db) : AINR_ERR_NULL;
+    return ctx ? ainr_core_set_atten_lim(&ctx->core, atten_lim_db) : AINR_ERR_NULL;
 }
 
 int ainr_set_atten_lim_freq(AinrFreqCtx *ctx, float atten_lim_db)
 {
-    return ctx ? ainr_set_atten_lim_core(&ctx->core, atten_lim_db) : AINR_ERR_NULL;
+    return ctx ? ainr_core_set_atten_lim(&ctx->core, atten_lim_db) : AINR_ERR_NULL;
+}
+
+static unsigned int ainr_core_generation(const AinrCore *c)
+{
+    return dfn2_stream_state_generation(c->inner);
 }
 
 unsigned int ainr_state_generation(const AinrCtx *ctx)
 {
-    return ctx ? dfn2_stream_state_generation(ctx->core.inner) : 0u;
+    return ctx ? ainr_core_generation(&ctx->core) : 0u;
 }
 
 unsigned int ainr_state_generation_freq(const AinrFreqCtx *ctx)
 {
-    return ctx ? dfn2_stream_state_generation(ctx->core.inner) : 0u;
-}
-
-/* Fills StreamWork from the inner API's one open hop: shapes (ONNX logical [b,c,h,w], w innermost)
- * from the grid, data pointers and element counts from the authoritative DFN2Prepost views. */
-static void ainr_fill_work(const DFN2Grid *grid, const DFN2PrepostInputs *in,
-                           const DFN2PrepostOutputs *out, unsigned int generation, StreamWork *work)
-{
-    StreamTensorIn *ti = work->inputs;
-    StreamTensorOut *to = work->outputs;
-
-    memset(work, 0, sizeof(*work));   /* the entries past the counts are zero (the lite model's outputs[1], [2]) */
-    ti[0].data = in->erb_window;
-    ti[0].elements = in->erb_window_elements;
-    ti[0].w = (unsigned int)grid->n_erb;
-    ti[0].h = (unsigned int)grid->input_frames;
-    ti[0].c = 1u;
-    ti[0].b = 1u;
-
-    ti[1].data = in->spec_window;
-    ti[1].elements = in->spec_window_elements;
-    ti[1].w = (unsigned int)grid->df_bins;
-    ti[1].h = (unsigned int)grid->input_frames;
-    ti[1].c = 2u;
-    ti[1].b = 1u;
-    work->input_count = 2;
-
-    to[0].data = out->erb_mask;
-    to[0].elements = out->erb_mask_elements;
-    to[0].w = (unsigned int)grid->n_erb;
-    to[0].h = (unsigned int)grid->frames_per_call;
-    to[0].c = 1u;
-    to[0].b = 1u;
-    work->output_count = 1;
-
-    if (!grid->mask_only) {   /* the full model's deep-filter heads */
-        /* (B, T, df_bins, df_order * 2) of the exported graph, innermost first. */
-        to[1].data = out->coefs;
-        to[1].elements = out->coefs_elements;
-        to[1].w = (unsigned int)grid->df_order * 2u;
-        to[1].h = (unsigned int)grid->df_bins;
-        to[1].c = (unsigned int)grid->frames_per_call;
-        to[1].b = 1u;
-
-        /* (B, T, 1) of the exported graph. */
-        to[2].data = out->alpha;
-        to[2].elements = out->alpha_elements;
-        to[2].w = 1u;
-        to[2].h = (unsigned int)grid->frames_per_call;
-        to[2].c = 1u;
-        to[2].b = 1u;
-        work->output_count = 3;
-    }
-
-    work->state_generation = generation;
-}
-
-/* The block's work: the hop's action, with the tensors on SUBMIT, else an all-zero work (generation 0). */
-static void ainr_prepare_work(const DFN2Grid *grid, const DFN2HopIO *hio, StreamWork *work)
-{
-    if (hio->action == STREAM_WORK_SUBMIT)
-        ainr_fill_work(grid, &hio->inputs, &hio->outputs, hio->state_generation, work);
-    else
-        memset(work, 0, sizeof(*work));
-    work->action = hio->action;
+    return ctx ? ainr_core_generation(&ctx->core) : 0u;
 }
 
 /* ---------------------------------------------------------------------------------------------
- * Block entries. N == 1 is the per-hop stream (BYPASS on the first mask_lookahead hops); N > 1 is one packet
- * of N hops and one job. AINR_OK with *hio filled, AINR_ERR_SEQUENCE on a contract error.
+ * The block's StreamWork, from the stream's open call: shapes (ONNX logical [b,c,h,w], w innermost) from the grid,
+ * data pointers and element counts from the authoritative DFN2Prepost views.
  * ------------------------------------------------------------------------------------------- */
 
-static int ainr_open_pcm(AinrCore *c, const int16_t *pcm_in, DFN2HopIO *hio)
+/* The mask-only model's graph: erb and spec windows in, the band mask out. */
+static void ainr_block_fill_lite(const DFN2Grid *grid, const DFN2HopIO *hio, StreamWork *work)
 {
-    int rc = c->n == 1 ? dfn2_stream_pre_process(c->inner, pcm_in, hio)
-                       : dfn2_stream_pre_process_packet(c->inner, pcm_in, hio);
-    return rc == 1 ? AINR_OK : AINR_ERR_SEQUENCE;
+    stream_set_in(&work->inputs[0], hio->inputs.erb, 1u, 1u, (unsigned int)grid->input_frames, (unsigned int)grid->n_erb);
+    stream_set_in(&work->inputs[1], hio->inputs.spec, 1u, 2u, (unsigned int)grid->input_frames, (unsigned int)grid->df_bins);
+    work->input_count = 2;
+    stream_set_out(&work->outputs[0], hio->outputs.erb_mask, 1u, 1u, (unsigned int)grid->frames_per_call,
+                   (unsigned int)grid->n_erb);
+    work->output_count = 1;
 }
 
-/* Spectrum -> spectrum: converts the caller's n audio-scale est/app frames to MODEL scale in `scratch` before the
- * stream's _freq_dual entry; a bin the stream refuses as out of range is AINR_ERR_NONFINITE_INPUT. */
-static int ainr_open_freq(AinrCore *c, const float *est_re, const float *est_im,
-                          const float *app_re, const float *app_im, DFN2HopIO *hio)
+/* The full models' graph: the mask-only graph's tensors plus the deep-filter heads. */
+static void ainr_block_fill_full(const DFN2Grid *grid, const DFN2HopIO *hio, StreamWork *work)
 {
-    const size_t count = (size_t)c->n * (size_t)c->grid.n_bins;
-    const float scale = dfn2_stft_scale(c->grid.n_fft);
-    float *s_est_re = c->scratch;
-    float *s_est_im = c->scratch + count;
-    float *s_app_re = c->scratch + 2 * count;
-    float *s_app_im = c->scratch + 3 * count;
-    size_t k;
-    int rc;
+    ainr_block_fill_lite(grid, hio, work);
+    /* (B, T, df_bins, df_order * 2) of the exported graph, innermost first. */
+    stream_set_out(&work->outputs[1], hio->outputs.coefs, 1u, (unsigned int)grid->frames_per_call,
+                   (unsigned int)grid->df_bins, (unsigned int)grid->df_order * 2u);
+    /* (B, T, 1) of the exported graph. */
+    stream_set_out(&work->outputs[2], hio->outputs.alpha, 1u, 1u, (unsigned int)grid->frames_per_call, 1u);
+    work->output_count = 3;
+}
 
-    for (k = 0; k < count; ++k) {
-        s_est_re[k] = est_re[k] * scale;
-        s_est_im[k] = est_im[k] * scale;
-        s_app_re[k] = app_re[k] * scale;
-        s_app_im[k] = app_im[k] * scale;
+/* The block's work: the call's action, with the tensors on SUBMIT, else an all-zero work (generation 0). */
+static void ainr_prepare_work(const AinrCore *c, const DFN2HopIO *hio, StreamWork *work)
+{
+    memset(work, 0, sizeof(*work));
+    work->action = hio->action;
+    if (hio->action != STREAM_WORK_SUBMIT) return;
+    switch (c->model_id) {
+    case AINR_MODEL_ID_FULL:
+    case AINR_MODEL_ID_FULL_L0:
+        ainr_block_fill_full(&c->grid, hio, work);
+        break;
+    case AINR_MODEL_ID_LITE:
+        ainr_block_fill_lite(&c->grid, hio, work);
+        break;
+    default:
+        return;
     }
-    rc = c->n == 1
-        ? dfn2_stream_pre_process_freq_dual(c->inner, s_est_re, s_est_im, s_app_re, s_app_im, hio)
-        : dfn2_stream_pre_process_packet_freq_dual(c->inner, s_est_re, s_est_im, s_app_re, s_app_im, hio);
-    if (rc == DFN2_STREAM_ERR_RANGE) return AINR_ERR_NONFINITE_INPUT;
-    return rc == 1 ? AINR_OK : AINR_ERR_SEQUENCE;
+    work->state_generation = hio->state_generation;
 }
 
-/* Close/deliver half of _freq: closes the block and writes its n frames, the SAME dfn2_stft_unscale() multiply
- * applied uniformly to every frame, never twice and never only to some frames. */
-static int ainr_close_spectrum(AinrCore *c, int run_status, float *out_re, float *out_im)
-{
-    const size_t count = (size_t)c->n * (size_t)c->grid.n_bins;
-    const float unscale = dfn2_stft_unscale(c->grid.n_fft);
-    int valid = 0;
-    size_t k;
-    int rc = c->n == 1 ? dfn2_stream_post_process_freq(c->inner, run_status, out_re, out_im, &valid)
-                       : dfn2_stream_post_process_packet_freq(c->inner, run_status, out_re, out_im, &valid);
-
-    if (rc < 0) return AINR_ERR_SEQUENCE;
-    for (k = 0; k < count; ++k) {
-        out_re[k] *= unscale;
-        out_im[k] *= unscale;
-    }
-    return AINR_OK;
-}
+/* ---------------------------------------------------------------------------------------------
+ * Block entries. N == 1 is the per-hop stream (BYPASS on the first mask_lookahead hops); N > 1 is one call of N hops
+ * and one job. AINR_OK with the work filled, AINR_ERR_SEQUENCE on a contract error.
+ * ------------------------------------------------------------------------------------------- */
 
 int ainr_preprocess(AinrCtx *ctx, const int16_t *pcm_in, StreamWork *work)
 {
@@ -395,9 +330,9 @@ int ainr_preprocess(AinrCtx *ctx, const int16_t *pcm_in, StreamWork *work)
     if (!ctx || !pcm_in || !work) return AINR_ERR_NULL;
     c = &ctx->core;
     if (c->block_open) return AINR_ERR_SEQUENCE;
-    if (ainr_open_pcm(c, pcm_in, &hio) != AINR_OK) return AINR_ERR_SEQUENCE;
+    if (dfn2_stream_pre_process(c->inner, pcm_in, &hio) != 1) return AINR_ERR_SEQUENCE;
 
-    ainr_prepare_work(&c->grid, &hio, work);
+    ainr_prepare_work(c, &hio, work);
     c->block_open = 1;
     return AINR_OK;
 }
@@ -410,28 +345,29 @@ int ainr_postprocess(AinrCtx *ctx, int run_status, int16_t *pcm_out)
     if (!ctx || !pcm_out) return AINR_ERR_NULL;
     c = &ctx->core;
     if (!c->block_open) return AINR_ERR_SEQUENCE;
-    rc = c->n == 1 ? dfn2_stream_post_process(c->inner, run_status, pcm_out)
-                   : dfn2_stream_post_process_packet(c->inner, run_status, pcm_out);
+    rc = dfn2_stream_post_process(c->inner, run_status, pcm_out);
     c->block_open = 0;
-    return rc < 0 ? AINR_ERR_SEQUENCE : AINR_OK;
+    return rc == 1 ? AINR_OK : AINR_ERR_SEQUENCE;
 }
 
+/* Spectrum -> spectrum: the stream checks the whole block before any frame enters, so a refusal leaves the normaliser
+ * state, the queue and the generation untouched and opens no block; a bin it refuses as out of range is
+ * AINR_ERR_NONFINITE_INPUT. */
 int ainr_preprocess_freq(AinrFreqCtx *ctx, const float *est_re, const float *est_im,
                          const float *app_re, const float *app_im, StreamWork *work)
 {
     AinrCore *c;
     DFN2HopIO hio;
-    int status;
+    int rc;
 
     if (!ctx || !est_re || !est_im || !app_re || !app_im || !work) return AINR_ERR_NULL;
     c = &ctx->core;
     if (c->block_open) return AINR_ERR_SEQUENCE;
-    /* The stream checks the whole block before any frame enters, so a refusal leaves the normaliser state, the
-     * queue and the generation untouched and opens no block. */
-    status = ainr_open_freq(c, est_re, est_im, app_re, app_im, &hio);
-    if (status != AINR_OK) return status;
+    rc = dfn2_stream_pre_process_freq(c->inner, est_re, est_im, app_re, app_im, &hio);
+    if (rc == STREAM_ERR_RANGE) return AINR_ERR_NONFINITE_INPUT;
+    if (rc != 1) return AINR_ERR_SEQUENCE;
 
-    ainr_prepare_work(&c->grid, &hio, work);
+    ainr_prepare_work(c, &hio, work);
     c->block_open = 1;
     return AINR_OK;
 }
@@ -439,30 +375,30 @@ int ainr_preprocess_freq(AinrFreqCtx *ctx, const float *est_re, const float *est
 int ainr_postprocess_freq(AinrFreqCtx *ctx, int run_status, float *out_re, float *out_im)
 {
     AinrCore *c;
-    int status;
+    int rc;
 
     if (!ctx || !out_re || !out_im) return AINR_ERR_NULL;
     c = &ctx->core;
     if (!c->block_open) return AINR_ERR_SEQUENCE;
-    status = ainr_close_spectrum(c, run_status, out_re, out_im);
+    rc = dfn2_stream_post_process_freq(c->inner, run_status, out_re, out_im);
     c->block_open = 0;
-    return status;
+    return rc == 1 ? AINR_OK : AINR_ERR_SEQUENCE;
 }
 
 const char *ainr_status_text(int code)
 {
     switch (code) {
     case AINR_OK: return "ok";
-    case AINR_ERR_NULL: return "null argument";
-    case AINR_ERR_MODEL_ID: return "model_id is AINR_MODEL_ID_NONE or no model of this library";
-    case AINR_ERR_GRID: return "no grid of the model for (sr, fft)";
-    case AINR_ERR_IN_HOP: return "hop_in is not a positive multiple of model_hop";
-    case AINR_ERR_FRAMES_PER_CALL: return "frames per call (hop_in / model_hop) beyond the model's maximum";
+    case AINR_ERR_NULL: return "NULL argument";
+    case AINR_ERR_MODEL_ID: return "model id is NONE or not a model of this library";
+    case AINR_ERR_GRID: return "no grid of the model at (sr, fft)";
+    case AINR_ERR_IN_HOP: return "hop_in is not a positive multiple of the model hop";
+    case AINR_ERR_FRAMES_PER_CALL: return "frames per call beyond the model's maximum";
     case AINR_ERR_POOL: return "pool too small or misaligned";
-    case AINR_ERR_ERB_TABLES: return "ERB tables missing, of another band count than the grid's, or refused (a non-finite or negative forward value, or an inverse that is not a partition of unity)";
-    case AINR_ERR_SEQUENCE: return "preprocess/postprocess called out of sequence";
-    case AINR_ERR_NONFINITE_INPUT: return "non-finite input (spectrum bin or attenuation limit); refused, state untouched";
-    case AINR_ERR_NO_GRAPH: return "no graph registered for this configuration";
-    default: return "unknown ainr status";
+    case AINR_ERR_SEQUENCE: return "preprocess and postprocess not called in pairs";
+    case AINR_ERR_NONFINITE_INPUT: return "non-finite or out-of-range input";
+    case AINR_ERR_NO_GRAPH: return "no graph of the model at (sr, fft, N)";
+    case AINR_ERR_ERB_TABLES: return "ERB tables missing, of another size or invalid";
+    default: return "unknown status";
     }
 }

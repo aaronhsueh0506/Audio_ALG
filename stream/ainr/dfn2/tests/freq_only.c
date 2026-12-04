@@ -4,9 +4,9 @@
  *     between hops and inside one) returns, hop for hop, the codes, job tensors, generation, validity flag and
  *     spectra of a full context fed the same;
  *   - the canary zones are intact afterwards: nothing was written outside the pool;
- *   - the PCM entries (per-hop and packet) return -1 and write nothing, hpf_enable is refused, and a descriptor of the
+ *   - the PCM entries return -1 and write nothing, hpf_enable is refused, and a descriptor of the
  *     other kind of context is refused in both directions.
- * A row with N > 1 runs the packet entries (N frames per call, mask_lookahead 0). */
+ * A row with N > 1 runs N frames per call (mask_lookahead 0). */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -16,32 +16,27 @@
 
 #include "dfn2_stream.h"
 #include "erb_fixture.h"
+#include "stream_test.h"
 
-typedef struct Row { int sr, fft, n_erb, mask_lookahead, df_lookahead, n; } Row;
+typedef struct Row { int sr, fft, n_erb, mask_lookahead, df_lookahead, n; uint64_t slim; } Row;   /* slim: the freq_only pool */
 
 #if DFN2_TEST_MASK_ONLY
 static const Row ROWS[] = {
-    { 48000, 1024, 32, 1, 0, 1 },
-    { 16000, 256, 24, 0, 0, 8 },
-    { 48000, 1024, 96, 1, 0, 1 },
+    { 48000, 1024, 32, 1, 0, 1, 28128 },
+    { 16000, 256, 24, 0, 0, 8, 31008 },
+    { 48000, 1024, 96, 1, 0, 1, 30688 },
 };
 #else
 static const Row ROWS[] = {
-    { 16000, 256, 24, 0, 0, 1 },
-    { 16000, 256, 24, 0, 0, 8 },
-    { 48000, 1024, 32, 1, 1, 1 },
-    { 32000, 512, 28, 2, 4, 1 },
-    { 48000, 1024, 96, 1, 1, 1 },
+    { 16000, 256, 24, 0, 0, 1, 46608 },
+    { 16000, 256, 24, 0, 0, 8, 94624 },
+    { 48000, 1024, 32, 1, 1, 1, 88400 },
+    { 32000, 512, 28, 2, 4, 1, 76496 },
+    { 48000, 1024, 96, 1, 1, 1, 90960 },
 };
 #endif
 
-#define GUARD 4096u
-#define CANARY 0xC3
 #define HOPS 420
-
-static int g_fail;
-#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); \
-                                       fprintf(stderr, "\n"); ++g_fail; } } while (0)
 
 static DFN2Grid make_grid(const Row *r) {
     DFN2GridSpec spec;
@@ -54,24 +49,8 @@ static DFN2Grid make_grid(const Row *r) {
     spec.mask_lookahead = r->mask_lookahead;
     dfn2_test_spec_model(&spec, r->df_lookahead);
     spec.frames_per_call = r->n;
-    if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(2); }
+    if (dfn2_grid_make(&spec, &grid) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(2); }
     return grid;
-}
-
-/* A pool of `bytes` with GUARD canary bytes on each side; *raw is what to free. */
-static unsigned char *guarded_pool(size_t bytes, unsigned char **raw) {
-    void *p = NULL;
-    if (posix_memalign(&p, 16, bytes + 2u * GUARD) != 0) exit(2);
-    memset(p, CANARY, bytes + 2u * GUARD);
-    *raw = (unsigned char *)p;
-    return *raw + GUARD;
-}
-
-static int guards_intact(const unsigned char *raw, size_t bytes) {
-    size_t k;
-    for (k = 0; k < GUARD; ++k)
-        if (raw[k] != CANARY || raw[GUARD + bytes + k] != CANARY) return 0;
-    return 1;
 }
 
 /* Heads of hop t, the same for both contexts; returns the model status. `kind` 1: fails after half the mask,
@@ -85,29 +64,18 @@ static int fill_heads(DFN2PrepostOutputs *out, int t, int kind) {
     if (kind == 2) out->erb_mask[out->erb_mask_elements / 3] = (float)NAN;
     for (i = 0; i < out->coefs_elements; ++i) out->coefs[i] = 0.03f * (float)((i + (size_t)t) % 7) - 0.08f;
     for (i = 0; i < out->alpha_elements; ++i) out->alpha[i] = 0.25f * (float)((t + (int)i) % 4);
-    for (i = 0; i < out->df_convp_window_elements; ++i) out->df_convp_window_next[i] = 0.0f;
-    for (i = 0; i < out->gru_hidden_elements; ++i) out->gru_hidden_next[i] = 0.0f;
+    for (i = 0; i < out->df_convp_history_elements; ++i) out->df_convp_history_out[i] = 0.0f;
+    for (i = 0; i < out->h_gru_elements; ++i) out->h_gru_out[i] = 0.0f;
     return 0;
-}
-
-/* The _freq entries of one hop (N == 1) or one packet of N frames. */
-static int pre_freq(DFN2Stream *s, const DFN2Grid *g, const float *er, const float *ei, const float *pr, const float *pi_,
-                    DFN2HopIO *io) {
-    return g->frames_per_call == 1 ? dfn2_stream_pre_process_freq_dual(s, er, ei, pr, pi_, io)
-                                   : dfn2_stream_pre_process_packet_freq_dual(s, er, ei, pr, pi_, io);
-}
-static int post_freq(DFN2Stream *s, const DFN2Grid *g, int rc, float *re, float *im, int *valid) {
-    return g->frames_per_call == 1 ? dfn2_stream_post_process_freq(s, rc, re, im, valid)
-                                   : dfn2_stream_post_process_packet_freq(s, rc, re, im, valid);
 }
 
 static int same_job(const DFN2HopIO *a, const DFN2HopIO *b) {
     if (a->action != b->action || a->state_generation != b->state_generation) return 0;
     if (a->action != STREAM_WORK_SUBMIT) return 1;
-    return a->inputs.erb_window_elements == b->inputs.erb_window_elements &&
-           a->inputs.spec_window_elements == b->inputs.spec_window_elements &&
-           memcmp(a->inputs.erb_window, b->inputs.erb_window, a->inputs.erb_window_elements * sizeof(float)) == 0 &&
-           memcmp(a->inputs.spec_window, b->inputs.spec_window, a->inputs.spec_window_elements * sizeof(float)) == 0;
+    return a->inputs.erb_elements == b->inputs.erb_elements &&
+           a->inputs.spec_elements == b->inputs.spec_elements &&
+           memcmp(a->inputs.erb, b->inputs.erb, a->inputs.erb_elements * sizeof(float)) == 0 &&
+           memcmp(a->inputs.spec, b->inputs.spec, a->inputs.spec_elements * sizeof(float)) == 0;
 }
 
 /* `slim` (freq_only) against `full`, hop for hop. Returns the number of differing hops. */
@@ -141,26 +109,28 @@ static int run_pair(DFN2Stream *slim, DFN2Stream *full, const DFN2Grid *g, const
         if ((t % 13) == 6) {   /* a bin beyond the limit, then a NaN: refused, nothing consumed */
             float keep = er[5];
             er[5] = 1.0e21f;
-            src = pre_freq(slim, g, er, ei, pr, pi_, &sio);
-            frc = pre_freq(full, g, er, ei, pr, pi_, &fio);
+            src = dfn2_stream_pre_process_freq(slim, er, ei, pr, pi_, &sio);
+            frc = dfn2_stream_pre_process_freq(full, er, ei, pr, pi_, &fio);
             er[5] = (float)NAN;
-            if (src != DFN2_STREAM_ERR_RANGE || frc != DFN2_STREAM_ERR_RANGE || pre_freq(slim, g, er, ei, pr, pi_, &sio) != DFN2_STREAM_ERR_RANGE) ++bad;
+            if (src != STREAM_ERR_RANGE || frc != STREAM_ERR_RANGE || dfn2_stream_pre_process_freq(slim, er, ei, pr, pi_, &sio) != STREAM_ERR_RANGE) ++bad;
             er[5] = keep;
         }
         memset(&sio, 0, sizeof(sio));
         memset(&fio, 0, sizeof(fio));
-        src = pre_freq(slim, g, er, ei, (t % 5) == 2 ? er : pr, (t % 5) == 2 ? ei : pi_, &sio);
-        frc = pre_freq(full, g, er, ei, (t % 5) == 2 ? er : pr, (t % 5) == 2 ? ei : pi_, &fio);
+        src = dfn2_stream_pre_process_freq(slim, er, ei, (t % 5) == 2 ? er : pr, (t % 5) == 2 ? ei : pi_, &sio);
+        frc = dfn2_stream_pre_process_freq(full, er, ei, (t % 5) == 2 ? er : pr, (t % 5) == 2 ? ei : pi_, &fio);
         if (src != 1 || frc != 1 || !same_job(&sio, &fio)) { ++bad; break; }
         if (sio.action == STREAM_WORK_SUBMIT) { srm = fill_heads(&sio.outputs, t, kind); frm = fill_heads(&fio.outputs, t, kind); }
         if (t == 150 || t == 300) {   /* reset with the hop open: the hop is dropped */
             dfn2_stream_reset(slim); dfn2_stream_reset(full);
-            if (post_freq(slim, g, 0, sre, sim, &sv) != -1 || post_freq(full, g, 0, fre, fim, &fv) != -1) ++bad;
+            if (dfn2_stream_post_process_freq(slim, 0, sre, sim) != -1 || dfn2_stream_post_process_freq(full, 0, fre, fim) != -1) ++bad;
             continue;
         }
-        src = post_freq(slim, g, srm, sre, sim, &sv);
-        frc = post_freq(full, g, frm, fre, fim, &fv);
-        if (src != 0 || frc != 0 || sv != fv || srm != frm ||
+        src = dfn2_stream_post_process_freq(slim, srm, sre, sim);
+        frc = dfn2_stream_post_process_freq(full, frm, fre, fim);
+        sv = dfn2_stream_valid_frames(slim);
+        fv = dfn2_stream_valid_frames(full);
+        if (src != 1 || frc != 1 || sv != fv || srm != frm ||
             dfn2_stream_state_generation(slim) != dfn2_stream_state_generation(full) ||
             memcmp(sre, fre, (size_t)nb * sizeof(float)) != 0 || memcmp(sim, fim, (size_t)nb * sizeof(float)) != 0)
             ++bad;
@@ -182,15 +152,12 @@ static void check_pcm_refused(DFN2Stream *slim, const DFN2Grid *g, const char *l
     memset(&io, 0x5A, sizeof(io));
     before = io;
     CHECK(dfn2_stream_pre_process(slim, pcm, &io) == -1, "%s: PCM pre_process accepted", label);
-    CHECK(dfn2_stream_pre_process_packet(slim, pcm, &io) == -1, "%s: PCM pre_process_packet accepted", label);
     CHECK(memcmp(&io, &before, sizeof(io)) == 0, "%s: a refused PCM pre_process wrote io", label);
-    CHECK(pre_freq(slim, g, z, z + nb, z, z + nb, &io) == 1, "%s: _freq pre after the refusal", label);
+    CHECK(dfn2_stream_pre_process_freq(slim, z, z + nb, z, z + nb, &io) == 1, "%s: _freq pre after the refusal", label);
     CHECK(dfn2_stream_post_process(slim, 0, pcm + hop) == -1, "%s: PCM post_process accepted", label);
-    CHECK(dfn2_stream_post_process_packet(slim, 0, pcm + hop) == -1, "%s: PCM post_process_packet accepted", label);
     for (k = 0; k < 2 * hop; ++k) untouched &= pcm[k] == (int16_t)(1234 + k);
     CHECK(untouched, "%s: a refused PCM entry wrote PCM", label);
-    CHECK(post_freq(slim, g, 1, z, z + nb, NULL) == 0, "%s: the open _freq hop was lost", label);
-    CHECK(dfn2_stream_hop_size(slim) == g->hop, "%s: hop size", label);
+    CHECK(dfn2_stream_post_process_freq(slim, 1, z, z + nb) == 1, "%s: the open _freq hop is gone", label);
     free(pcm);
     free(z);
 }
@@ -201,7 +168,7 @@ static void run_row(const Row *r) {
     float *fwd = (float *)malloc(elems * sizeof(float));
     float *inv = (float *)malloc(elems * sizeof(float));
     DFN2StreamConfig cfull, cslim;
-    DFN2StreamMemReq rfull, rslim;
+    StreamPoolDesc rfull, rslim;
     unsigned char *raw, *pool;
     void *fpool = NULL;
     DFN2Stream *slim, *full;
@@ -220,30 +187,31 @@ static void run_row(const Row *r) {
     cslim = cfull;
     cslim.freq_only = 1;
     CHECK(dfn2_stream_get_mem_size(&cfull, &rfull) == 0 && dfn2_stream_get_mem_size(&cslim, &rslim) == 0, "%s: sizing", label);
+    CHECK(rslim.bytes == r->slim, "%s: freq_only pool %llu, want %llu", label, (unsigned long long)rslim.bytes, (unsigned long long)r->slim);
     CHECK(rslim.bytes < rfull.bytes && rslim.build_flags_hash != rfull.build_flags_hash &&
           rslim.layout_version == DFN2_STREAM_LAYOUT_VERSION, "%s: the two descriptors do not differ", label);
     {
         DFN2StreamConfig chpf = cslim;
-        DFN2StreamMemReq rhpf;
+        StreamPoolDesc rhpf;
         chpf.hpf_enable = 1;
         chpf.hpf_cutoff_hz = 100.0f;
         CHECK(dfn2_stream_get_mem_size(&chpf, &rhpf) == -1, "%s: freq_only with hpf_enable sized", label);
     }
 
     if (posix_memalign(&fpool, 16, (size_t)rfull.bytes) != 0) exit(2);
-    pool = guarded_pool((size_t)rslim.bytes, &raw);
+    pool = stream_test_guarded_pool((size_t)rslim.bytes, &raw);
     /* a descriptor of the other kind is refused, whatever the pool size */
-    CHECK(dfn2_stream_init_ex(&cslim, fpool, (size_t)rfull.bytes, &rfull) == NULL, "%s: freq_only init took a full descriptor", label);
-    CHECK(dfn2_stream_init_ex(&cfull, fpool, (size_t)rfull.bytes, &rslim) == NULL, "%s: full init took a freq_only descriptor", label);
-    CHECK(dfn2_stream_init_ex(&cslim, pool, (size_t)rslim.bytes - 16u, &rslim) == NULL, "%s: undersized pool accepted", label);
-    CHECK(guards_intact(raw, (size_t)rslim.bytes), "%s: a refused init wrote outside the pool", label);
-    slim = dfn2_stream_init_ex(&cslim, pool, (size_t)rslim.bytes, &rslim);
-    full = dfn2_stream_init_ex(&cfull, fpool, (size_t)rfull.bytes, &rfull);
+    CHECK(dfn2_stream_init(&cslim, fpool, (size_t)rfull.bytes, &rfull) == NULL, "%s: freq_only init took a full descriptor", label);
+    CHECK(dfn2_stream_init(&cfull, fpool, (size_t)rfull.bytes, &rslim) == NULL, "%s: full init took a freq_only descriptor", label);
+    CHECK(dfn2_stream_init(&cslim, pool, (size_t)rslim.bytes - 16u, &rslim) == NULL, "%s: undersized pool accepted", label);
+    CHECK(stream_test_guards_intact(raw, (size_t)rslim.bytes), "%s: a refused init wrote outside the pool", label);
+    slim = dfn2_stream_init(&cslim, pool, (size_t)rslim.bytes, &rslim);
+    full = dfn2_stream_init(&cfull, fpool, (size_t)rfull.bytes, &rfull);
     CHECK(slim != NULL && full != NULL, "%s: init on the exact pool size", label);
     if (slim && full) {
         CHECK(run_pair(slim, full, &g, label) == 0, "%s: the freq_only context differs from the full context", label);
         check_pcm_refused(slim, &g, label);
-        CHECK(guards_intact(raw, (size_t)rslim.bytes), "%s: the freq_only context wrote outside the pool", label);
+        CHECK(stream_test_guards_intact(raw, (size_t)rslim.bytes), "%s: the freq_only context wrote outside the pool", label);
     }
     free(raw);
 
@@ -253,9 +221,9 @@ static void run_row(const Row *r) {
 }
 
 int main(void) {
+    char detail[32];
     size_t i;
     for (i = 0; i < sizeof(ROWS) / sizeof(ROWS[0]); ++i) run_row(&ROWS[i]);
-    if (g_fail) { printf("freq_only: %d check(s) FAILED\n", g_fail); return 1; }
-    printf("freq_only: %d grid(s) -- PASS\n", (int)(sizeof(ROWS) / sizeof(ROWS[0])));
-    return 0;
+    snprintf(detail, sizeof detail, "%d grid(s)", (int)(sizeof(ROWS) / sizeof(ROWS[0])));
+    return stream_test_summary("freq_only", DFN2_TEST_MASK_ONLY ? "mask_only" : "full", detail);
 }

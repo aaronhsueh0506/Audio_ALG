@@ -20,8 +20,8 @@ static int raw_fill_accel(DFN2PrepostOutputs *out) {
     for (i = 0; i < out->erb_mask_elements; ++i) out->erb_mask[i] = 0.3f;
     for (i = 0; i < out->coefs_elements; ++i) out->coefs[i] = 0.0f;
     for (i = 0; i < out->alpha_elements; ++i) out->alpha[i] = 0.0f;
-    for (i = 0; i < out->gru_hidden_elements; ++i) out->gru_hidden_next[i] = 0.0f;
-    for (i = 0; i < out->df_convp_window_elements; ++i) out->df_convp_window_next[i] = 0.0f;
+    for (i = 0; i < out->h_gru_elements; ++i) out->h_gru_out[i] = 0.0f;
+    for (i = 0; i < out->df_convp_history_elements; ++i) out->df_convp_history_out[i] = 0.0f;
     return 0;
 }
 
@@ -47,7 +47,7 @@ static DFN2Grid make_grid_16k_256(int frames_per_call) {
     spec.mask_lookahead = 0;
     spec.df_lookahead = 0;
     spec.frames_per_call = frames_per_call;
-    if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(1); }
+    if (dfn2_grid_make(&spec, &grid) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(1); }
     return grid;
 }
 
@@ -88,7 +88,7 @@ static int test_n1_matches_reference(const ErbTables *erb) {
     StreamMemReq req;
     DFN2Grid grid = make_grid_16k_256(1);
     DFN2StreamConfig scfg;
-    DFN2StreamMemReq sreq;
+    StreamPoolDesc sreq;
     void *ainr_pool, *ref_pool;
     AinrCtx *ctx;
     DFN2Stream *ref;
@@ -110,7 +110,7 @@ static int test_n1_matches_reference(const ErbTables *erb) {
     scfg.erb_inv = erb->inv;
     if (dfn2_stream_get_mem_size(&scfg, &sreq) != 0) { fprintf(stderr, "dfn2_stream_get_mem_size fail\n"); return 1; }
     ref_pool = alloc_aligned((size_t)sreq.bytes, sreq.alignment);
-    ref = dfn2_stream_init(&scfg, ref_pool, (size_t)sreq.bytes);
+    ref = dfn2_stream_init(&scfg, ref_pool, (size_t)sreq.bytes, &sreq);
     if (!ref) { fprintf(stderr, "dfn2_stream_init fail\n"); return 1; }
 
     pcm_in = (int16_t *)malloc((size_t)hops * (size_t)hop * sizeof(int16_t));
@@ -141,7 +141,7 @@ static int test_n8_two_blocks_matches_reference(const ErbTables *erb) {
     StreamMemReq req;
     DFN2Grid grid = make_grid_16k_256(1);
     DFN2StreamConfig scfg;
-    DFN2StreamMemReq sreq;
+    StreamPoolDesc sreq;
     void *ainr_pool, *ref_pool;
     AinrCtx *ctx;
     DFN2Stream *ref;
@@ -164,7 +164,7 @@ static int test_n8_two_blocks_matches_reference(const ErbTables *erb) {
     scfg.erb_inv = erb->inv;
     if (dfn2_stream_get_mem_size(&scfg, &sreq) != 0) { fprintf(stderr, "dfn2_stream_get_mem_size fail\n"); return 1; }
     ref_pool = alloc_aligned((size_t)sreq.bytes, sreq.alignment);
-    ref = dfn2_stream_init(&scfg, ref_pool, (size_t)sreq.bytes);
+    ref = dfn2_stream_init(&scfg, ref_pool, (size_t)sreq.bytes, &sreq);
     if (!ref) { fprintf(stderr, "dfn2_stream_init fail\n"); return 1; }
 
     pcm_in = (int16_t *)malloc((size_t)hops * (size_t)hop * sizeof(int16_t));
@@ -339,6 +339,6 @@ int main(void) {
     if (test_sequence_misuse_and_reset(&erb) != 0) return 1;
 
     erb_tables_free(&erb);
-    printf("test_ainr_dfn2: ALL PASS\n");
+    printf("test_ainr_block: PASS\n");
     return 0;
 }

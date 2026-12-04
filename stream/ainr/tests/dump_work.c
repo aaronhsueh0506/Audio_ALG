@@ -1,7 +1,7 @@
-/* Prints, for one {sr, fft, hop_in} of the model AINR_TEST_MODEL_ID selects (full, or the lite model
- * AINR_MODEL_ID_LITE), the model's grid lookaheads, ainr_get_graph_info()'s status and the StreamWork views of the
- * first block with a job (the blocks before it, which carry no job on a grid with a mask lookahead, are closed unrun),
- * one line per fact, for the Python pins to compare against the exporter. Built by `make work-dumper`.
+/* Prints, for one {sr, fft, hop_in} of the model AINR_TEST_MODEL_ID selects (AINR_MODEL_ID_*), the model's grid
+ * lookaheads, ainr_get_graph_info()'s status and the StreamWork views of the first block with a job (the blocks
+ * before it, which carry no job on a grid with a mask lookahead, are closed unrun), one line per fact,
+ * for the Python pins to compare against the exporter. Built per model by `make work-dumper`.
  *
  *   dump_work <sr> <fft> <hop_in> [family]        family 0 PCM (default), 1 _freq
  *     rc <int>                                    status of ainr_get_mem_size*() / ainr_init*() / the
@@ -10,7 +10,7 @@
  *     info queue <int>                            dfn2_prepost_latency_frames() of the grid; equal to
  *                                                 AinrGraphInfo.queue_frames (else exit 3)
  *     info mask_lookahead <int>                   the grid's mask_lookahead
- *     counts inputs <int> outputs <int>           StreamWork input_count / output_count
+ *     work action <int> inputs <int> outputs <int>  StreamWork action / input_count / output_count
  *     in <i> <b> <c> <h> <w> <elements>           StreamWork.inputs[i], signal inputs only
  *     out <i> <b> <c> <h> <w> <elements>          StreamWork.outputs[i], heads only
  *
@@ -81,7 +81,7 @@ int main(int argc, char **argv) {
         gspec = *spec;
         gspec.frames_per_call = cfg.hop_in / (cfg.fft / 2);
     }
-    if (!spec || dfn2_grid_make(&grid, &gspec) != DFN2_GRID_OK) {
+    if (!spec || dfn2_grid_make(&gspec, &grid) != DFN2_GRID_OK) {
         rc = 3;
     } else {
         printf("info queue %d\n", dfn2_prepost_latency_frames(&grid));
@@ -89,7 +89,7 @@ int main(int argc, char **argv) {
         if (ainr_get_graph_info(&cfg, &gi) != AINR_OK || gi.queue_frames != dfn2_prepost_latency_frames(&grid)) rc = 3;
     }
     if (rc == 0) {
-        printf("counts inputs %d outputs %d\n", work.input_count, work.output_count);
+        printf("work action %d inputs %d outputs %d\n", (int)work.action, work.input_count, work.output_count);
         for (i = 0; i < work.input_count; ++i)
             printf("in %d %u %u %u %u %zu\n", i, work.inputs[i].b, work.inputs[i].c, work.inputs[i].h,
                    work.inputs[i].w, work.inputs[i].elements);

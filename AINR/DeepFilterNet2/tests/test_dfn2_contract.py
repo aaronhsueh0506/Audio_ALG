@@ -495,7 +495,7 @@ def test_state_layout_version_is_pinned_to_the_c_header(tmp_path):
     """The exported metadata must carry the header's layout version.
 
     A board reads ``state_layout_version`` out of the graph to decide whether
-    its ``DFN2ModelIOState`` still matches. Asserting the Python constant
+    its ``DFN2ModelIoState`` still matches. Asserting the Python constant
     alone would not catch the metadata key being dropped, so this goes through
     the same builder ``main`` uses.
     """
@@ -685,6 +685,7 @@ def c_probe(tmp_path_factory):
             subprocess.run(
                 ['cc', *dfn_pairs.house_cflags(), *flags,
                  '-I', str(dfn_pairs.AINR / 'tests'), str(src),
+                 str(dfn_pairs.source_path('DeepFilterNet2', 'grid')),
                  str(dfn_pairs.source_path('DeepFilterNet2', 'process')),
                  lib, '-lm', '-o', str(exe)],
                 check=True, capture_output=True, text=True)

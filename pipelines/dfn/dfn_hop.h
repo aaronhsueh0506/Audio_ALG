@@ -3,10 +3,9 @@
  *
  * The host forms E (the estimate spectrum, the AEC's rendering base B in both example mains) and P
  * (B after the RES gain, plus comfort noise when enabled) before the hop begins. DFN2 runs on (E, P) through
- * the model-stream layer (stream/ainr/dfn2: dfn2_stream_pre_process_freq_dual /
+ * the model-stream layer (stream/ainr/dfn2: dfn2_stream_pre_process_freq /
  * dfn2_stream_post_process_freq); this header adds what that layer leaves to its
- * caller: the audio-scale spectra in and out (dfn2_stft_scale in, dfn2_stft_unscale out), the
- * model callback, and the synthesis.
+ * caller: the model callback and the synthesis (the stream takes and gives audio-scale spectra).
  *   host rate == the model grid's rate   DfnHop synthesises through the caller's AcIstft
  *   other host rates                     stream/ainr/bridge's AinrBridge puts the hop on its 48 kHz
  *                                        grid, runs the model there and synthesises the host hop
@@ -62,10 +61,9 @@ typedef struct DfnHop {
     DFN2Model model;              /* by value; no infer = every frame the identity */
     AcIstft* istft;               /* direct path: synthesis of out_spec */
     Complex* out_spec;            /* direct path: n_bins bins, audio scale */
-    float* planar;                /* 6 * n_bins: E and P (re, im) at model scale, then the output */
+    float* planar;                /* 6 * n_bins: E and P (re, im), then the output (audio scale) */
     int n_bins;                   /* the model grid's */
     int hop_size;                 /* direct path: the model grid's hop */
-    float scale, unscale;         /* dfn2_stft_scale / dfn2_stft_unscale of the model grid's fft */
 
     int phase;                    /* 0 idle, 1 hop begun, 2 model frame open */
     DfnHopJob job;                /* the frame begun, until fetched */
@@ -113,8 +111,6 @@ static inline int dfn_hop_init_common(DfnHop* h, DFN2Stream* stream, const DFN2G
     h->model = *model;
     h->planar = planar;
     h->n_bins = grid->n_bins;
-    h->scale = dfn2_stft_scale(grid->n_fft);
-    h->unscale = dfn2_stft_unscale(grid->n_fft);
     memset(planar, 0, (size_t)6 * (size_t)grid->n_bins * sizeof(float));
     return 0;
 }
@@ -158,15 +154,15 @@ static inline void dfn_hop_reset(DfnHop* h) {
     memset(h->out_spec, 0, (size_t)h->n_bins * sizeof(Complex));
 }
 
-/* Takes the audio-scale spectra e (estimated on) and p (applied on), n_bins bins each, scaled to the model's spectra;
+/* Takes the audio-scale spectra e (estimated on) and p (applied on), n_bins bins each;
  * job->action is STREAM_WORK_BYPASS for the first mask_lookahead hops. A bin non-finite or beyond 2^63 at model scale
  * refuses the block whole and leaves the stream untouched. 0, or -1. */
 static inline int dfn_hop_open_frame(DfnHop* h, const Complex* e, const Complex* p, DfnHopJob* job) {
     float* w = h->planar;
     const int n = h->n_bins;
-    skn_deinterleave_scale_cf32(e, w, w + n, n, h->scale);
-    skn_deinterleave_scale_cf32(p, w + 2 * n, w + 3 * n, n, h->scale);
-    return dfn2_stream_pre_process_freq_dual(h->stream, w, w + n, w + 2 * n, w + 3 * n, job) == 1 ? 0 : -1;
+    skn_deinterleave_cf32(e, w, w + n, n);
+    skn_deinterleave_cf32(p, w + 2 * n, w + 3 * n, n);
+    return dfn2_stream_pre_process_freq(h->stream, w, w + n, w + 2 * n, w + 3 * n, job) == 1 ? 0 : -1;
 }
 
 /* Closes the open frame into `out` (n_bins bins, audio scale; zeros while no spectrum is due):
@@ -174,9 +170,8 @@ static inline int dfn_hop_open_frame(DfnHop* h, const Complex* e, const Complex*
  * the identity. 0, or -1. */
 static inline int dfn_hop_close_frame(DfnHop* h, int model_rc, Complex* out) {
     float* w = h->planar + 4 * h->n_bins;
-    int valid = 0;
-    if (dfn2_stream_post_process_freq(h->stream, model_rc, w, w + h->n_bins, &valid) != 0) return -1;
-    if (valid) skn_interleave_scale_cf32(w, w + h->n_bins, out, h->n_bins, h->unscale);
+    if (dfn2_stream_post_process_freq(h->stream, model_rc, w, w + h->n_bins) != 1) return -1;
+    if (dfn2_stream_valid_frames(h->stream)) skn_interleave_cf32(w, w + h->n_bins, out, h->n_bins);
     else memset(out, 0, (size_t)h->n_bins * sizeof(Complex));
     return 0;
 }

@@ -39,12 +39,10 @@ feature-window storage is defined by
 `dfn2_model_io.c/.h` (the windows are carved from the caller's block at the grid's stride, `dfn2_model_io_mem_size(grid)` bytes);
 the recurrent state is not: `dfn2_model_io_init()` registers the application's buffers, or none. The header also exports the
 state-validate helper so an external dual-input consumer with its own state struct reuses
-this validate discipline; the window slide is internal to `dfn2_model_io_push_features()`. `dfn2_model_io_validate_arrays(gru_hidden, gru_count, df_convp_history, convp_count)` takes the flat buffers
-and their element counts (`df_convp_history` count 0 = absent; `64 * 5 * df_bins` floats, the graph tensor element for element) and
-`dfn2_model_io_validate_state()` the registered ones. Validation is a finite
-check over the state itself: a null argument returns `-1`, and a non-finite
-element zeroes the two arrays and returns `-1` (`dfn2_model_io_validate_state()`
-also advances `dfn2_model_io_state_generation()`). A finite but partial or mixed
+this validate discipline; the window slide is internal to `dfn2_model_io_push_features()`. `dfn2_model_io_validate_state()` checks
+the registered buffers (`df_convp_history` NULL = absent; `64 * 5 * df_bins` floats, the graph tensor element for element). Validation is a finite
+check over the state itself and writes nothing: a null argument or a non-finite element returns `-1`, and the caller zeroes with
+`dfn2_model_io_zero_recurrent()` (which advances `dfn2_model_io_state_generation()`; `dfn2_prepost_validate_run()` does both). A finite but partial or mixed
 accelerator write is not detectable. The exported metadata carries
 `state_layout_version`, kept numerically equal to `DFN2_MODEL_IO_LAYOUT_VERSION_FULL`
 in that header, so an integrator can refuse a graph whose state layout no longer

@@ -123,7 +123,7 @@ static int dfn_example_resolve_model_grid(DfnExampleArgs *out, const char *name)
                 DFN_EXAMPLE_DEFAULT_MODEL_RATE, DFN_EXAMPLE_DEFAULT_MODEL_FFT);
         return 2;
     }
-    status = dfn2_grid_make(&out->model_grid, row);
+    status = dfn2_grid_make(row, &out->model_grid);
     if (status != DFN2_GRID_OK) {
         fprintf(stderr, "%s: the DFN2 model grid %d Hz / FFT %d is refused by the library: %s\n",
                 name, row->sample_rate, row->n_fft, dfn2_grid_status_text(status));

@@ -21,6 +21,8 @@
 #include <string.h>
 
 #include "ainr_bridge.h"
+#include "ainr_bridge_internal.h"
+#include "stream_mem.h"
 #include "audio_stft.h"
 #include "fft_wrapper.h"
 
@@ -135,9 +137,17 @@ static int expected_delay_sixths(int sr, int hop, int lookahead) {
 
 static AinrBridge *make(int sr, int fft, int lookahead) {
     AinrBridgeConfig cfg = ainr_bridge_default_config(sr, lookahead);
+    AinrBridgeMemReq req;
+    AinrBridge *b;
+    void *mem = NULL;
     cfg.fft_size = fft;
-    return ainr_bridge_create(&cfg);
+    if (ainr_bridge_get_mem_size(&cfg, &req) != 0 || posix_memalign(&mem, req.alignment, (size_t)req.bytes) != 0) return NULL;
+    if (ainr_bridge_init(&cfg, mem, (size_t)req.bytes, &req, &b) != 0) { free(mem); return NULL; }
+    return b;
 }
+
+/* The bridge sits at the base of the pool make() allocated. */
+static void release(AinrBridge *b) { free(b); }
 
 /* ---- config and descriptor rows ----------------------------------------------------------- */
 static int run_config(void) {
@@ -149,77 +159,76 @@ static int run_config(void) {
     int g, l;
 
     CHECK(sizeof(AinrBridgeMemReq) == 32u, 1);
-    CHECK(ainr_bridge_get_mem_requirements(NULL, &req) != 0, 2);
+    CHECK(ainr_bridge_get_mem_size(NULL, &req) != 0, 2);
     cfg = ainr_bridge_default_config(16000, 1);
-    CHECK(ainr_bridge_get_mem_requirements(&cfg, NULL) != 0, 3);
-    CHECK(ainr_bridge_get_mem_requirements(&cfg, &req) == 0, 4);
-    CHECK(req.descriptor_version == AINR_BRIDGE_DESCRIPTOR_VERSION &&
+    CHECK(ainr_bridge_get_mem_size(&cfg, NULL) != 0, 3);
+    CHECK(ainr_bridge_get_mem_size(&cfg, &req) == 0, 4);
+    CHECK(req.descriptor_version == STREAM_POOL_DESC_VERSION &&
           req.layout_version == AINR_BRIDGE_LAYOUT_VERSION &&
-          req.backend_id == AINR_BRIDGE_BACKEND_NE10 && req.alignment == 16u && req.reserved == 0u &&
+          req.reserved0 == 0u && req.alignment == 16u && req.reserved1 == 0u &&
           req.bytes > 0u && req.bytes % 16u == 0u, 5);
     for (g = 0; g < N_GRIDS; ++g)
         for (l = 0; l <= AINR_BRIDGE_MAX_LOOKAHEAD; ++l) {
             cfg = ainr_bridge_default_config(GRIDS[g].sr, l);
             cfg.fft_size = GRIDS[g].fft;
-            CHECK(ainr_bridge_get_mem_requirements(&cfg, &req) == 0, 6);
+            CHECK(ainr_bridge_get_mem_size(&cfg, &req) == 0, 6);
         }
     /* refused: rates, fft sizes the rate does not offer, lookahead outside the range */
-    cfg = ainr_bridge_default_config(48000, 1);  CHECK(ainr_bridge_get_mem_requirements(&cfg, &req) != 0, 10);
-    cfg = ainr_bridge_default_config(44100, 1);  CHECK(ainr_bridge_get_mem_requirements(&cfg, &req) != 0, 11);
-    cfg = ainr_bridge_default_config(32000, 1);  CHECK(ainr_bridge_get_mem_requirements(&cfg, &req) != 0, 12);
-    cfg = ainr_bridge_default_config(8000, 1);   cfg.fft_size = 512;  CHECK(ainr_bridge_get_mem_requirements(&cfg, &req) != 0, 13);
-    cfg = ainr_bridge_default_config(16000, 1);  cfg.fft_size = 1024; CHECK(ainr_bridge_get_mem_requirements(&cfg, &req) != 0, 14);
-    cfg = ainr_bridge_default_config(16000, 1);  cfg.fft_size = 128;  CHECK(ainr_bridge_get_mem_requirements(&cfg, &req) != 0, 15);
-    cfg = ainr_bridge_default_config(8000, 1);   cfg.fft_size = 128;  CHECK(ainr_bridge_get_mem_requirements(&cfg, &req) != 0, 16);
-    cfg = ainr_bridge_default_config(16000, -1); CHECK(ainr_bridge_get_mem_requirements(&cfg, &req) != 0, 17);
+    cfg = ainr_bridge_default_config(48000, 1);  CHECK(ainr_bridge_get_mem_size(&cfg, &req) != 0, 10);
+    cfg = ainr_bridge_default_config(44100, 1);  CHECK(ainr_bridge_get_mem_size(&cfg, &req) != 0, 11);
+    cfg = ainr_bridge_default_config(32000, 1);  CHECK(ainr_bridge_get_mem_size(&cfg, &req) != 0, 12);
+    cfg = ainr_bridge_default_config(8000, 1);   cfg.fft_size = 512;  CHECK(ainr_bridge_get_mem_size(&cfg, &req) != 0, 13);
+    cfg = ainr_bridge_default_config(16000, 1);  cfg.fft_size = 1024; CHECK(ainr_bridge_get_mem_size(&cfg, &req) != 0, 14);
+    cfg = ainr_bridge_default_config(16000, 1);  cfg.fft_size = 128;  CHECK(ainr_bridge_get_mem_size(&cfg, &req) != 0, 15);
+    cfg = ainr_bridge_default_config(8000, 1);   cfg.fft_size = 128;  CHECK(ainr_bridge_get_mem_size(&cfg, &req) != 0, 16);
+    cfg = ainr_bridge_default_config(16000, -1); CHECK(ainr_bridge_get_mem_size(&cfg, &req) != 0, 17);
     cfg = ainr_bridge_default_config(16000, AINR_BRIDGE_MAX_LOOKAHEAD + 1);
-    CHECK(ainr_bridge_get_mem_requirements(&cfg, &req) != 0, 18);
-    CHECK(ainr_bridge_create(&cfg) == NULL, 19);
+    CHECK(ainr_bridge_get_mem_size(&cfg, &req) != 0, 18);
+    CHECK(ainr_bridge_init(&cfg, NULL, 0u, &req, &b) != 0 && b == NULL, 19);
+    CHECK(ainr_bridge_init(&cfg, NULL, 0u, NULL, &b) != 0, 48);   /* the descriptor is required */
     /* the descriptor tells the grids and the lookahead apart (a pool recorded for another is refused) */
     cfg = ainr_bridge_default_config(16000, 1);
-    CHECK(ainr_bridge_get_mem_requirements(&cfg, &req) == 0, 20);
+    CHECK(ainr_bridge_get_mem_size(&cfg, &req) == 0, 20);
     cfg = ainr_bridge_default_config(16000, 2);
-    CHECK(ainr_bridge_get_mem_requirements(&cfg, &other) == 0 && other.build_flags_hash != req.build_flags_hash, 21);
+    CHECK(ainr_bridge_get_mem_size(&cfg, &other) == 0 && other.build_flags_hash != req.build_flags_hash, 21);
     cfg = ainr_bridge_default_config(8000, 1);
-    CHECK(ainr_bridge_get_mem_requirements(&cfg, &other) == 0 && other.build_flags_hash != req.build_flags_hash, 22);
+    CHECK(ainr_bridge_get_mem_size(&cfg, &other) == 0 && other.build_flags_hash != req.build_flags_hash, 22);
     cfg = ainr_bridge_default_config(16000, 1); cfg.fft_size = 512;
-    CHECK(ainr_bridge_get_mem_requirements(&cfg, &other) == 0 && other.build_flags_hash != req.build_flags_hash, 23);
+    CHECK(ainr_bridge_get_mem_size(&cfg, &other) == 0 && other.build_flags_hash != req.build_flags_hash, 23);
 
     cfg = ainr_bridge_default_config(16000, 1);
     CHECK(posix_memalign(&mem, req.alignment, (size_t)req.bytes + 16u) == 0, 30);
     snapshot = (unsigned char *)malloc((size_t)req.bytes);
     CHECK(snapshot != NULL, 31);
-    b = ainr_bridge_init_ex(mem, (size_t)req.bytes, &cfg, &req);
-    CHECK(b != NULL, 32);
-    ainr_bridge_destroy(b);
+    CHECK(ainr_bridge_init(&cfg, mem, (size_t)req.bytes, &req, &b) == 0 && b != NULL, 32);
     memset(mem, 0xA5, (size_t)req.bytes);
     memcpy(snapshot, mem, (size_t)req.bytes);
     bad = req; bad.build_flags_hash ^= 1u;
-    CHECK(ainr_bridge_init_ex(mem, (size_t)req.bytes, &cfg, &bad) == NULL, 33);
+    CHECK(ainr_bridge_init(&cfg, mem, (size_t)req.bytes, &bad, &b) != 0, 33);
     bad = req; bad.layout_version += 1u;
-    CHECK(ainr_bridge_init_ex(mem, (size_t)req.bytes, &cfg, &bad) == NULL, 34);
-    bad = req; bad.backend_id += 1u;
-    CHECK(ainr_bridge_init_ex(mem, (size_t)req.bytes, &cfg, &bad) == NULL, 35);
-    bad = req; bad.bytes -= 16u;   /* a recorded size below what this build needs */
-    CHECK(ainr_bridge_init_ex(mem, (size_t)req.bytes, &cfg, &bad) == NULL, 36);
+    CHECK(ainr_bridge_init(&cfg, mem, (size_t)req.bytes, &bad, &b) != 0, 34);
+    bad = req; bad.reserved0 += 1u;
+    CHECK(ainr_bridge_init(&cfg, mem, (size_t)req.bytes, &bad, &b) != 0, 35);
+    bad = req; bad.bytes -= 16u;   /* a recorded size other than what this build needs */
+    CHECK(ainr_bridge_init(&cfg, mem, (size_t)req.bytes, &bad, &b) != 0, 36);
+    bad = req; bad.bytes += 16u;
+    CHECK(ainr_bridge_init(&cfg, mem, (size_t)req.bytes, &bad, &b) != 0, 49);
     bad = req; bad.descriptor_version += 1u;
-    CHECK(ainr_bridge_init_ex(mem, (size_t)req.bytes, &cfg, &bad) == NULL, 45);
-    bad = req; bad.reserved = 1u;
-    CHECK(ainr_bridge_init_ex(mem, (size_t)req.bytes, &cfg, &bad) == NULL, 46);
+    CHECK(ainr_bridge_init(&cfg, mem, (size_t)req.bytes, &bad, &b) != 0, 45);
+    bad = req; bad.reserved1 = 1u;
+    CHECK(ainr_bridge_init(&cfg, mem, (size_t)req.bytes, &bad, &b) != 0, 46);
     bad = req; bad.alignment = 0u;
-    CHECK(ainr_bridge_init_ex(mem, (size_t)req.bytes, &cfg, &bad) == NULL, 47);
-    CHECK(ainr_bridge_init(mem, (size_t)req.bytes - 16u, &cfg) == NULL, 37);
-    CHECK(ainr_bridge_init((unsigned char *)mem + 8, (size_t)req.bytes, &cfg) == NULL, 38);   /* misaligned */
-    CHECK(ainr_bridge_init(NULL, (size_t)req.bytes, &cfg) == NULL, 39);
+    CHECK(ainr_bridge_init(&cfg, mem, (size_t)req.bytes, &bad, &b) != 0, 47);
+    CHECK(ainr_bridge_init(&cfg, mem, (size_t)req.bytes - 16u, &req, &b) != 0, 37);
+    CHECK(ainr_bridge_init(&cfg, (unsigned char *)mem + 8, (size_t)req.bytes, &req, &b) != 0, 38);   /* misaligned */
+    CHECK(ainr_bridge_init(&cfg, NULL, (size_t)req.bytes, &req, &b) != 0, 39);
     CHECK(memcmp(snapshot, mem, (size_t)req.bytes) == 0, 40);   /* a refusal leaves the pool as it was */
-    b = ainr_bridge_init_ex(mem, (size_t)req.bytes + 16u, &cfg, &req);   /* a larger block is fine */
-    CHECK(b != NULL, 41);
+    CHECK(ainr_bridge_init(&cfg, mem, (size_t)req.bytes + 16u, &req, &b) == 0 && b != NULL, 41);   /* a larger block is fine */
     free(snapshot);
     free(mem);
     printf("ainr_bridge: 16 kHz / fft 256 pool %llu bytes, descriptor hash %08x\n",
            (unsigned long long)req.bytes, req.build_flags_hash);
     /* NULL is safe everywhere */
-    ainr_bridge_destroy(NULL);
     ainr_bridge_reset(NULL);
     CHECK(ainr_bridge_reset_synthesis(NULL) == -1 && ainr_bridge_hop_size(NULL) == -1 &&
           ainr_bridge_n_freqs(NULL) == -1 && ainr_bridge_added_delay_samples(NULL) == -1 &&
@@ -340,7 +349,7 @@ static int run_grid(const Grid *g, int lookahead, int verbose) {
 
     fft_destroy(ae.fft);
     fft_destroy(ap.fft);
-    ainr_bridge_destroy(b);
+    release(b);
     return 0;
 }
 
@@ -404,7 +413,7 @@ static int run_contract_grid(const Grid *g) {
     }
     fft_destroy(ae.fft);
     fft_destroy(ap.fft);
-    ainr_bridge_destroy(b);
+    release(b);
     return 0;
 }
 
@@ -471,7 +480,7 @@ static int run_contract(void) {
 
     fft_destroy(ae.fft);
     fft_destroy(ap.fft);
-    ainr_bridge_destroy(b);
+    release(b);
     return 0;
 }
 
@@ -532,7 +541,7 @@ static int run_range_grid(const Grid *g) {
     CHECK(nonfinite_after == 0, 7);
     fft_destroy(ae.fft);
     fft_destroy(ap.fft);
-    ainr_bridge_destroy(b);
+    release(b);
     return 0;
 }
 
@@ -578,7 +587,7 @@ static int rs_drive(const Grid *g, int mode, RsRun *run) {
         if (t == RS_AT && mode == RS_LATE) CHECK(ainr_bridge_reset_synthesis(b) == 0, 10);
     }
     ainr_bridge_get_counters(b, &run->frames, &last);
-    ainr_bridge_destroy(b);
+    release(b);
     return 0;
 }
 
@@ -613,7 +622,7 @@ static int run_reset_synthesis(const Grid *g, int verbose) {
 
     CHECK(probe && analyzer_init(&ae, g->fft) == 0 && analyzer_init(&ap, g->fft) == 0, 1);
     added = ainr_bridge_added_delay_samples(probe);
-    ainr_bridge_destroy(probe);
+    release(probe);
     for (k = 0; k < RS_HOPS * hop; ++k) {
         float ts = (float)k / (float)g->sr;
         app[k] = 0.3f * sinf(2.0f * (float)PI_D * 300.0f * ts) + 0.2f * sinf(2.0f * (float)PI_D * 1000.0f * ts) +

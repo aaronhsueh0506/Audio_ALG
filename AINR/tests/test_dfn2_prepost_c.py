@@ -16,9 +16,7 @@ are compiled once for the module):
             and at -20 dB.
   freq      the class driven by a framing of the caller's own on a separate instance vs the
             same class behind the wrapper; warm-up reports valid == 0 with an all-zero spectrum
-  freqpool  the stale-pool gate accepts the matching MemReq and refuses a perturbed one, a
-            grid that differs in any one value, and a different tau
-  lifecycle _create/_destroy against _init on a caller pool
+  lifecycle the driver-allocated instance against _init on a caller pool
   reject    _get_mem_size / _init / stage-call reject-first validation, and the
             run-time refusals of a grid: dfn2_grid_make() status per failing
             value, a grid built by hand with a derived field edited, and every object
@@ -72,7 +70,7 @@ import pytest
 import dfn_pairs
 
 FAMILY = 'DeepFilterNet2'
-_SOURCES = ('prepost', 'process', 'model_io')
+_SOURCES = ('prepost', 'grid', 'process', 'model_io')
 
 _DRIVER = r'''
 #include <math.h>
@@ -177,7 +175,7 @@ static int erb_inv_is_partition_of_unity(void) {
 /* ---- deterministic accelerator stand-in -------------------------------
  * Split into an accumulate half and a fill half so the SAME arithmetic can
  * be driven either through the class's published views or straight off a
- * hand-composed DFN2ModelIOState.  Every element of all five outputs is
+ * hand-composed DFN2ModelIoState.  Every element of all five outputs is
  * written, as the commit contract demands, and every value depends on both
  * feature windows and on both recurrent tensors, so a dropped state
  * advance shows up as a divergence rather than as agreement. */
@@ -186,9 +184,9 @@ static double fake_acc(const float *erb_window, const float *spec_window,
     const DFN2Grid *grid = dfn2_test_grid();
     double acc = 0.0;
     size_t i;
-    for (i = 0; i < dfn2_prepost_erb_window_elements(grid); ++i)
+    for (i = 0; i < dfn2_prepost_erb_elements(grid); ++i)
         acc += erb_window[i];
-    for (i = 0; i < dfn2_prepost_spec_window_elements(grid); ++i)
+    for (i = 0; i < dfn2_prepost_spec_elements(grid); ++i)
         acc += 0.5 * spec_window[i];
     for (i = 0; i < (size_t)TEST_GRU_ELEMENTS; ++i)
         acc += 1e-3 * gru_hidden[i];
@@ -216,13 +214,13 @@ static void fake_fill(double acc, float *erb_mask, float *coefs, float *alpha,
 }
 
 static void fake_run(const DFN2PrepostInputs *in, DFN2PrepostOutputs *out) {
-    double acc = fake_acc(in->erb_window,
-                          in->spec_window,
-                          in->gru_hidden,
-                          in->df_convp_window);
+    double acc = fake_acc(in->erb,
+                          in->spec,
+                          in->h_gru,
+                          in->df_convp_history);
     fake_fill(acc, out->erb_mask, out->coefs, out->alpha,
-              out->gru_hidden_next,
-              out->df_convp_window_next);
+              out->h_gru_out,
+              out->df_convp_history_out);
 }
 
 /* The three heads, laid out for the hand-composed reference path. */
@@ -234,13 +232,13 @@ typedef struct {
 
 /* The reference accelerator writes the recurrent state in place too: fake_acc
  * reads every state input before fake_fill overwrites any of them. */
-static void fake_run_reference(DFN2ModelIOState *io, RefHeads *heads) {
-    double acc = fake_acc(io->erb_window,
-                          io->spec_window,
-                          io->gru_hidden,
-                          io->df_convp_window);
+static void fake_run_reference(DFN2ModelIoState *io, RefHeads *heads) {
+    double acc = fake_acc(io->erb,
+                          io->spec,
+                          io->h_gru,
+                          io->df_convp_history);
     fake_fill(acc, heads->erb_mask, heads->coefs, heads->alpha,
-              io->gru_hidden, io->df_convp_window);
+              io->h_gru, io->df_convp_history);
 }
 
 /* ---- small helpers ---------------------------------------------------- */
@@ -276,16 +274,16 @@ static int heads_all_nan(const DFN2PrepostOutputs *out) {
 /* Each recurrent state output is the same buffer as its input. */
 static int state_aliased(const DFN2PrepostInputs *in,
                          const DFN2PrepostOutputs *out) {
-    return (const void *)in->gru_hidden ==
-               (const void *)out->gru_hidden_next &&
-           (const void *)in->df_convp_window ==
-               (const void *)out->df_convp_window_next;
+    return (const void *)in->h_gru ==
+               (const void *)out->h_gru_out &&
+           (const void *)in->df_convp_history ==
+               (const void *)out->df_convp_history_out;
 }
 
 static int state_all_zero(const DFN2PrepostInputs *in) {
-    return all_zero(in->gru_hidden, in->gru_hidden_elements) &&
-           all_zero(in->df_convp_window,
-                    in->df_convp_window_elements);
+    return all_zero(in->h_gru, in->h_gru_elements) &&
+           all_zero(in->df_convp_history,
+                    in->df_convp_history_elements);
 }
 
 /* A hop that pre_process answered 0 for opened no frame: the frame-level calls refuse. 0 when they do. */
@@ -303,10 +301,10 @@ static float *output_tensor(DFN2PrepostOutputs *out, int which,
     case 0: *count = out->erb_mask_elements; return out->erb_mask;
     case 1: *count = out->coefs_elements;    return out->coefs;
     case 2: *count = out->alpha_elements;    return out->alpha;
-    case 3: *count = out->gru_hidden_elements;
-            return out->gru_hidden_next;
-    default: *count = out->df_convp_window_elements;
-            return out->df_convp_window_next;
+    case 3: *count = out->h_gru_elements;
+            return out->h_gru_out;
+    default: *count = out->df_convp_history_elements;
+            return out->df_convp_history_out;
     }
 }
 
@@ -360,8 +358,8 @@ static StateBufs *next_bufs(void) {
 }
 
 static void register_state(DFN2PrepostConfig *cfg, StateBufs *b) {
-    cfg->gru_hidden = b->gru;
-    cfg->gru_hidden_elements = DFN2_TEST_GRU_ELEMENTS;
+    cfg->h_gru = b->gru;
+    cfg->h_gru_elements = DFN2_TEST_GRU_ELEMENTS;
     cfg->df_convp_history = b->convp;
     cfg->df_convp_history_elements = DFN2_TEST_CONVP_ELEMENTS;
 }
@@ -398,20 +396,15 @@ static AinrTestHop *hop_of(DFN2Prepost *p) {
     abort();
 }
 
-/* _init / _init_ex / _create with the state registered (a copy of the caller's config, so
- * a refused call is refused for the config and not for the registration). */
-static DFN2Prepost *start_ex(void *pool, size_t bytes, const DFN2PrepostConfig *cfg,
-                             const DFN2PrepostMemReq *expected) {
+/* _init with the state registered (a copy of the caller's config, so a refused call is refused for
+ * the config and not for the registration). */
+static DFN2Prepost *start(void *pool, size_t bytes, const DFN2PrepostConfig *cfg) {
     DFN2PrepostConfig c = *cfg;
     DFN2Prepost *p;
     register_state(&c, next_bufs());
-    p = dfn2_life_init_ex(pool, bytes, &c, expected);
+    p = dfn2_life_init(pool, bytes, &c);
     if (p) hop_forget(p);
     return p;
-}
-
-static DFN2Prepost *start(void *pool, size_t bytes, const DFN2PrepostConfig *cfg) {
-    return start_ex(pool, bytes, cfg, NULL);
 }
 
 static DFN2Prepost *make_class(const DFN2PrepostConfig *cfg) {
@@ -544,7 +537,7 @@ static int equiv_once(float atten_lim_db) {
     const DFN2Grid *grid = dfn2_test_grid();
     static DFN2State ref_st;
     AinrTestHop ref_hop;
-    static DFN2ModelIOState ref_io;
+    static DFN2ModelIoState ref_io;
     static float ref_gru[DFN2_TEST_GRU_ELEMENTS], ref_convp[DFN2_TEST_CONVP_ELEMENTS];
     static RefHeads heads;
     static float spec_re[DFN2_N_BINS], spec_im[DFN2_N_BINS];
@@ -555,7 +548,7 @@ static int equiv_once(float atten_lim_db) {
     void *state_block = alloc_aligned(16u, state_bytes);
     void *io_block = alloc_aligned(16u, io_bytes);
     DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req;
+    size_t req_bytes;
     DFN2Prepost *p;
     void *pool;
     int hop;
@@ -605,10 +598,11 @@ static int equiv_once(float atten_lim_db) {
     /* path B -- the class, with the same framing around it */
     config_freq(&cfg);
     cfg.atten_lim_db = atten_lim_db;
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes);
+    req_bytes = dfn2_prepost_get_mem_size(&cfg);
+    CHECK(req_bytes != 0u);
+    pool = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
     CHECK(pool != NULL);
-    p = start_ex(pool, (size_t)req.bytes, &cfg, &req);
+    p = start(pool, (size_t)req_bytes, &cfg);
     CHECK(p != NULL);
     CHECK(dfn2_prepost_grid(p) != NULL);
     CHECK(memcmp(dfn2_prepost_grid(p), dfn2_test_grid(), sizeof(DFN2Grid)) == 0);
@@ -616,7 +610,7 @@ static int equiv_once(float atten_lim_db) {
                         written_log, frame_log) == 0);
 
     printf("equiv: atten_lim_db=%.1f pool=%llu B\n",
-           (double)atten_lim_db, (unsigned long long)req.bytes);
+           (double)atten_lim_db, (unsigned long long)req_bytes);
 
     /* The two lookahead hops are paid up front and only there: `written` is
      * 0 for exactly the first LOOKAHEAD hops, DFN2_HOP_LEN afterwards, and
@@ -660,18 +654,19 @@ static int case_freq(void) {
     static float spec_re[DFN2_N_BINS], spec_im[DFN2_N_BINS];
     static float enh_re[DFN2_N_BINS], enh_im[DFN2_N_BINS];
     DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req;
+    size_t req_bytes;
     DFN2Prepost *p_wrap, *p_freq;
     void *pool_wrap, *pool_freq;
     int hop;
 
     config_freq(&cfg);
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    pool_wrap = alloc_aligned(req.alignment, (size_t)req.bytes);
-    pool_freq = alloc_aligned(req.alignment, (size_t)req.bytes);
+    req_bytes = dfn2_prepost_get_mem_size(&cfg);
+    CHECK(req_bytes != 0u);
+    pool_wrap = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
+    pool_freq = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
     CHECK(pool_wrap != NULL && pool_freq != NULL);
-    p_wrap = start(pool_wrap, (size_t)req.bytes, &cfg);
-    p_freq = start(pool_freq, (size_t)req.bytes, &cfg);
+    p_wrap = start(pool_wrap, (size_t)req_bytes, &cfg);
+    p_freq = start(pool_freq, (size_t)req_bytes, &cfg);
     CHECK(p_wrap != NULL && p_freq != NULL);
 
     CHECK(drive_time(p_wrap, pcm_in, out_a, HOPS) == 0);
@@ -749,121 +744,11 @@ static int make_variant(DFN2Grid *grid, int which) {
                                      ? base->df_lookahead - 1 : 1; break;
     default: break;
     }
-    if (dfn2_grid_make(grid, &spec) != DFN2_GRID_OK) return -1;
+    if (dfn2_grid_make(&spec, grid) != DFN2_GRID_OK) return -1;
     /* The alphas follow the sample rate and the hop (dfn2_norm_alpha at the fixed tau), so a
      * variant of the rate or the frame size moves them with it. */
     return memcmp(grid, base, sizeof *grid) != 0 &&
            dfn2_grid_validate(grid) == DFN2_GRID_OK ? 0 : -1;
-}
-
-/* ---- freqpool: the stale-pool gate ------------------------------------ */
-
-/* The pool identity records the whole grid, and the grid arrives at run time: a
- * MemReq sized for a grid that differs in any one value is refused by init_ex() in this
- * very binary, by identity alone (size and alignment forged equal), while each one is
- * accepted for its own grid. A value dropped from the hash makes the matching variant
- * pass here. */
-static int freqpool_grid_identity(const DFN2PrepostConfig *cfg_freq,
-                                  const DFN2PrepostMemReq *req_freq) {
-    DFN2PrepostConfig cfg_v;
-    DFN2PrepostMemReq req_v[N_VARIANTS], forged;
-    uint64_t most = req_freq->bytes;
-    static float variant_fwd[1100 * 64], variant_inv[1100 * 64];
-    void *pool;
-    unsigned char *before;
-    size_t i;
-    int v, w;
-
-    for (v = 0; v < N_VARIANTS; ++v) {
-        DFN2Grid grid;
-        CHECK(make_variant(&grid, v) == 0);
-        CHECK(dfn2_prepost_config_defaults(&cfg_v, &grid) == 0);
-        cfg_v.erb_fwd = cfg_freq->erb_fwd;
-        cfg_v.erb_inv = cfg_freq->erb_inv;
-        CHECK(dfn2_prepost_get_mem_size(&cfg_v, &req_v[v]) == 0);
-        CHECK(req_v[v].build_flags_hash != req_freq->build_flags_hash);
-        for (w = 0; w < v; ++w)
-            CHECK(req_v[v].build_flags_hash != req_v[w].build_flags_hash);
-        if (req_v[v].bytes > most) most = req_v[v].bytes;
-    }
-    pool = alloc_aligned(req_freq->alignment, (size_t)most);
-    before = malloc((size_t)most);
-    CHECK(pool != NULL && before != NULL);
-    for (v = 0; v < N_VARIANTS; ++v) {
-        DFN2Grid grid;
-        CHECK(make_variant(&grid, v) == 0);
-        CHECK(dfn2_prepost_config_defaults(&cfg_v, &grid) == 0);
-        /* tables of the variant's own size: a forward table of 0.01 and an inverse where band 0 owns every bin */
-        CHECK((size_t)grid.n_bins * (size_t)grid.n_erb <= sizeof variant_fwd / sizeof variant_fwd[0]);
-        for (i = 0; i < (size_t)grid.n_bins * (size_t)grid.n_erb; ++i) {
-            variant_fwd[i] = 0.01f;
-            variant_inv[i] = i < (size_t)grid.n_bins ? 1.0f : 0.0f;
-        }
-        cfg_v.erb_fwd = variant_fwd;
-        cfg_v.erb_inv = variant_inv;
-        /* accepted for its own grid... */
-        CHECK(start_ex(pool, (size_t)most, &cfg_v, &req_v[v]) != NULL);
-        memcpy(before, pool, (size_t)most);
-        /* ...refused for the test grid, and the other way round... */
-        CHECK(start_ex(pool, (size_t)most, cfg_freq, &req_v[v]) == NULL);
-        CHECK(start_ex(pool, (size_t)most, &cfg_v, req_freq) == NULL);
-        /* ...also when the request is given the test grid's size and alignment */
-        forged = req_v[v];
-        forged.bytes = req_freq->bytes;
-        forged.alignment = req_freq->alignment;
-        CHECK(start_ex(pool, (size_t)most, cfg_freq, &forged) == NULL);
-        /* ...and a refusal writes nothing: the live instance's pool is byte-identical */
-        CHECK(memcmp(pool, before, (size_t)most) == 0);
-    }
-    free(before);
-    free(pool);
-    return 0;
-}
-
-static int case_freqpool(void) {
-    DFN2PrepostConfig cfg_freq;
-    DFN2PrepostMemReq req_freq;
-    void *pool_freq;
-
-    config_freq(&cfg_freq);
-    CHECK(dfn2_prepost_get_mem_size(&cfg_freq, &req_freq) == 0);
-    printf("pool = %llu B\n", (unsigned long long)req_freq.bytes);
-
-    CHECK(req_freq.descriptor_version == DFN2_PREPOST_DESCRIPTOR_VERSION);
-    CHECK(req_freq.layout_version == (uint32_t)dfn2_model_io_layout_version(dfn2_test_grid()));
-    CHECK(req_freq.alignment == DFN2_PREPOST_ALIGNMENT);
-    CHECK(req_freq.reserved0 == 0u);
-    CHECK(req_freq.reserved == 0u);
-
-    pool_freq = alloc_aligned(req_freq.alignment, (size_t)req_freq.bytes);
-    CHECK(pool_freq != NULL);
-
-    /* The gate must be able to PASS, or every refusal below is vacuous. */
-    CHECK(start_ex(pool_freq, (size_t)req_freq.bytes, &cfg_freq, &req_freq) != NULL);
-    {
-        DFN2PrepostMemReq stale;
-        unsigned char *live = (unsigned char *)malloc((size_t)req_freq.bytes);
-        CHECK(live != NULL);
-        memcpy(live, pool_freq, (size_t)req_freq.bytes);
-        stale = req_freq; ++stale.descriptor_version;
-        CHECK(start_ex(pool_freq, (size_t)req_freq.bytes, &cfg_freq, &stale) == NULL);
-        stale = req_freq; ++stale.layout_version;
-        CHECK(start_ex(pool_freq, (size_t)req_freq.bytes, &cfg_freq, &stale) == NULL);
-        stale = req_freq; ++stale.build_flags_hash;
-        CHECK(start_ex(pool_freq, (size_t)req_freq.bytes, &cfg_freq, &stale) == NULL);
-        stale = req_freq; ++stale.bytes;
-        CHECK(start_ex(pool_freq, (size_t)req_freq.bytes, &cfg_freq, &stale) == NULL);
-        stale = req_freq; stale.alignment *= 2u;
-        CHECK(start_ex(pool_freq, (size_t)req_freq.bytes, &cfg_freq, &stale) == NULL);
-        stale = req_freq; stale.reserved0 = 1u;
-        CHECK(start_ex(pool_freq, (size_t)req_freq.bytes, &cfg_freq, &stale) == NULL);
-        /* a refusal writes nothing: the pool of the instance started above is byte-identical */
-        CHECK(memcmp(pool_freq, live, (size_t)req_freq.bytes) == 0);
-        free(live);
-    }
-    CHECK(freqpool_grid_identity(&cfg_freq, &req_freq) == 0);
-    free(pool_freq);
-    return 0;
 }
 
 /* ---- dual: the dual-input FREQ entry point ---------------------------- */
@@ -889,18 +774,19 @@ static int case_dual_identity(void) {
     static float got_a_re[DFN2_N_BINS], got_a_im[DFN2_N_BINS];
     static float got_b_re[DFN2_N_BINS], got_b_im[DFN2_N_BINS];
     DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req;
+    size_t req_bytes;
     DFN2Prepost *pa, *pb;
     void *pool_a, *pool_b;
     int t, emitted = 0;
 
     config_freq(&cfg);
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    pool_a = alloc_aligned(req.alignment, (size_t)req.bytes);
-    pool_b = alloc_aligned(req.alignment, (size_t)req.bytes);
+    req_bytes = dfn2_prepost_get_mem_size(&cfg);
+    CHECK(req_bytes != 0u);
+    pool_a = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
+    pool_b = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
     CHECK(pool_a != NULL && pool_b != NULL);
-    pa = start(pool_a, (size_t)req.bytes, &cfg);
-    pb = start(pool_b, (size_t)req.bytes, &cfg);
+    pa = start(pool_a, (size_t)req_bytes, &cfg);
+    pb = start(pool_b, (size_t)req_bytes, &cfg);
     CHECK(pa != NULL && pb != NULL);
     for (t = 0; t < SHORT_HOPS; ++t) frame_spectrum(t, in_re[t], in_im[t]);
 
@@ -948,18 +834,19 @@ static int case_dual_split(void) {
     static float got_s_re[DFN2_N_BINS], got_s_im[DFN2_N_BINS];
     static float got_d_re[DFN2_N_BINS], got_d_im[DFN2_N_BINS];
     DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req;
+    size_t req_bytes;
     DFN2Prepost *ps, *pd;
     void *pool_s, *pool_d;
     int t, checked = 0;
 
     config_freq(&cfg);
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    pool_s = alloc_aligned(req.alignment, (size_t)req.bytes);
-    pool_d = alloc_aligned(req.alignment, (size_t)req.bytes);
+    req_bytes = dfn2_prepost_get_mem_size(&cfg);
+    CHECK(req_bytes != 0u);
+    pool_s = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
+    pool_d = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
     CHECK(pool_s != NULL && pool_d != NULL);
-    ps = start(pool_s, (size_t)req.bytes, &cfg);
-    pd = start(pool_d, (size_t)req.bytes, &cfg);
+    ps = start(pool_s, (size_t)req_bytes, &cfg);
+    pd = start(pool_d, (size_t)req_bytes, &cfg);
     CHECK(ps != NULL && pd != NULL);
     for (t = 0; t < SHORT_HOPS; ++t) frame_spectrum(t, est_re[t], est_im[t]);
 
@@ -1003,17 +890,18 @@ static int case_dual_guards(void) {
     static float re[DFN2_N_BINS], im[DFN2_N_BINS];
     static float got_re[DFN2_N_BINS], got_im[DFN2_N_BINS];
     DFN2PrepostConfig cfg_freq;
-    DFN2PrepostMemReq req_freq;
+    size_t req_freq_bytes;
     DFN2Prepost *pf;
     void *pool_f;
 
-    CHECK(DFN2_PREPOST_CARVE_VERSION == 14u);
+    CHECK(DFN2_PREPOST_CARVE_VERSION == 15u);
 
     config_freq(&cfg_freq);
-    CHECK(dfn2_prepost_get_mem_size(&cfg_freq, &req_freq) == 0);
-    pool_f = alloc_aligned(req_freq.alignment, (size_t)req_freq.bytes);
+    req_freq_bytes = dfn2_prepost_get_mem_size(&cfg_freq);
+    CHECK(req_freq_bytes != 0u);
+    pool_f = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_freq_bytes);
     CHECK(pool_f != NULL);
-    pf = start(pool_f, (size_t)req_freq.bytes, &cfg_freq);
+    pf = start(pool_f, (size_t)req_freq_bytes, &cfg_freq);
     CHECK(pf != NULL);
     frame_spectrum(0, re, im);
 
@@ -1075,9 +963,9 @@ static void snapshot_state(DFN2Prepost *p, float *gru, float *convp) {
     DFN2PrepostInputs in;
     DFN2PrepostOutputs out;
     (void)dfn2_life_frame_open(p, &in, &out);
-    memcpy(gru, in.gru_hidden,
+    memcpy(gru, in.h_gru,
            (size_t)TEST_GRU_ELEMENTS * sizeof(float));
-    memcpy(convp, in.df_convp_window,
+    memcpy(convp, in.df_convp_history,
            (size_t)TEST_CONVP_WINDOW_ELEMENTS * sizeof(float));
 }
 
@@ -1091,7 +979,7 @@ static int case_model_run(void) {
     static float gru1[TEST_GRU_ELEMENTS];
     static float convp1[TEST_CONVP_WINDOW_ELEMENTS];
     DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req;
+    size_t req_bytes;
     DFN2Prepost *p, *q;
     void *pool_p, *pool_q;
     StubModel stub = {0, 0, 0};
@@ -1102,12 +990,13 @@ static int case_model_run(void) {
     unsigned int gen;
 
     config_freq(&cfg);
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    pool_p = alloc_aligned(req.alignment, (size_t)req.bytes);
-    pool_q = alloc_aligned(req.alignment, (size_t)req.bytes);
+    req_bytes = dfn2_prepost_get_mem_size(&cfg);
+    CHECK(req_bytes != 0u);
+    pool_p = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
+    pool_q = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
     CHECK(pool_p != NULL && pool_q != NULL);
-    p = start(pool_p, (size_t)req.bytes, &cfg);
-    q = start(pool_q, (size_t)req.bytes, &cfg);
+    p = start(pool_p, (size_t)req_bytes, &cfg);
+    q = start(pool_q, (size_t)req_bytes, &cfg);
     CHECK(p != NULL && q != NULL);
     for (t = 0; t < SHORT_HOPS; ++t) frame_spectrum(t, in_re[t], in_im[t]);
     memset(&model, 0, sizeof(model));
@@ -1264,7 +1153,7 @@ static int case_model_run(void) {
 static int case_descriptor(void) {
     const DFN2Grid *grid = dfn2_test_grid();
     DFN2ModelIoDescriptor base, d;
-    int *fields[17];
+    int *fields[12];
     int i;
 
     CHECK(dfn2_model_io_descriptor_default(grid, NULL) == -1);
@@ -1280,10 +1169,6 @@ static int case_descriptor(void) {
           base.df_order == DFN2_DF_ORDER);
     CHECK(base.mask_lookahead == DFN2_MASK_LOOKAHEAD &&
           base.df_lookahead == DFN2_DF_LOOKAHEAD);
-    /* The six interior fields are caller-filled bookkeeping: 0 by default. */
-    CHECK(base.encoder_gru_layers == 0 && base.erb_gru_layers == 0 &&
-          base.df_gru_layers == 0 && base.gru_hidden == 0 &&
-          base.encoder_channels == 0 && base.df_pathway_window == 0);
     CHECK(base.state_tensor_count == 2);
 
     d = base;
@@ -1294,16 +1179,11 @@ static int case_descriptor(void) {
     fields[4] = &d.erb_bands;          fields[5] = &d.df_bins;
     fields[6] = &d.df_order;           fields[7] = &d.mask_lookahead;
     fields[8] = &d.df_lookahead;       fields[9] = &d.input_frames;
-    fields[10] = &d.encoder_gru_layers; fields[11] = &d.erb_gru_layers;
-    fields[12] = &d.df_gru_layers;     fields[13] = &d.gru_hidden;
-    fields[14] = &d.encoder_channels;  fields[15] = &d.df_pathway_window;
-    fields[16] = &d.state_tensor_count;
-    for (i = 0; i < 17; ++i) {
+    fields[10] = &d.state_tensor_count;
+    for (i = 0; i < 11; ++i) {
         d = base;
         *fields[i] += 1;
-        /* fields 10..15 are the interior ones, which validate does not read */
-        CHECK(dfn2_model_io_descriptor_validate(grid, &d) ==
-              (i >= 10 && i <= 15 ? 0 : -1));
+        CHECK(dfn2_model_io_descriptor_validate(grid, &d) == -1);
     }
     d = base;
     CHECK(dfn2_model_io_descriptor_validate(grid, &d) == 0);
@@ -1335,11 +1215,11 @@ static int case_descriptor(void) {
     return 0;
 }
 
-/* ---- lifecycle: _create/_destroy against _init on a caller pool ------ */
+/* ---- lifecycle: a driver-allocated instance against _init on a caller pool ---- */
 
 static int case_lifecycle(void) {
     DFN2PrepostConfig cfg, bad;
-    DFN2PrepostMemReq req;
+    size_t req_bytes;
     DFN2Prepost *heap, *stack, *tmp;
     void *pool;
     long long frame = 0;
@@ -1354,21 +1234,16 @@ static int case_lifecycle(void) {
     CHECK(drive_time(heap, pcm_in, out_a, SHORT_HOPS) == 0);
     CHECK(any_nonzero(out_a, (size_t)SHORT_HOPS * DFN2_HOP_LEN));
 
-    /* A created instance and a pool instance are the same object. */
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes);
+    /* A driver-allocated instance and a pool instance are the same object. */
+    req_bytes = dfn2_prepost_get_mem_size(&cfg);
+    CHECK(req_bytes != 0u);
+    pool = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
     CHECK(pool != NULL);
-    stack = start(pool, (size_t)req.bytes, &cfg);
+    stack = start(pool, (size_t)req_bytes, &cfg);
     CHECK(stack != NULL);
     CHECK(drive_time(stack, pcm_in, out_b, SHORT_HOPS) == 0);
     CHECK(identical(out_a, out_b, (size_t)SHORT_HOPS * DFN2_HOP_LEN));
 
-    /* _destroy frees only what _create allocated, so on a pool instance it
-     * is a genuine no-op and therefore idempotent -- the instance still runs
-     * afterwards.  (Repeating it on a CREATED instance would be a
-     * use-after-free, exactly as for fft_destroy; see fft_wrapper.h.) */
-    dfn2_life_destroy(stack);
-    dfn2_life_destroy(stack);
     treset(stack);
     CHECK(drive_time(stack, pcm_in, out_b, SHORT_HOPS) == 0);
     CHECK(identical(out_a, out_b, (size_t)SHORT_HOPS * DFN2_HOP_LEN));
@@ -1452,7 +1327,7 @@ static DFN2GridSpec case_spec(const GridCase *c) {
 
 static int check_grid_refusals(void) {
     static DFN2State state;
-    static DFN2ModelIOState io;
+    static DFN2ModelIoState io;
     static float erb_row[DFN2_N_ERB], spec_row[2 * DFN2_DF_BINS];
     const DFN2Grid *grid = dfn2_test_grid();
     const int sr = DFN2_SR, nf = DFN2_N_FFT, ne = DFN2_N_ERB, db = DFN2_DF_BINS;
@@ -1482,7 +1357,7 @@ static int check_grid_refusals(void) {
     };
     DFN2Grid out, untouched;
     DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req, guard;
+    size_t req_bytes;
     size_t i;
     int t;
 
@@ -1490,7 +1365,7 @@ static int check_grid_refusals(void) {
     for (i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         const DFN2GridSpec spec = case_spec(&cases[i]);
         out = untouched;
-        if (dfn2_grid_make(&out, &spec) != cases[i].want) {
+        if (dfn2_grid_make(&spec, &out) != cases[i].want) {
             fprintf(stderr, "grid case %zu: wrong status\n", i);
             return 1;
         }
@@ -1502,15 +1377,14 @@ static int check_grid_refusals(void) {
     }
     {
         const DFN2GridSpec spec = dfn2_test_grid_spec();
-        CHECK(dfn2_grid_make(NULL, &spec) == DFN2_GRID_ERR_NULL);
-        CHECK(dfn2_grid_make(&out, NULL) == DFN2_GRID_ERR_NULL);
+        CHECK(dfn2_grid_make(&spec, NULL) == DFN2_GRID_ERR_NULL);
+        CHECK(dfn2_grid_make(NULL, &out) == DFN2_GRID_ERR_NULL);
     }
     CHECK(dfn2_grid_validate(NULL) == DFN2_GRID_ERR_NULL);
     CHECK(dfn2_grid_validate(grid) == DFN2_GRID_OK);
 
     /* Each hand-edited derived field (and an alpha outside (0, 1)) is
      * INCONSISTENT, and no consumer takes the grid. */
-    memset(&guard, 0xa5, sizeof guard);
     memset(erb_row, 0, sizeof erb_row);
     memset(spec_row, 0, sizeof spec_row);
     for (t = 0; t < N_TAMPERS; ++t) {
@@ -1525,16 +1399,15 @@ static int check_grid_refusals(void) {
         CHECK(dfn2_prepost_config_defaults(&cfg, &bad) == -1);
         config_freq(&cfg);
         cfg.grid = bad;
-        req = guard;
-        CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == -1);
-        CHECK(memcmp(&req, &guard, sizeof req) == 0);
+        CHECK(dfn2_prepost_get_mem_size(&cfg) == 0u);
         CHECK(make_class(&cfg) == NULL);
         config_freq(&cfg);
-        CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-        pool = alloc_aligned(req.alignment, (size_t)req.bytes);
+        req_bytes = dfn2_prepost_get_mem_size(&cfg);
+        CHECK(req_bytes != 0u);
+        pool = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
         CHECK(pool != NULL);
         cfg.grid = bad;
-        CHECK(start(pool, (size_t)req.bytes, &cfg) == NULL);
+        CHECK(start(pool, (size_t)req_bytes, &cfg) == NULL);
         free(pool);
 
         /* The blocks are the right size for the unedited grid, so the grid is what is
@@ -1573,63 +1446,56 @@ static int check_grid_refusals(void) {
 
 static int case_reject(void) {
     DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req, guard;
+    size_t req_bytes;
     void *pool;
 
     /* The accepting case first, so the refusals below are not vacuous. */
     config_freq(&cfg);
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    CHECK(req.bytes > 0u);
+    req_bytes = dfn2_prepost_get_mem_size(&cfg);
+    CHECK(req_bytes != 0u);
+    CHECK(req_bytes > 0u);
 
     CHECK(check_grid_refusals() == 0);
     CHECK(dfn2_prepost_config_defaults(NULL, dfn2_test_grid()) == -1);
     CHECK(dfn2_prepost_config_defaults(&cfg, NULL) == -1);
 
-    /* *req is left untouched on every refusal, not half-filled. */
-    memset(&guard, 0xa5, sizeof guard);
-    req = guard;
-    CHECK(dfn2_prepost_get_mem_size(NULL, &req) == -1);
-    CHECK(memcmp(&req, &guard, sizeof req) == 0);
-    config_freq(&cfg);
-    CHECK(dfn2_prepost_get_mem_size(&cfg, NULL) == -1);
+    /* A refusal is a zero size. */
+    CHECK(dfn2_prepost_get_mem_size(NULL) == 0u);
 
     /* The ERB matrices are required: mask expansion and the ERB feature
      * branch live on the spectrum side. */
     config_freq(&cfg);
     cfg.erb_fwd = NULL;
-    req = guard;
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == -1);
-    CHECK(memcmp(&req, &guard, sizeof req) == 0);
+    CHECK(dfn2_prepost_get_mem_size(&cfg) == 0u);
     config_freq(&cfg);
     cfg.erb_inv = NULL;
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == -1);
+    CHECK(dfn2_prepost_get_mem_size(&cfg) == 0u);
 
     /* A non-finite attenuation limit. */
     config_freq(&cfg);
     cfg.atten_lim_db = (float)NAN;
-    req = guard;
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == -1);
-    CHECK(memcmp(&req, &guard, sizeof req) == 0);
+    CHECK(dfn2_prepost_get_mem_size(&cfg) == 0u);
     cfg.atten_lim_db = (float)INFINITY;
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == -1);
+    CHECK(dfn2_prepost_get_mem_size(&cfg) == 0u);
     cfg.atten_lim_db = -(float)INFINITY;
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == -1);
+    CHECK(dfn2_prepost_get_mem_size(&cfg) == 0u);
 
     /* _init: NULL pool, undersized pool, misaligned pool, then the good one. */
     config_freq(&cfg);
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes + req.alignment);
+    req_bytes = dfn2_prepost_get_mem_size(&cfg);
+    CHECK(req_bytes != 0u);
+    pool = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes + DFN2_PREPOST_ALIGNMENT);
     CHECK(pool != NULL);
-    CHECK(start(NULL, (size_t)req.bytes, &cfg) == NULL);
-    CHECK(start(pool, (size_t)req.bytes - 1u, &cfg) == NULL);
+    CHECK(start(NULL, (size_t)req_bytes, &cfg) == NULL);
+    CHECK(start(pool, (size_t)req_bytes - 1u, &cfg) == NULL);
     CHECK(start((unsigned char *)pool + 1,
-                (size_t)req.bytes, &cfg) == NULL);
-    CHECK(start(pool, (size_t)req.bytes, &cfg) != NULL);
+                (size_t)req_bytes, &cfg) == NULL);
+    CHECK(start(pool, (size_t)req_bytes, &cfg) != NULL);
 
     /* Stage calls: NULLs, out-of-order calls, and the two "no frame open"
      * shapes the state machine must distinguish. */
     {
-        DFN2Prepost *p = start(pool, (size_t)req.bytes, &cfg);
+        DFN2Prepost *p = start(pool, (size_t)req_bytes, &cfg);
         DFN2PrepostInputs inputs;
         DFN2PrepostOutputs outputs;
         CHECK(p != NULL);
@@ -1695,15 +1561,16 @@ static int case_reject(void) {
 
 static int case_reset(void) {
     DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req;
+    size_t req_bytes;
     DFN2Prepost *p;
     void *pool;
 
     config_freq(&cfg);
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes);
+    req_bytes = dfn2_prepost_get_mem_size(&cfg);
+    CHECK(req_bytes != 0u);
+    pool = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
     CHECK(pool != NULL);
-    p = start(pool, (size_t)req.bytes, &cfg);
+    p = start(pool, (size_t)req_bytes, &cfg);
     CHECK(p != NULL);
 
     CHECK(drive_time(p, pcm_in, out_a, SHORT_HOPS) == 0);
@@ -1769,7 +1636,7 @@ static int case_skip(void) {
     static float wrote_gru[TEST_GRU_ELEMENTS];
     static float wrote_convp[TEST_CONVP_WINDOW_ELEMENTS];
     DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req;
+    size_t req_bytes;
     DFN2PrepostInputs inputs;
     DFN2PrepostOutputs outputs;
     DFN2Prepost *p;
@@ -1779,10 +1646,11 @@ static int case_skip(void) {
     /* The spectrum entries, so the identity is observable on the spectrum itself,
      * without a WOLA round trip in between. */
     config_freq(&cfg);
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes);
+    req_bytes = dfn2_prepost_get_mem_size(&cfg);
+    CHECK(req_bytes != 0u);
+    pool = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
     CHECK(pool != NULL);
-    p = start(pool, (size_t)req.bytes, &cfg);
+    p = start(pool, (size_t)req_bytes, &cfg);
     CHECK(p != NULL);
     for (t = 0; t < SKIP_TOTAL; ++t) frame_spectrum(t, in_re[t], in_im[t]);
     CHECK(any_nonzero(in_re[0], DFN2_N_BINS));
@@ -1835,17 +1703,17 @@ static int case_skip(void) {
     ++t;
     CHECK(dfn2_life_pre_process_freq(p, in_re[t], in_im[t]) == 1);
     CHECK(dfn2_life_frame_open(p, &inputs, &outputs) == 0);
-    memcpy(snap_gru, inputs.gru_hidden, sizeof snap_gru);
-    memcpy(snap_convp, inputs.df_convp_window, sizeof snap_convp);
-    memcpy(snap_erb_window, inputs.erb_window, sizeof snap_erb_window);
-    memcpy(snap_spec_window, inputs.spec_window,
+    memcpy(snap_gru, inputs.h_gru, sizeof snap_gru);
+    memcpy(snap_convp, inputs.df_convp_history, sizeof snap_convp);
+    memcpy(snap_erb_window, inputs.erb, sizeof snap_erb_window);
+    memcpy(snap_spec_window, inputs.spec,
            sizeof snap_spec_window);
     CHECK(any_nonzero(snap_gru, TEST_GRU_ELEMENTS));
     CHECK(any_nonzero(snap_convp, TEST_CONVP_WINDOW_ELEMENTS));
     fake_run(&inputs, &outputs);
     CHECK(state_aliased(&inputs, &outputs));
-    memcpy(wrote_gru, inputs.gru_hidden, sizeof wrote_gru);
-    memcpy(wrote_convp, inputs.df_convp_window, sizeof wrote_convp);
+    memcpy(wrote_gru, inputs.h_gru, sizeof wrote_gru);
+    memcpy(wrote_convp, inputs.df_convp_history, sizeof wrote_convp);
     /* The in-place write moved every state tensor off the snapshot. */
     CHECK(!identical(wrote_gru, snap_gru, TEST_GRU_ELEMENTS));
     CHECK(!identical(wrote_convp, snap_convp,
@@ -1866,18 +1734,18 @@ static int case_skip(void) {
     ++t;
     CHECK(dfn2_life_pre_process_freq(p, in_re[t], in_im[t]) == 1);
     CHECK(dfn2_life_frame_open(p, &inputs, &outputs) == 0);
-    CHECK(identical(inputs.gru_hidden, wrote_gru,
-                    inputs.gru_hidden_elements));
-    CHECK(identical(inputs.df_convp_window, wrote_convp,
-                    inputs.df_convp_window_elements));
-    CHECK(!identical(inputs.gru_hidden, snap_gru,
-                     inputs.gru_hidden_elements));
-    CHECK(!identical(inputs.df_convp_window, snap_convp,
-                     inputs.df_convp_window_elements));
-    CHECK(!identical(inputs.erb_window, snap_erb_window,
-                     inputs.erb_window_elements));
-    CHECK(!identical(inputs.spec_window, snap_spec_window,
-                     inputs.spec_window_elements));
+    CHECK(identical(inputs.h_gru, wrote_gru,
+                    inputs.h_gru_elements));
+    CHECK(identical(inputs.df_convp_history, wrote_convp,
+                    inputs.df_convp_history_elements));
+    CHECK(!identical(inputs.h_gru, snap_gru,
+                     inputs.h_gru_elements));
+    CHECK(!identical(inputs.df_convp_history, snap_convp,
+                     inputs.df_convp_history_elements));
+    CHECK(!identical(inputs.erb, snap_erb_window,
+                     inputs.erb_elements));
+    CHECK(!identical(inputs.spec, snap_spec_window,
+                     inputs.spec_elements));
 
     /* A skip over a frame on which the accelerator never ran writes nothing,
      * so the state stays frozen exactly as it is. */
@@ -1888,10 +1756,10 @@ static int case_skip(void) {
     ++t;
     CHECK(dfn2_life_pre_process_freq(p, in_re[t], in_im[t]) == 1);
     CHECK(dfn2_life_frame_open(p, &inputs, &outputs) == 0);
-    CHECK(identical(inputs.gru_hidden, wrote_gru,
-                    inputs.gru_hidden_elements));
-    CHECK(identical(inputs.df_convp_window, wrote_convp,
-                    inputs.df_convp_window_elements));
+    CHECK(identical(inputs.h_gru, wrote_gru,
+                    inputs.h_gru_elements));
+    CHECK(identical(inputs.df_convp_history, wrote_convp,
+                    inputs.df_convp_history_elements));
 
     /* ...and a commit here DOES move them, so the freeze above is not
      * measuring a constant. */
@@ -1903,10 +1771,10 @@ static int case_skip(void) {
     ++t;
     CHECK(dfn2_life_pre_process_freq(p, in_re[t], in_im[t]) == 1);
     CHECK(dfn2_life_frame_open(p, &inputs, &outputs) == 0);
-    CHECK(!identical(inputs.gru_hidden, wrote_gru,
-                     inputs.gru_hidden_elements));
-    CHECK(!identical(inputs.df_convp_window, wrote_convp,
-                     inputs.df_convp_window_elements));
+    CHECK(!identical(inputs.h_gru, wrote_gru,
+                     inputs.h_gru_elements));
+    CHECK(!identical(inputs.df_convp_history, wrote_convp,
+                     inputs.df_convp_history_elements));
     CHECK(dfn2_life_frame_bypass(p) == 0);
 
     stop(p);
@@ -1934,10 +1802,10 @@ static int txn_reference(DFN2Prepost *p, float *out, int mode) {
                     if (dfn2_life_frame_open(p, &inputs, &outputs) != 0)
                         return -1;
                     fake_run(&inputs, &outputs);
-                    memset(outputs.gru_hidden_next, 0,
-                           outputs.gru_hidden_elements * sizeof(float));
-                    memset(outputs.df_convp_window_next, 0,
-                           outputs.df_convp_window_elements * sizeof(float));
+                    memset(outputs.h_gru_out, 0,
+                           outputs.h_gru_elements * sizeof(float));
+                    memset(outputs.df_convp_history_out, 0,
+                           outputs.df_convp_history_elements * sizeof(float));
                 }
                 if (dfn2_life_frame_bypass(p) != 0) return -1;
             } else {
@@ -1969,9 +1837,9 @@ static int txn_poisoned(DFN2Prepost *p, float *out, int tensor, size_t index) {
             float *target;
             size_t count = 0;
             CHECK(dfn2_life_frame_open(p, &inputs, &outputs) == 0);
-            memcpy(snap_erb_window, inputs.erb_window,
+            memcpy(snap_erb_window, inputs.erb,
                    sizeof snap_erb_window);
-            memcpy(snap_spec_window, inputs.spec_window,
+            memcpy(snap_spec_window, inputs.spec,
                    sizeof snap_spec_window);
             fake_run(&inputs, &outputs);
             target = output_tensor(&outputs, tensor, &count);
@@ -1990,10 +1858,10 @@ static int txn_poisoned(DFN2Prepost *p, float *out, int tensor, size_t index) {
             CHECK(dfn2_life_frame_open(p, &inputs, &outputs) == 0);
             CHECK(state_aliased(&inputs, &outputs));
             CHECK(state_all_zero(&inputs));
-            CHECK(identical(inputs.erb_window, snap_erb_window,
-                            inputs.erb_window_elements));
-            CHECK(identical(inputs.spec_window, snap_spec_window,
-                            inputs.spec_window_elements));
+            CHECK(identical(inputs.erb, snap_erb_window,
+                            inputs.erb_elements));
+            CHECK(identical(inputs.spec, snap_spec_window,
+                            inputs.spec_elements));
             /* (c) the documented recovery: take the identity. */
             CHECK(dfn2_life_frame_bypass(p) == 0);
         } else if (n == 1) {
@@ -2009,24 +1877,25 @@ static int txn_poisoned(DFN2Prepost *p, float *out, int tensor, size_t index) {
 
 static int case_txn(void) {
     DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req;
+    size_t req_bytes;
     DFN2Prepost *p;
     void *pool;
     const size_t stream = (size_t)TXN_HOPS * DFN2_HOP_LEN;
     int tensor, which;
 
     config_freq(&cfg);
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes);
+    req_bytes = dfn2_prepost_get_mem_size(&cfg);
+    CHECK(req_bytes != 0u);
+    pool = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
     CHECK(pool != NULL);
 
-    p = start(pool, (size_t)req.bytes, &cfg);
+    p = start(pool, (size_t)req_bytes, &cfg);
     CHECK(p != NULL);
     CHECK(txn_reference(p, out_a, 0) == 0);      /* skipped at hop K   */
-    p = start(pool, (size_t)req.bytes, &cfg);
+    p = start(pool, (size_t)req_bytes, &cfg);
     CHECK(p != NULL);
     CHECK(txn_reference(p, out_b, 1) == 0);      /* committed at hop K */
-    p = start(pool, (size_t)req.bytes, &cfg);
+    p = start(pool, (size_t)req_bytes, &cfg);
     CHECK(p != NULL);
     CHECK(txn_reference(p, out_d, 2) == 0);      /* zeroed state, skipped */
     /* The teeth: the three references must genuinely differ, otherwise
@@ -2047,7 +1916,7 @@ static int case_txn(void) {
 
             /* Ask the class itself for this tensor's length rather than
              * recomputing it here, so a shape change cannot drift. */
-            probe_p = start(pool, (size_t)req.bytes, &cfg);
+            probe_p = start(pool, (size_t)req_bytes, &cfg);
             CHECK(probe_p != NULL);
             CHECK(open_first_frame_time(probe_p) >= 0);
             CHECK(dfn2_life_frame_open(probe_p, &probe, &shape) == 0);
@@ -2057,7 +1926,7 @@ static int case_txn(void) {
                   : (which == 1) ? count - 1u
                                  : count / 2u;
 
-            p = start(pool, (size_t)req.bytes, &cfg);
+            p = start(pool, (size_t)req_bytes, &cfg);
             CHECK(p != NULL);
             CHECK(txn_poisoned(p, out_c, tensor, index) == 0);
             CHECK(identical(out_d, out_c, stream));
@@ -2077,7 +1946,7 @@ static int case_txn(void) {
  * near it), so the enhanced spectrum is finite whatever the accelerator wrote. */
 static int case_huge_head(void) {
     DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req;
+    size_t req_bytes;
     DFN2Prepost *p;
     void *pool;
     int tensor, k;
@@ -2085,8 +1954,9 @@ static int case_huge_head(void) {
     const float values[3] = {3.0e38f, 2.0f * DFN2_PREPOST_HEAD_LIMIT, DFN2_PREPOST_HEAD_LIMIT};
 
     config_freq(&cfg);
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes);
+    req_bytes = dfn2_prepost_get_mem_size(&cfg);
+    CHECK(req_bytes != 0u);
+    pool = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
     CHECK(pool != NULL);
     for (tensor = 0; tensor < 2; ++tensor) {         /* 0: erb_mask, 1: coefs */
         for (k = 0; k < 3; ++k) {
@@ -2095,7 +1965,7 @@ static int case_huge_head(void) {
             size_t count = 0;
             unsigned gen;
             float *target;
-            p = start(pool, (size_t)req.bytes, &cfg);
+            p = start(pool, (size_t)req_bytes, &cfg);
             CHECK(p != NULL);
             CHECK(open_first_frame_time(p) >= 0);
             CHECK(dfn2_life_frame_open(p, &inputs, &outputs) == 0);
@@ -2131,27 +2001,28 @@ static int case_erb_tables(void) {
     static float inv[DFN2_N_ERB][DFN2_N_BINS];
     const float bad_fwd[3] = {(float)NAN, (float)INFINITY, -0.25f};
     DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req;
+    size_t req_bytes;
     DFN2Prepost *p;
     void *pool;
     int kind;
 
     config_freq(&cfg);
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes);
+    req_bytes = dfn2_prepost_get_mem_size(&cfg);
+    CHECK(req_bytes != 0u);
+    pool = alloc_aligned(DFN2_PREPOST_ALIGNMENT, (size_t)req_bytes);
     CHECK(pool != NULL);
     memcpy(fwd, erb_fwd, sizeof fwd);
     memcpy(inv, erb_inv, sizeof inv);
     cfg.erb_fwd = &fwd[0][0];
     cfg.erb_inv = &inv[0][0];
-    p = start(pool, (size_t)req.bytes, &cfg);
+    p = start(pool, (size_t)req_bytes, &cfg);
     CHECK(p != NULL);
     for (kind = 0; kind < 5; ++kind) {
         float keep_a = fwd[3][2], keep_b = inv[0][5], keep_c = inv[1][5];
         if (kind < 3) fwd[3][2] = bad_fwd[kind];
         else if (kind == 3) { inv[0][5] = 1.0e30f; inv[1][5] = -1.0e30f; inv[2][5] += keep_b + keep_c; }
         else { inv[0][5] = keep_b + 1.0f; inv[1][5] = keep_c - 1.0f; }
-        CHECK(start(pool, (size_t)req.bytes, &cfg) == NULL);
+        CHECK(start(pool, (size_t)req_bytes, &cfg) == NULL);
         CHECK(dfn2_prepost_set_erb_matrices(p, &fwd[0][0], &inv[0][0]) == -1);
         fwd[3][2] = keep_a;
         inv[0][5] = keep_b;
@@ -2159,7 +2030,7 @@ static int case_erb_tables(void) {
         if (kind == 3) inv[2][5] = erb_inv[2][5];
     }
     CHECK(dfn2_prepost_set_erb_matrices(p, &fwd[0][0], &inv[0][0]) == 0);
-    CHECK(start(pool, (size_t)req.bytes, &cfg) != NULL);
+    CHECK(start(pool, (size_t)req_bytes, &cfg) != NULL);
     printf("erb_tables: 3 forward and 2 inverse breakages refused\n");
     free(pool);
     return 0;
@@ -2184,22 +2055,22 @@ static int case_state_inplace(void) {
     CHECK(p != NULL);
     CHECK(open_first_frame_freq(p, re, im) >= 0);
     CHECK(dfn2_life_frame_open(p, &in, &out) == 0);
-    a = in.df_convp_window;
+    a = in.df_convp_history;
     CHECK(state_aliased(&in, &out));
-    CHECK(in.df_convp_window_elements == out.df_convp_window_elements);
+    CHECK(in.df_convp_history_elements == out.df_convp_history_elements);
     CHECK(state_all_zero(&in));
     fake_run(&in, &out);
     /* The write through the output view is already visible through the input
      * view: there is no second copy to commit. */
-    CHECK(any_nonzero(a, in.df_convp_window_elements));
-    CHECK(any_nonzero(in.gru_hidden, in.gru_hidden_elements));
+    CHECK(any_nonzero(a, in.df_convp_history_elements));
+    CHECK(any_nonzero(in.h_gru, in.h_gru_elements));
     CHECK(dfn2_life_frame_finish(p) == 0);
-    CHECK(any_nonzero(a, in.df_convp_window_elements));
+    CHECK(any_nonzero(a, in.df_convp_history_elements));
     for (frame = 0; frame < 3; ++frame) {
         CHECK(dfn2_life_pre_process_freq(p, re, im) == 1);
         CHECK(dfn2_life_frame_open(p, &in, &out) == 0);
-        CHECK(in.df_convp_window == a);
-        CHECK(out.df_convp_window_next == a);
+        CHECK(in.df_convp_history == a);
+        CHECK(out.df_convp_history_out == a);
         CHECK(state_aliased(&in, &out));
         if (frame == 0) {
             /* A refused commit zeroes the state in place; no address moves. */
@@ -2216,7 +2087,7 @@ static int case_state_inplace(void) {
     treset(p);
     CHECK(open_first_frame_freq(p, re, im) >= 0);
     CHECK(dfn2_life_frame_open(p, &in, &out) == 0);
-    CHECK(in.df_convp_window == a);
+    CHECK(in.df_convp_history == a);
     CHECK(state_aliased(&in, &out));
     CHECK(state_all_zero(&in));
     stop(p);
@@ -2250,14 +2121,14 @@ static int case_inplace_nan(void) {
         CHECK(dfn2_life_frame_open(p, &in, &out) == 0);
         fake_run(&in, &out);
         switch (tensor) {
-        case 0: poison = &out.gru_hidden_next[(size_t)DFN2_TEST_GRU_ROW_ENCODER *
+        case 0: poison = &out.h_gru_out[(size_t)DFN2_TEST_GRU_ROW_ENCODER *
                                               DFN2_TEST_GRU_HIDDEN + 3];
                 break;
-        case 1: poison = &out.gru_hidden_next[(size_t)(DFN2_TEST_GRU_ROW_ERB + 1) *
+        case 1: poison = &out.h_gru_out[(size_t)(DFN2_TEST_GRU_ROW_ERB + 1) *
                                               DFN2_TEST_GRU_HIDDEN +
                                               DFN2_TEST_GRU_HIDDEN - 1];
                 break;
-        case 2: poison = &out.gru_hidden_next[(size_t)(DFN2_TEST_GRU_ROW_DF + 1) *
+        case 2: poison = &out.h_gru_out[(size_t)(DFN2_TEST_GRU_ROW_DF + 1) *
                                               DFN2_TEST_GRU_HIDDEN];
                 break;
         default: {
@@ -2267,8 +2138,8 @@ static int case_inplace_nan(void) {
                      DFN2_TEST_CONVP_WINDOW +
                  (DFN2_TEST_CONVP_WINDOW - 1u)) * DFN2_DF_BINS +
                 (DFN2_DF_BINS - 1u);
-            CHECK(last + 1u == out.df_convp_window_elements);
-            poison = &out.df_convp_window_next[last];
+            CHECK(last + 1u == out.df_convp_history_elements);
+            poison = &out.df_convp_history_out[last];
             break;
         }
         }
@@ -2341,7 +2212,7 @@ static int case_generation(void) {
     CHECK(dfn2_life_pre_process_freq(p, re, im) == 1);
     CHECK(dfn2_life_frame_open(p, &in, &out) == 0);
     fake_run(&in, &out);
-    out.gru_hidden_next[(size_t)DFN2_TEST_GRU_ROW_DF * DFN2_TEST_GRU_HIDDEN] = (float)NAN;
+    out.h_gru_out[(size_t)DFN2_TEST_GRU_ROW_DF * DFN2_TEST_GRU_HIDDEN] = (float)NAN;
     CHECK(dfn2_life_frame_finish(p) == -1);
     CHECK(state_all_zero(&in));
     ++g;
@@ -2411,7 +2282,7 @@ static int case_warmup(void) {
     const DFN2Grid *grid = dfn2_test_grid();
     /* the hand-driven reference: the feature front end and the graph windows only (dfn2_prepost.c not involved) */
     static DFN2State ref_st;
-    static DFN2ModelIOState ref_io;
+    static DFN2ModelIoState ref_io;
     static float ref_gru[DFN2_TEST_GRU_ELEMENTS], ref_convp[DFN2_TEST_CONVP_ELEMENTS];
     static float feat_erb[DFN2_N_ERB], feat_spec[2 * DFN2_DF_BINS];
     void *state_block = alloc_aligned(16u, dfn2_state_mem_size(grid));
@@ -2455,11 +2326,11 @@ static int case_warmup(void) {
     CHECK(dfn2_model_io_push_features(&ref_io, feat_erb, feat_spec) == 1);
     CHECK(dfn2_life_pre_process_freq(p, re, im) == 1);
     CHECK(dfn2_life_frame_open(p, &in, &out) == 0);
-    CHECK(in.gru_hidden[0] == 123.0f && in.df_convp_window[0] == 123.0f);
-    CHECK(identical(in.erb_window, ref_io.erb_window, in.erb_window_elements));
-    CHECK(identical(in.spec_window, ref_io.spec_window, in.spec_window_elements));
+    CHECK(in.h_gru[0] == 123.0f && in.df_convp_history[0] == 123.0f);
+    CHECK(identical(in.erb, ref_io.erb, in.erb_elements));
+    CHECK(identical(in.spec, ref_io.spec, in.spec_elements));
     CHECK(heads_all_nan(&out));
-    CHECK(any_nonzero(window_row(in.erb_window, DFN2_N_ERB, 0), DFN2_N_ERB));
+    CHECK(any_nonzero(window_row(in.erb, DFN2_N_ERB, 0), DFN2_N_ERB));
     CHECK(dfn2_life_frame_finish(p) == -1);        /* heads NaN: a frame with a job reads them */
     CHECK(dfn2_prepost_state_generation(p) == g + 1u);
     CHECK(state_all_zero(&in));
@@ -2481,7 +2352,7 @@ static int case_warmup(void) {
     frame_spectrum(m, re, im);
     CHECK(dfn2_life_pre_process_freq(p, re, im) == 1);
     CHECK(dfn2_life_frame_open(p, &in, &out) == 0);
-    CHECK(in.gru_hidden == NULL && in.gru_hidden_elements == 0u);
+    CHECK(in.h_gru == NULL && in.h_gru_elements == 0u);
     CHECK(dfn2_life_frame_bypass(p) == 0);
     stop(p);
 
@@ -2587,16 +2458,16 @@ static int case_frame_fail(void) {
             }
             CHECK(dfn2_life_frame_open(p, &in, &out) == 0);
             fake_run(&in, &out);                              /* the accelerator moved the state in place */
-            memcpy(gru_before, in.gru_hidden, sizeof gru_before);
-            memcpy(convp_before, in.df_convp_window, sizeof convp_before);
+            memcpy(gru_before, in.h_gru, sizeof gru_before);
+            memcpy(convp_before, in.df_convp_history, sizeof convp_before);
             CHECK(dfn2_life_frame_fail(p, started) == 0);
             if (started) {
                 CHECK(state_all_zero(&in));
                 CHECK(dfn2_prepost_state_generation(p) == g + 1u);
                 ++g;
             } else {
-                CHECK(identical(in.gru_hidden, gru_before, TEST_GRU_ELEMENTS));
-                CHECK(identical(in.df_convp_window, convp_before, TEST_CONVP_WINDOW_ELEMENTS));
+                CHECK(identical(in.h_gru, gru_before, TEST_GRU_ELEMENTS));
+                CHECK(identical(in.df_convp_history, convp_before, TEST_CONVP_WINDOW_ELEMENTS));
                 CHECK(!state_all_zero(&in));
                 CHECK(dfn2_prepost_state_generation(p) == g);
             }
@@ -2658,65 +2529,11 @@ static int case_warmup_synthesis(void) {
     return 0;
 }
 
-/* ---- identity: the pool identity carries the lookahead pair ----------- */
-
-/* A pool sized by a build for another (mask, df) pair is refused by this one:
- * req_dump writes this build's MemReq, req_check hands a dumped one to
- * _init_ex as the expected identity. Mode 1 expects it accepted, 0 refused, and
- * 2 refused although size and alignment were made equal to this build's, so
- * only the build identity can tell the pools apart. A refusal leaves the pool
- * bytes as they were. */
-static int case_req_dump(const char *path) {
-    DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req;
-    FILE *file;
-    config_freq(&cfg);
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    file = fopen(path, "wb");
-    CHECK(file != NULL);
-    CHECK(fwrite(&req, sizeof req, 1, file) == 1);
-    CHECK(fclose(file) == 0);
-    printf("req: mask=%d df=%d hash=%u\n", DFN2_MASK_LOOKAHEAD,
-           DFN2_DF_LOOKAHEAD, (unsigned)req.build_flags_hash);
-    return 0;
-}
-
-static int case_req_check(const char *path, int mode) {
-    DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req, expected;
-    DFN2Prepost *p;
-    void *pool;
-    unsigned char *before;
-    FILE *file = fopen(path, "rb");
-    CHECK(file != NULL);
-    CHECK(fread(&expected, sizeof expected, 1, file) == 1);
-    CHECK(fclose(file) == 0);
-    config_freq(&cfg);
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes);
-    before = malloc((size_t)req.bytes);
-    CHECK(pool != NULL && before != NULL);
-    memset(pool, 0xa5, (size_t)req.bytes);
-    memcpy(before, pool, (size_t)req.bytes);
-    if (mode == 2) {
-        expected.bytes = req.bytes;
-        expected.alignment = req.alignment;
-    }
-    p = start_ex(pool, (size_t)req.bytes, &cfg, &expected);
-    CHECK((p != NULL) == (mode == 1));
-    if (p) stop(p);
-    else CHECK(memcmp(pool, before, (size_t)req.bytes) == 0);
-    free(before);
-    free(pool);
-    return 0;
-}
-
 int main(int argc, char **argv) {
     int status;
 
-    if (argc < 2 || argc > 4) {
-        fprintf(stderr, "usage: %s <case> [req_dump file | req_check file 0|1|2]\n",
-                argv[0]);
+    if (argc != 2) {
+        fprintf(stderr, "usage: %s <case>\n", argv[0]);
         return 2;
     }
     /* The arrays of this driver are sized by the test grid's macros; the library
@@ -2736,9 +2553,9 @@ int main(int argc, char **argv) {
         CHECK(grid->df_order == DFN2_DF_ORDER && grid->frames_per_call == 1);
         CHECK(dfn2_stft_scale(grid->n_fft) == DFN2_NORMALIZED_STFT_SCALE);
         CHECK(dfn2_stft_unscale(grid->n_fft) == DFN2_NORMALIZED_STFT_UNSCALE);
-        CHECK(dfn2_prepost_erb_window_elements(grid) ==
+        CHECK(dfn2_prepost_erb_elements(grid) ==
               (size_t)TEST_ERB_WINDOW_ELEMENTS);
-        CHECK(dfn2_prepost_spec_window_elements(grid) ==
+        CHECK(dfn2_prepost_spec_elements(grid) ==
               (size_t)TEST_SPEC_WINDOW_ELEMENTS);
         CHECK(dfn2_prepost_erb_mask_elements(grid) ==
               (size_t)TEST_ERB_MASK_ELEMENTS);
@@ -2754,13 +2571,8 @@ int main(int argc, char **argv) {
     CHECK(erb_inv_is_partition_of_unity());
     fill_pcm(pcm_in, HOPS * DFN2_HOP_LEN);
 
-    if (argc == 3 && !strcmp(argv[1], "req_dump"))
-        status = case_req_dump(argv[2]);
-    else if (argc == 4 && !strcmp(argv[1], "req_check"))
-        status = case_req_check(argv[2], atoi(argv[3]));
-    else if (strcmp(argv[1], "equiv") == 0)     status = case_equiv();
+    if (strcmp(argv[1], "equiv") == 0)          status = case_equiv();
     else if (strcmp(argv[1], "freq") == 0)      status = case_freq();
-    else if (strcmp(argv[1], "freqpool") == 0)  status = case_freqpool();
     else if (strcmp(argv[1], "lifecycle") == 0) status = case_lifecycle();
     else if (strcmp(argv[1], "reject") == 0)    status = case_reject();
     else if (strcmp(argv[1], "reset") == 0)     status = case_reset();
@@ -2809,9 +2621,7 @@ _SHIPPED_PAIR = dfn_pairs.shipped_pair(FAMILY)
 # driver defines must be among them, so a case written another way cannot be
 # silently left out of the per-pair run.
 _CASES = tuple(re.findall(r'strcmp\(argv\[1\], "(\w+)"\) == 0\)', _DRIVER))
-assert set(_CASES) == (
-    set(re.findall(r'^static int case_(\w+)\(', _DRIVER, re.M))
-    - {'req_dump', 'req_check'})
+assert set(_CASES) == set(re.findall(r'^static int case_(\w+)\(', _DRIVER, re.M))
 
 
 def _build_driver(tmp_path_factory, audio_common_lib, pair=None):
@@ -2878,29 +2688,17 @@ def test_freq_entries_driven_by_the_callers_own_transform(driver):
     _run(driver, 'freq')
 
 
-def test_stale_pool_gate_holds(driver):
-    """The MemReq must carry the instance's identity, and _init_ex must accept
-    the matching descriptor while refusing any single-field perturbation of its
-    own. The identity folds in the whole grid: a request sized for a grid that
-    differs in any one value (with size and alignment forged equal) is refused
-    in the same binary."""
-    stdout = _run(driver, 'freqpool')
-    assert 'pool = ' in stdout
-
-
-def test_create_destroy_roundtrip_and_pool_init_agree(driver):
-    """Both house lifecycles: _create/_destroy on the heap and _init on a
-    caller pool produce identical output, _destroy is NULL-safe and a genuine
-    no-op on a pool instance, the accessors report the graph contract this
-    build binds, and the runtime setters reject NULL/non-finite input while
-    accepting good values."""
+def test_pool_instance_runs_like_a_driver_created_one(driver):
+    """An instance on a caller pool and one the driver allocated produce
+    identical output, the accessors report the graph contract this build binds,
+    and the runtime setters reject NULL/non-finite input while accepting good
+    values."""
     _run(driver, 'lifecycle')
 
 
 def test_reject_first_validation(driver):
-    """_get_mem_size leaves *req untouched when it refuses (NULL args, a
-    missing ERB matrix, a non-finite attenuation limit, a grid that is NULL
-    or hand-edited); _init refuses a NULL, undersized or misaligned pool; and
+    """_get_mem_size returns 0 when it refuses (NULL, a
+    missing ERB matrix, a non-finite attenuation limit, a hand-edited grid); _init refuses a NULL, undersized or misaligned pool; and
     the stage calls refuse NULLs and out-of-order use. dfn2_grid_make() returns
     the status of the first failing value (sizes no build bounds are
     accepted), and no object takes a grid dfn2_grid_validate() refuses."""
@@ -2992,9 +2790,8 @@ def test_life_model_run_frame_finishes_or_takes_the_identity(driver):
 
 def test_model_io_descriptor_default_validates_and_every_field_is_checked(driver):
     """validate(grid, default(grid)) == 0 and a +1 perturbation of every one of
-    the 12 external fields is refused, so a field added to the struct but omitted
-    from validate cannot pass (the six interior fields are bookkeeping the
-    library does not read); the descriptor of a grid that differs in one value is
+    the 12 fields is refused, so a field added to the struct but omitted
+    from validate cannot pass; the descriptor of a grid that differs in one value is
     refused against this grid, and a refused grid has no descriptor."""
     _run(driver, 'descriptor')
 
@@ -3055,28 +2852,3 @@ def test_every_case_holds_for_every_other_lookahead_pair(pair_driver, case):
     pair: the number of hops without a job, delay-line length, readiness and the
     frame clocks all follow the compiled constants rather than the shipped 1/1."""
     _run(pair_driver, case)
-
-
-def test_a_pool_identity_from_another_lookahead_pair_is_refused(
-        tmp_path, driver, other_pair_drivers):
-    """The pool identity folds in the grid's lookahead pair: a host whose grid
-    names one trained pair refuses a pool (and so a graph description) sized for
-    another: refused outright, and still refused when the dumped request is
-    given this host's size and alignment (identity alone)."""
-    builds = {_SHIPPED_PAIR: driver, **other_pair_drivers}
-    dumps, hashes = {}, set()
-    for pair, exe in builds.items():
-        path = tmp_path / ('req_%d%d.bin' % pair)
-        out = subprocess.run([str(exe), 'req_dump', str(path)],
-                             capture_output=True, text=True)
-        assert out.returncode == 0, out.stderr
-        dumps[pair] = path
-        hashes.add(re.search(r'hash=(\d+)', out.stdout).group(1))
-    assert len(hashes) == len(_LOOKAHEAD_PAIRS)
-    for host, exe in builds.items():
-        for pool, path in dumps.items():
-            for mode in ((1,) if host == pool else (0, 2)):
-                done = subprocess.run(
-                    [str(exe), 'req_check', str(path), str(mode)],
-                    capture_output=True, text=True)
-                assert done.returncode == 0, (host, pool, mode, done.stderr)

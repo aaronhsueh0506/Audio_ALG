@@ -138,7 +138,7 @@ static inline const DFN2Grid *dfn_test_grid(void)
     if (!ready) {
         DFN2GridSpec spec = dfn_test_spec(DFN2_SR, DFN2_N_FFT, DFN2_N_ERB, DFN2_DF_BINS,
                                           DFN2_MASK_LOOKAHEAD, DFN2_DF_LOOKAHEAD);
-        int status = dfn2_grid_make(&grid, &spec);
+        int status = dfn2_grid_make(&spec, &grid);
         if (status != DFN2_GRID_OK) {
             fprintf(stderr, "dfn_test_grid: %s\n", dfn2_grid_status_text(status));
             exit(2);

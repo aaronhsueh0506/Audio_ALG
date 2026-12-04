@@ -59,6 +59,7 @@ OBJ_DIR := $(BUILD_DIR)/simd$(SIMD)-$(CFG_SIG)
 # behavioural gate is tests/test_dfn2_prepost_c.py and its shipped form is
 # the archive below.
 SOURCES := tests/test_c_prepost.c \
+	../lib/ainr/dfn2/dfn2_grid.c \
 	../lib/ainr/dfn2/dfn2_process.c \
 	../lib/ainr/dfn2/dfn2_model_io.c \
 	../lib/ainr/dfn2/dfn2_prepost.c \
@@ -75,7 +76,6 @@ HEADERS := \
 	../lib/ainr/dfn2/dfn2_grid.h \
 	../lib/ainr/dfn2/dfn2_process.h \
 	../lib/ainr/dfn2/dfn2_model_io.h \
-	../lib/ainr/dfn2/dfn2_model_io_priv.h \
 	../lib/ainr/dfn2/dfn2_prepost.h \
 	../stream/common/stream_run.h \
 	../lib/ainr/dfn3/dfn3_process.h \
@@ -107,7 +107,8 @@ DFN3_STREAM_SCALAR_BIN := $(OBJ_DIR)/test_dfn3_stream_scalar
 # kernels), so a link of the archive takes audiolib's archive too. The contract
 # binaries above compile the same sources whole-program rather than linking this.
 LIB := $(OBJ_DIR)/libainr_prepost.a
-LIB_OBJECTS := $(OBJ_DIR)/dfn2_process.o \
+LIB_OBJECTS := $(OBJ_DIR)/dfn2_grid.o \
+	$(OBJ_DIR)/dfn2_process.o \
 	$(OBJ_DIR)/dfn2_model_io.o \
 	$(OBJ_DIR)/dfn2_prepost.o \
 	$(OBJ_DIR)/dfn3_process.o \
@@ -163,14 +164,14 @@ $(SCALAR_BIN): $(SOURCES) $(HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guar
 	$(CC) $(CFLAGS) -DSIMD_KERNELS_FORCE_SCALAR $(SOURCES) "$(COMMON_LIB)" \
 		$(LDFLAGS) -lm -o "$@"
 
-KERNEL_SOURCES := ../lib/ainr/dfn2/dfn2_process.c ../lib/ainr/gtcrn/gtcrn_process.c
+KERNEL_SOURCES := ../lib/ainr/dfn2/dfn2_grid.c ../lib/ainr/dfn2/dfn2_process.c ../lib/ainr/gtcrn/gtcrn_process.c
 
 $(KERNEL_TEST_BIN): tests/test_nn_kernels.c $(KERNEL_SOURCES) $(HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) tests/test_nn_kernels.c "$(COMMON_LIB)" \
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) tests/test_nn_kernels.c ../lib/ainr/dfn2/dfn2_grid.c "$(COMMON_LIB)" \
 		$(LDFLAGS) -lm -o "$@"
 
 $(KERNEL_TEST_SCALAR_BIN): tests/test_nn_kernels.c $(KERNEL_SOURCES) $(HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) -DSIMD_KERNELS_FORCE_SCALAR tests/test_nn_kernels.c \
+	$(CC) $(CFLAGS) -DSIMD_KERNELS_FORCE_SCALAR tests/test_nn_kernels.c ../lib/ainr/dfn2/dfn2_grid.c \
 		"$(COMMON_LIB)" $(LDFLAGS) -lm -o "$@"
 
 $(CHAINS_BIN): $(CHAINS_SOURCES) $(HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard

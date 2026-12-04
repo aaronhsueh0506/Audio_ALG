@@ -95,7 +95,7 @@ void *parity_dfn_create(const float *fwd, const float *inv, int sample_rate,
     DFN2Grid grid;
     ParityDfn *host;
     size_t bytes;
-    if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) return NULL;
+    if (dfn2_grid_make(&spec, &grid) != DFN2_GRID_OK) return NULL;
     host = (ParityDfn *)calloc(1, sizeof(*host));
     if (!host) return NULL;
     bytes = dfn2_state_mem_size(&grid);
@@ -117,11 +117,11 @@ void parity_dfn_features(void *host, const float *re, const float *im,
                          float *erb, float *spec) {
     dfn2_compute_features(&((ParityDfn *)host)->state, re, im, erb, spec);
 }
-int parity_dfn_compose(void *host, const float *re, const float *im,
+int parity_dfn_compose(void *host, const float *re, const float *im, int heads_valid,
                        const float *mask, const float *coefs, float alpha,
                        float *out_re, float *out_im) {
-    return dfn2_enhance_spectrum(&((ParityDfn *)host)->state, re, im, mask, coefs,
-                                 alpha, out_re, out_im);
+    return dfn2_enhance_spectrum_stream(&((ParityDfn *)host)->state, re, im, heads_valid,
+                                        mask, coefs, alpha, 0.0f, out_re, out_im, NULL);
 }
 
 typedef struct { GTCRNProcess *p; void *pool; } ParityGt;
@@ -190,7 +190,7 @@ def c_prepost(tmp_path_factory):
     subprocess.run(
         [cc, shared_flag, '-fPIC', '-O2', '-std=c11', '-ffp-contract=off',
          '-I', str(DFN2_C_DIR), '-I', str(GTCRN_C_DIR), '-I', str(AC / 'include'), '-I', str(AC),
-         str(wrapper), str(DFN2_C_DIR / 'dfn2_process.c'),
+         str(wrapper), str(DFN2_C_DIR / 'dfn2_grid.c'), str(DFN2_C_DIR / 'dfn2_process.c'),
          str(GTCRN_C_DIR / 'gtcrn_process.c'), archive, '-lm', '-o', str(library)],
         check=True, capture_output=True,
     )
@@ -201,7 +201,7 @@ def c_prepost(tmp_path_factory):
     lib.parity_dfn_destroy.argtypes = [ctypes.c_void_p]
     lib.parity_dfn_features.argtypes = [ctypes.c_void_p, fp, fp, fp, fp]
     lib.parity_dfn_compose.argtypes = [
-        ctypes.c_void_p, fp, fp, fp, fp, ctypes.c_float, fp, fp]
+        ctypes.c_void_p, fp, fp, ctypes.c_int, fp, fp, ctypes.c_float, fp, fp]
     lib.parity_dfn_compose.restype = ctypes.c_int
     lib.parity_gt_create.argtypes = [fp, fp] + [ctypes.c_int] * 3
     lib.parity_gt_create.restype = ctypes.c_void_p
@@ -314,24 +314,28 @@ def test_dfn2_features_and_compose_match_python(c_prepost, sr, n_fft, n_erb,
     state = create()
     assert state
     c_out = []
+    lookahead = pair[0]
     try:
+        # One current spectrum per call; the heads that arrive with call c belong to frame c - mask_lookahead
+        # (none before that), and the output is frame c - mask_lookahead - df_lookahead.
         for frame in range(frames):
+            head = max(frame - lookahead, 0)
             out_re = np.empty(n_bins, np.float32)
             out_im = np.empty(n_bins, np.float32)
             valid = c_prepost.parity_dfn_compose(
-                state, _fp(real[frame]), _fp(imag[frame]),
-                _fp(np.ascontiguousarray(mask[0, 0, frame].numpy())),
-                _fp(np.ascontiguousarray(coefs[0, frame].numpy())),
-                ctypes.c_float(alpha[0, frame, 0].item()),
+                state, _fp(real[frame]), _fp(imag[frame]), int(frame >= lookahead),
+                _fp(np.ascontiguousarray(mask[0, 0, head].numpy())),
+                _fp(np.ascontiguousarray(coefs[0, head].numpy())),
+                ctypes.c_float(alpha[0, head, 0].item()),
                 _fp(out_re), _fp(out_im))
+            assert valid == int(frame >= lookahead + pair[1])
             if valid:
                 c_out.append(out_re + 1j * out_im)
     finally:
         c_prepost.parity_dfn_destroy(state)
     got = np.stack(c_out, axis=1)
-    # The aligned entry emits the frame df_lookahead behind the newest input.
     np.testing.assert_allclose(
-        got, expected[:, :frames - model.df_lookahead].numpy(),
+        got, expected[:, :frames - lookahead - model.df_lookahead].numpy(),
         rtol=4e-5, atol=8e-6)
 
 
@@ -489,7 +493,7 @@ void *framing_dfn@N@_create(const int *g, const float *norm, const float *fwd,
     DFN@N@PrepostConfig cfg;
     Framing@N@ *f = (Framing@N@ *)calloc(1, sizeof(*f));
     if (!f) return NULL;
-    if (dfn@N@_grid_make(&f->grid, &spec) != DFN@N@_GRID_OK ||
+    if (@GRID_MAKE@ != DFN@N@_GRID_OK ||
         dfn@N@_prepost_config_defaults(&cfg, &f->grid) != 0) goto fail;
     cfg.erb_fwd = fwd;
     cfg.erb_inv = inv;
@@ -518,10 +522,10 @@ int framing_dfn@N@_push(void *host, const float *pcm_hop, float *erb_window,
     n = @L@pre_process_freq(f->p, f->re, f->im);
     if (n != 1) return n;
     if (@L@frame_open(f->p, &in, &out) != 0 ||
-        in.erb_window_elements != 3u * (size_t)f->grid.n_erb ||
-        in.spec_window_elements != 6u * (size_t)f->grid.df_bins) return -1;
-    memcpy(erb_window, in.erb_window, in.erb_window_elements * sizeof(float));
-    memcpy(spec_window, in.spec_window, in.spec_window_elements * sizeof(float));
+        in.@ERB@_elements != 3u * (size_t)f->grid.n_erb ||
+        in.@SPEC@_elements != 6u * (size_t)f->grid.df_bins) return -1;
+    memcpy(erb_window, in.@ERB@, in.@ERB@_elements * sizeof(float));
+    memcpy(spec_window, in.@SPEC@, in.@SPEC@_elements * sizeof(float));
     return @L@frame_bypass(f->p) == 0 ? 1 : -1;
 }
 
@@ -546,19 +550,24 @@ def _framing_wrapper():
     # are fixed constants/helpers now (dfn2_grid.h), not spec/grid fields, so its generated
     # copy neither fills them into the spec nor reads them off the grid; DFN3's is unchanged.
     # (DFN2 drives the per-frame functions through tests/dfn2_lifecycle_driver.h; DFN3 keeps its class.)
+    # The last three: the grid maker call and the names of the two window tensors in the inputs struct.
     per_family = {
         2: ('        .frames_per_call = 1,\n', '    (void)norm;\n', '',
-            'dfn2_stft_scale(f->grid.n_fft)', 'dfn2_stft_unscale(f->grid.n_fft)', 'dfn2_life_'),
-        3: ('', '', _NORM_FIELDS_DFN3, 'f->grid.stft_scale', 'f->grid.stft_unscale', 'dfn3_prepost_'),
+            'dfn2_stft_scale(f->grid.n_fft)', 'dfn2_stft_unscale(f->grid.n_fft)', 'dfn2_life_',
+            'dfn2_grid_make(&spec, &f->grid)', 'erb', 'spec'),
+        3: ('', '', _NORM_FIELDS_DFN3, 'f->grid.stft_scale', 'f->grid.stft_unscale', 'dfn3_prepost_',
+            'dfn3_grid_make(&f->grid, &spec)', 'erb_window', 'spec_window'),
     }
     body = []
-    for n, (frames, norm_unused, norm_fields, scale, unscale, lib) in per_family.items():
+    for n, (frames, norm_unused, norm_fields, scale, unscale, lib, grid_make, erb, spec) in per_family.items():
         body.append(_FRAMING_TEMPLATE.replace('@L@', lib).replace('@N@', str(n))
                     .replace('@FRAMES@', frames)
                     .replace('@NORM_UNUSED@', norm_unused)
                     .replace('@NORM_FIELDS@', norm_fields)
                     .replace('@STFT_SCALE@', scale)
-                    .replace('@STFT_UNSCALE@', unscale))
+                    .replace('@STFT_UNSCALE@', unscale)
+                    .replace('@GRID_MAKE@', grid_make)
+                    .replace('@ERB@', erb).replace('@SPEC@', spec))
     return _FRAMING_PROLOGUE + ''.join(body)
 
 
@@ -579,7 +588,7 @@ def c_framing(request, tmp_path_factory):
                       else 'framing.so')
     sources = [str(dfn_pairs.source_path(family, kind))
                for family in dfn_pairs.FAMILIES
-               for kind in ('process', 'model_io', 'prepost')]
+               for kind in (('grid',) if family == 'DeepFilterNet2' else ()) + ('process', 'model_io', 'prepost')]
     subprocess.run(
         ['cc', *dfn_pairs.house_cflags(simd),
          '-dynamiclib' if sys.platform == 'darwin' else '-shared', '-fPIC',

@@ -10,6 +10,7 @@
 
 #include "ainr.h"
 #include "ainr_test_fixture.h"
+#include "stream_test.h"
 
 #define STATE_N 8
 #define BLOCKS 20
@@ -22,9 +23,6 @@ static const Row ROWS[] = {
     { 48000, 1024, 32, 2 },
 };
 
-static int g_fail;
-#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); \
-                                       fprintf(stderr, "\n"); ++g_fail; } } while (0)
 
 typedef struct Dev {
     float state[STATE_N];
@@ -96,7 +94,7 @@ static void make_spec(float *re, float *im, float *ar, float *ai, int hops, int 
 
 /* `n` frames per call (the block stream, or 1: the one-frame stream running N hops per block of the other). */
 static void run(const Row *r, int n, int freq, int slice_shift, int total_n, Out *out) {
-    AinrConfig cfg = { r->sr, r->fft, n * (r->fft / 2), NULL, NULL, 0, AINR_TEST_MODEL_ID };
+    AinrConfig cfg = { r->sr, r->fft, n * (r->fft / 2), AINR_TEST_MODEL_ID, NULL, NULL, 0 };
     const int hop = r->fft / 2, nb = hop + 1;
     StreamMemReq req;
     AinrGraphInfo gi;
@@ -187,7 +185,5 @@ static void run_row(const Row *r) {
 int main(void) {
     size_t i;
     for (i = 0; i < sizeof ROWS / sizeof ROWS[0]; ++i) run_row(&ROWS[i]);
-    if (g_fail) { printf("test_ainr_blocks: FAIL\n"); return 1; }
-    printf("test_ainr_blocks: PASS (16 kHz N 8, 32 kHz N 4, 48 kHz N 2: the block stream equals the N == 1 stream, PCM and _freq)\n");
-    return 0;
+    return stream_test_summary("test_ainr_batching", NULL, "16 kHz N 8, 32 kHz N 4, 48 kHz N 2: the block stream equals the N == 1 stream, PCM and _freq");
 }

@@ -85,7 +85,7 @@ def macro_prefix(family):
 
 
 def source_path(family, kind):
-    """``lib/ainr/<dfn2|dfn3>/dfn2_<kind>.c`` for kind in process, model_io, prepost."""
+    """``lib/ainr/<dfn2|dfn3>/<prefix>_<kind>.c`` for kind in process, model_io, prepost (and grid for DFN2)."""
     return c_dir(family) / ('%s_%s.c' % (_SOURCE_PREFIX[family], kind))
 
 
@@ -230,7 +230,7 @@ int main(int argc, char **argv)
             spec.df_lookahead = df;
             memset(&grid, 0x5a, sizeof grid);
             before = grid;
-            status = dfn@N@_grid_make(&grid, &spec);
+            status = @GRID_MAKE@;
             untouched = memcmp(&grid, &before, sizeof grid) == 0;
             if (status == DFN@N@_GRID_OK) {
                 ring = grid.ring;
@@ -269,14 +269,15 @@ def _grid_probe_source(family):
         argc = '13'
     # Only dfn2_grid_status_text exists; the DFN3 probe prints "-" in the text column.
     status_text = 'dfn2_grid_status_text(status)' if number == '2' else '"-"'
-    return (_GRID_PROBE.replace('@STATUS_TEXT@', status_text).replace('@N@', number)
+    grid_make = 'dfn2_grid_make(&spec, &grid)' if number == '2' else 'dfn3_grid_make(&grid, &spec)'
+    return (_GRID_PROBE.replace('@STATUS_TEXT@', status_text).replace('@GRID_MAKE@', grid_make).replace('@N@', number)
             .replace('@FRAMES@', frames).replace('@MASK_ONLY@', mask_only).replace('@NORM_FIELDS@', norm_fields)
             .replace('@ARGC@', argc))
 
 
 def build_grid_probe(workdir, std='c11', flags=(), cxx=False, family='DeepFilterNet2'):
-    """Compile the probe against ``dfn<n>_process.c`` (where ``dfn<n>_grid_make``
-    lives) under ``-std=<std>`` (or C++11 for ``cxx``), with ``flags`` after the
+    """Compile the probe against the unit that holds ``dfn<n>_grid_make``
+    (``dfn2_grid.c``, ``dfn3_process.c``) under ``-std=<std>`` (or C++11 for ``cxx``), with ``flags`` after the
     house flags. Returns the executable."""
     workdir = Path(workdir)
     source = workdir / 'grid_probe.c'
@@ -284,7 +285,8 @@ def build_grid_probe(workdir, std='c11', flags=(), cxx=False, family='DeepFilter
     base = [flag for flag in house_cflags() if not flag.startswith('-std=')]
     flags = base + ['-std=' + ('c11' if cxx else std), *flags]
     library = workdir / 'grid_probe_process.o'
-    subprocess.run(['cc', *flags, '-c', str(source_path(family, 'process')),
+    unit = 'grid' if family == 'DeepFilterNet2' else 'process'
+    subprocess.run(['cc', *flags, '-c', str(source_path(family, unit)),
                     '-o', str(library)], check=True, capture_output=True)
     exe = workdir / 'grid_probe'
     if cxx:

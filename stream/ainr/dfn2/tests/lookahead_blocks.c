@@ -17,12 +17,10 @@
 #include "erb_fixture.h"
 #include "fft_wrapper.h"
 #include "stream_mem.h"
+#include "stream_test.h"
+#include "tests/s16_oracle.h"
 
 #define BLOCKS 14
-
-static int g_fail;
-#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); \
-                                       fprintf(stderr, "\n"); ++g_fail; } } while (0)
 
 typedef struct Row { int L, D, N; } Row;
 
@@ -75,13 +73,13 @@ static int dev_run(Dev *d, const DFN2HopIO *io, const DFN2Grid *g, int kind, int
     dev_sync(d, io->state_generation);
     for (i = 0; i < n; ++i) {
         const int at = (i + shift) % n;
-        const float *sre = io->inputs.spec_window + (size_t)at * (size_t)db;
-        const float *sim = io->inputs.spec_window + ((size_t)nf + (size_t)at) * (size_t)db;
+        const float *sre = io->inputs.spec + (size_t)at * (size_t)db;
+        const float *sim = io->inputs.spec + ((size_t)nf + (size_t)at) * (size_t)db;
 #if DFN2_TEST_MASK_ONLY
-        dev_head(d, io->inputs.erb_window + (size_t)at * (size_t)ne, sre, sim, ne, db, io->outputs.erb_mask + (size_t)i * (size_t)ne, NULL, 0, NULL);
+        dev_head(d, io->inputs.erb + (size_t)at * (size_t)ne, sre, sim, ne, db, io->outputs.erb_mask + (size_t)i * (size_t)ne, NULL, 0, NULL);
 #else
         const size_t per = io->outputs.coefs_elements / (size_t)n;
-        dev_head(d, io->inputs.erb_window + (size_t)at * (size_t)ne, sre, sim, ne, db, io->outputs.erb_mask + (size_t)i * (size_t)ne,
+        dev_head(d, io->inputs.erb + (size_t)at * (size_t)ne, sre, sim, ne, db, io->outputs.erb_mask + (size_t)i * (size_t)ne,
                  io->outputs.coefs + (size_t)i * per, per, io->outputs.alpha + i);
 #endif
     }
@@ -124,7 +122,7 @@ typedef struct Out {
 static void run_stream(const DFN2Grid *g, const float *fwd, const float *inv, int freq, int shift, Out *out) {
     const int N = g->frames_per_call, nb = g->n_bins, hop = g->hop;
     DFN2StreamConfig cfg;
-    DFN2StreamMemReq req;
+    StreamPoolDesc req;
     DFN2Stream *s;
     void *pool = NULL;
     Dev dev;
@@ -138,7 +136,7 @@ static void run_stream(const DFN2Grid *g, const float *fwd, const float *inv, in
     memset(&cfg, 0, sizeof cfg);
     cfg.grid = *g; cfg.erb_fwd = fwd; cfg.erb_inv = inv; cfg.freq_only = freq;
     if (dfn2_stream_get_mem_size(&cfg, &req) != 0 || posix_memalign(&pool, req.alignment, (size_t)req.bytes) != 0) exit(2);
-    s = dfn2_stream_init_ex(&cfg, pool, (size_t)req.bytes, &req);
+    s = dfn2_stream_init(&cfg, pool, (size_t)req.bytes, &req);
     if (!s) { fprintf(stderr, "init\n"); exit(2); }
     out->spec = freq ? (float *)calloc((size_t)BLOCKS * N * 2u * nb, sizeof(float)) : NULL;
     out->pcm = freq ? NULL : (int16_t *)calloc((size_t)BLOCKS * N * hop, sizeof(int16_t));
@@ -148,22 +146,23 @@ static void run_stream(const DFN2Grid *g, const float *fwd, const float *inv, in
         if (reset_before(b)) dfn2_stream_reset(s);
         if (freq) {
             input_spec(re, im, ar, ai, N, b * N, nb);
-            CHECK(dfn2_stream_pre_process_packet_freq_dual(s, re, im, ar, ai, &io) == 1, "pre block %d", b);
+            CHECK(dfn2_stream_pre_process_freq(s, re, im, ar, ai, &io) == 1, "pre block %d", b);
         } else {
             input_pcm(pcm_in, N, b * N, hop);
-            CHECK(dfn2_stream_pre_process_packet(s, pcm_in, &io) == 1, "pre block %d", b);
+            CHECK(dfn2_stream_pre_process(s, pcm_in, &io) == 1, "pre block %d", b);
         }
         CHECK(io.action == STREAM_WORK_SUBMIT, "block %d has no job (every block of a lookahead grid submits)", b);
         rc = dev_run(&dev, &io, g, kind, shift);
         if (freq) {
-            CHECK(dfn2_stream_post_process_packet_freq(s, rc, ore, oim, &valid) == 0, "post block %d", b);
+            CHECK(dfn2_stream_post_process_freq(s, rc, ore, oim) == 1, "post block %d", b);
+            valid = dfn2_stream_valid_frames(s);
             for (i = 0; i < N; ++i) {
                 memcpy(out->spec + ((size_t)b * N + i) * 2u * nb, ore + (size_t)i * nb, (size_t)nb * sizeof(float));
                 memcpy(out->spec + (((size_t)b * N + i) * 2u + 1u) * nb, oim + (size_t)i * nb, (size_t)nb * sizeof(float));
             }
         } else {
-            valid = dfn2_stream_post_process_packet(s, rc, out->pcm + (size_t)b * N * hop);
-            CHECK(valid >= 0, "post block %d", b);
+            CHECK(dfn2_stream_post_process(s, rc, out->pcm + (size_t)b * N * hop) == 1, "post block %d", b);
+            valid = dfn2_stream_valid_frames(s);
         }
         out->valid[b] = valid;
         out->gen[b] = dfn2_stream_state_generation(s);
@@ -177,7 +176,7 @@ static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv,
     DFN2GridSpec spec;
     DFN2Grid g1;
     DFN2PrepostConfig pcfg;
-    DFN2PrepostMemReq preq;
+    size_t pbytes;
     DFN2Prepost *p;
     void *pool = NULL;
     FftHandle *fft = NULL;
@@ -192,6 +191,7 @@ static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv,
     float *sr = x + 6u * (size_t)nb * N, *si = x + 7u * (size_t)nb * N;   /* spectra of the PCM frames */
     int16_t *pcm_in = (int16_t *)malloc((size_t)hop * (size_t)N * sizeof(int16_t));
     float *hop_f = (float *)malloc((size_t)hop * sizeof(float));
+    const float scale = dfn2_stft_scale(g->n_fft), unscale = dfn2_stft_unscale(g->n_fft);
     unsigned gen = 1u;
     size_t per = 0;
     int b, i, k;
@@ -200,7 +200,7 @@ static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv,
     spec.sample_rate = g->sample_rate; spec.n_fft = g->n_fft; spec.n_erb = g->n_erb; spec.df_bins = g->df_bins;
     dfn2_test_spec_model(&spec, g->df_lookahead);
     spec.mask_lookahead = g->mask_lookahead; spec.frames_per_call = 1;
-    if (dfn2_grid_make(&g1, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid\n"); exit(2); }
+    if (dfn2_grid_make(&spec, &g1) != DFN2_GRID_OK) { fprintf(stderr, "grid\n"); exit(2); }
 #if !DFN2_TEST_MASK_ONLY
     per = (size_t)g->df_bins * (size_t)g->df_order * 2u;
 #endif
@@ -209,8 +209,9 @@ static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv,
     ha = (float *)calloc((size_t)N, sizeof(float));
     if (dfn2_prepost_config_defaults(&pcfg, &g1) != 0) exit(2);
     pcfg.erb_fwd = fwd; pcfg.erb_inv = inv;
-    if (dfn2_prepost_get_mem_size(&pcfg, &preq) != 0 || posix_memalign(&pool, preq.alignment, (size_t)preq.bytes) != 0) exit(2);
-    p = dfn2_prepost_init(pool, (size_t)preq.bytes, &pcfg);
+    pbytes = dfn2_prepost_get_mem_size(&pcfg);
+    if (pbytes == 0u || posix_memalign(&pool, DFN2_PREPOST_ALIGNMENT, pbytes) != 0) exit(2);
+    p = dfn2_prepost_init(&pcfg, pool, pbytes);
     if (!p) { fprintf(stderr, "prepost init\n"); exit(2); }
     if (!freq) {
         AcStftConfig scfg;
@@ -238,8 +239,10 @@ static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv,
             if (stft) { ac_stft_reset(stft); ac_istft_reset(istft); }
             ++gen;
         }
-        if (freq) input_spec(re, im, ar, ai, N, b * N, nb);
-        else {
+        if (freq) {   /* the stream takes and gives audio scale; the lib works at model scale */
+            input_spec(re, im, ar, ai, N, b * N, nb);
+            for (k = 0; k < N * nb; ++k) { re[k] *= scale; im[k] *= scale; ar[k] *= scale; ai[k] *= scale; }
+        } else {
             input_pcm(pcm_in, N, b * N, hop);
             for (i = 0; i < N; ++i) {
                 for (k = 0; k < hop; ++k) hop_f[k] = (float)pcm_in[(size_t)i * hop + k] / 32768.0f;
@@ -253,7 +256,7 @@ static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv,
             CHECK(dfn2_prepost_views(p, &in, &outv) == 0, "ref views");
             if (kind != 2) {
                 dev_sync(&dev, gen);
-                dev_head(&dev, in.erb_window, in.spec_window, in.spec_window + (size_t)g1.input_frames * (size_t)db, ne, db,
+                dev_head(&dev, in.erb, in.spec, in.spec + (size_t)g1.input_frames * (size_t)db, ne, db,
                          hm + (size_t)i * ne, hc + (size_t)i * per,
                          per,
 #if DFN2_TEST_MASK_ONLY
@@ -283,11 +286,11 @@ static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv,
         if (kind == 1 || kind == 3 || kind == 4) ++gen;
         for (i = 0; i < N; ++i) {
             if (freq) {
-                memcpy(out->spec + ((size_t)b * N + i) * 2u * nb, er + (size_t)i * nb, (size_t)nb * sizeof(float));
-                memcpy(out->spec + (((size_t)b * N + i) * 2u + 1u) * nb, ei + (size_t)i * nb, (size_t)nb * sizeof(float));
+                float *dre = out->spec + ((size_t)b * N + i) * 2u * nb, *dim = dre + nb;
+                for (k = 0; k < nb; ++k) { dre[k] = er[(size_t)i * nb + k] * unscale; dim[k] = ei[(size_t)i * nb + k] * unscale; }
             } else {
                 ac_istft_push_planar(istft, er + (size_t)i * nb, ei + (size_t)i * nb, hop_f);
-                for (k = 0; k < hop; ++k) out->pcm[((size_t)b * N + i) * hop + k] = stream_saturate_s16(hop_f[k]);
+                for (k = 0; k < hop; ++k) out->pcm[((size_t)b * N + i) * hop + k] = s16_oracle(hop_f[k]);
             }
         }
         out->valid[b] = valid;
@@ -319,7 +322,7 @@ static void run_row(const Row *r) {
     if (r->D != 0) return;
 #endif
     spec.mask_lookahead = r->L; spec.frames_per_call = r->N;
-    if (dfn2_grid_make(&g, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid_make\n"); exit(2); }
+    if (dfn2_grid_make(&spec, &g) != DFN2_GRID_OK) { fprintf(stderr, "grid_make\n"); exit(2); }
     snprintf(label, sizeof label, "L=%d D=%d N=%d", r->L, r->D, r->N);
     nb = g.n_bins;
     fwd = (float *)malloc((size_t)nb * (size_t)g.n_erb * sizeof(float));
@@ -347,10 +350,9 @@ static void run_row(const Row *r) {
 }
 
 int main(void) {
+    char detail[48];
     size_t i;
     for (i = 0; i < sizeof ROWS / sizeof ROWS[0]; ++i) run_row(&ROWS[i]);
-    if (g_fail) { printf("lookahead_blocks: %d check(s) FAILED\n", g_fail); return 1; }
-    printf("lookahead_blocks: %d grids, mask_lookahead 1 and 2, PCM and spectrum, N > 1 == the one-frame reference bit for bit -- PASS\n",
-           (int)(sizeof ROWS / sizeof ROWS[0]));
-    return 0;
+    snprintf(detail, sizeof detail, "%d grids, PCM and spectrum", (int)(sizeof ROWS / sizeof ROWS[0]));
+    return stream_test_summary("lookahead_blocks", DFN2_TEST_MASK_ONLY ? "mask_only" : "full", detail);
 }

@@ -11,7 +11,6 @@ int dfn2_cxx_consumer(const DFN2Grid *grid, DFN2State *st, void *block, size_t b
     dfn2_set_erb_matrices(st, f, f);
     dfn2_compute_features(st, f, f, f, f);
     dfn2_apply_atten_lim(1, f, f, f, f, 0.0f);
-    rc += dfn2_enhance_spectrum(st, f, f, f, f, 0.0f, f, f);
     rc += dfn2_enhance_spectrum_stream(st, f, f, 1, f, f, 0.0f, 0.0f, f, f, idx);
     rc += dfn2_grid_validate(grid) + (int)dfn2_model_io_mem_size(grid);
     dfn2_prepost_reset(NULL);

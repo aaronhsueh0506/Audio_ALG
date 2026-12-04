@@ -12,7 +12,7 @@
 #include "../dfn2/tests/erb_fixture.h"   /* erb_fixture_split_inv_band_major() */
 
 /* The model the test configs carry: the full model unless the build passes -DAINR_TEST_MODEL_ID (the Makefile runs the
- * per-model suites with AINR_MODEL_ID_LITE too, test-ainr-blocks and test-ainr-graph-io with AINR_MODEL_ID_FULL_L0). */
+ * per-model suites with AINR_MODEL_ID_LITE too, test-ainr-batching and test-ainr-graph-io with AINR_MODEL_ID_FULL_L0). */
 #ifndef AINR_TEST_MODEL_ID
 #define AINR_TEST_MODEL_ID AINR_MODEL_ID_FULL
 #endif

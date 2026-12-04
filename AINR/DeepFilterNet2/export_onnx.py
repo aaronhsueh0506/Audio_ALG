@@ -616,7 +616,7 @@ class StatelessDFN2Heads(nn.Module):
 
     def _pack_state(self, hidden_next):
         """Concatenated in the order the input was sliced, which is also
-        DFN2ModelIOState's memory order."""
+        DFN2ModelIoState's memory order."""
         if self.batch_size == 1:
             return torch.cat(
                 [hidden.unsqueeze(0) for hidden in hidden_next], dim=1

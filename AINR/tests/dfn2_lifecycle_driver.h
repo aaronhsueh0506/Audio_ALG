@@ -1,6 +1,7 @@
 /* Test-only call lifecycle over the DFN2 per-frame lib functions for lib-only builds (no dfn2_stream.c): pre, views, accelerator,
  * validate_run, post, with the application-spectrum and output staging kept here. One state record per instance, found by pointer;
- * create / init / init_ex / reset / destroy go through the dfn2_life_* wrappers below, so a pool reused at one address starts clean. */
+ * create / init / reset / destroy go through the dfn2_life_* wrappers below, so a pool reused at one address starts clean.
+ * create allocates the pool and runs the same init; the instance sits at the pool's base, so destroy frees it. */
 #ifndef DFN2_LIFECYCLE_DRIVER_H
 #define DFN2_LIFECYCLE_DRIVER_H
 
@@ -17,6 +18,7 @@ typedef struct Dfn2Life {
     float *spec_re, *spec_im;   /* [N][n_bins] application spectra of the call */
     float *enh_re, *enh_im;     /* [N][n_bins] enhanced frames of the last call */
     int frame_open, prepared, valid_frames;
+    int owns_pool;              /* created by dfn2_life_create: destroy frees the pool */
 } Dfn2Life;
 
 static Dfn2Life dfn2_life_table[DFN2_LIFE_MAX];
@@ -57,29 +59,34 @@ static inline Dfn2Life *dfn2_life_of(DFN2Prepost *p)
     return &dfn2_life_table[slot];
 }
 
-static inline DFN2Prepost *dfn2_life_create(const DFN2PrepostConfig *cfg)
-{
-    DFN2Prepost *p = dfn2_prepost_create(cfg);
-    if (p) { dfn2_life_forget(p); (void)dfn2_life_of(p); }
-    return p;
-}
-
-static inline DFN2Prepost *dfn2_life_init_ex(void *pool, size_t bytes, const DFN2PrepostConfig *cfg, const DFN2PrepostMemReq *expected)
-{
-    DFN2Prepost *p = dfn2_prepost_init_ex(pool, bytes, cfg, expected);
-    if (p) { dfn2_life_forget(p); (void)dfn2_life_of(p); }
-    return p;
-}
-
 static inline DFN2Prepost *dfn2_life_init(void *pool, size_t bytes, const DFN2PrepostConfig *cfg)
 {
-    return dfn2_life_init_ex(pool, bytes, cfg, NULL);
+    DFN2Prepost *p = dfn2_prepost_init(cfg, pool, bytes);
+    if (p) { dfn2_life_forget(p); (void)dfn2_life_of(p); }
+    return p;
 }
 
+static inline DFN2Prepost *dfn2_life_create(const DFN2PrepostConfig *cfg)
+{
+    const size_t bytes = dfn2_prepost_get_mem_size(cfg);
+    DFN2Prepost *p;
+    void *pool;
+    if (bytes == 0u) return NULL;
+    pool = aligned_alloc((size_t)DFN2_PREPOST_ALIGNMENT, bytes);   /* bytes is a multiple of the alignment */
+    if (!pool) return NULL;
+    p = dfn2_life_init(pool, bytes, cfg);
+    if (!p) { free(pool); return NULL; }
+    dfn2_life_of(p)->owns_pool = 1;
+    return p;
+}
+
+/* Frees the pool of a created instance; an instance started on a caller pool is only forgotten. */
 static inline void dfn2_life_destroy(DFN2Prepost *p)
 {
+    const Dfn2Life *l = p ? dfn2_life_of(p) : NULL;
+    const int owned = l && l->owns_pool;
     dfn2_life_forget(p);
-    dfn2_prepost_destroy(p);
+    if (owned) free(p);
 }
 
 static inline void dfn2_life_reset(DFN2Prepost *p)

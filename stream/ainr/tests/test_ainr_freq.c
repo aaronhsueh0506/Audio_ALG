@@ -1,6 +1,6 @@
 /* Host-only regression suite for ainr.h/ainr.c's spectrum-delivering family ("_freq": spectrum in, enhanced
  * spectrum out) against the PCM family, with a stand-in accelerator (no NPU) -- same convention as
- * tests/test_ainr_dfn2.c. The analysis and synthesis are the caller's: an audiolib AcStft (default config,
+ * tests/test_ainr_block.c. The analysis and synthesis are the caller's: an audiolib AcStft (default config,
  * scale 1.0, PCM as int16 / 32768) feeds E == P, and an AcIstft (the same config, AC_OLA_ACCUMULATE) turns the
  * enhanced spectra back into PCM. Covers:
  *
@@ -24,7 +24,7 @@
 #include "audio_stft.h"
 #include "stream_mem.h"
 
-/* ---- synthetic ERB file, same convention as tests/test_ainr_dfn2.c ---- */
+/* ---- synthetic ERB file, same convention as tests/test_ainr_block.c ---- */
 
 
 /* Deterministic, non-constant fake accelerator fill: varies with hop_idx and element index, so an
@@ -193,7 +193,7 @@ static int run_family_consistency(int sr, int fft, int n_erb, int hops,
  * delivers a full N-frame output of real (non-silent) spectra, not an error or a short block. */
 static int test_core_ordering_and_bypass(void) {
     const int n = T2_N, hop = T2_FFT / 2, n_bins = T2_FFT / 2 + 1;
-    AinrConfig cfg = { T2_SR, T2_FFT, T2_N * (T2_FFT / 2), NULL, NULL, 0, AINR_TEST_MODEL_ID };
+    AinrConfig cfg = { T2_SR, T2_FFT, T2_N * (T2_FFT / 2), AINR_TEST_MODEL_ID, NULL, NULL, 0 };
     StreamMemReq req;
     AinrFreqCtx *ctx;
     StreamWork io;
@@ -264,7 +264,7 @@ static int test_core_ordering_and_bypass(void) {
  * (the N-frame scaling scratch and the block staging that the N=1 coverage never reaches). */
 static int test_freq_core_matches_pcm_core(void) {
     const int n = T2_N, hop = T2_FFT / 2, n_bins = T2_FFT / 2 + 1;
-    AinrConfig cfg = { T2_SR, T2_FFT, T2_N * (T2_FFT / 2), NULL, NULL, 0, AINR_TEST_MODEL_ID };
+    AinrConfig cfg = { T2_SR, T2_FFT, T2_N * (T2_FFT / 2), AINR_TEST_MODEL_ID, NULL, NULL, 0 };
     StreamMemReq req_p, req_f;
     AinrCtx *ctx_p;
     AinrFreqCtx *ctx_f;
@@ -335,6 +335,6 @@ int main(void) {
     rc |= test_freq_core_matches_pcm_core();
 
     if (rc) return 1;
-    printf("test_ainr_freq: ALL PASS\n");
+    printf("test_ainr_freq: PASS\n");
     return 0;
 }

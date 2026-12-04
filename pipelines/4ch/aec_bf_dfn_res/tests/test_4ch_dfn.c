@@ -37,6 +37,7 @@ static void counted_istft_reset(AcIstft *s) {
 
 #define ARRAY_TEST_RIG_WITH_BEAM 1
 #include "4ch/tests/array_test_rig.h"
+#include "ainr_bridge_internal.h"
 #include "dfn/dfn_hop.h"
 #include "dfn/dfn_hop_pool.h"
 #include "utility/mem_align.h"

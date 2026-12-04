@@ -117,7 +117,7 @@ int main(int argc, char **argv) {
     {
         DFN2GridSpec other_spec = dfn2_test_grid_spec();
         other_spec.n_erb = DFN2_N_ERB - 4;
-        CHECK(dfn2_grid_make(&other, &other_spec) == DFN2_GRID_OK);
+        CHECK(dfn2_grid_make(&other_spec, &other) == DFN2_GRID_OK);
     }
     CHECK(dfn2_model_io_descriptor_validate(&other, &descriptor) != 0);
     descriptor.layout_version = 8u;          /* the full model's graph */
@@ -126,8 +126,8 @@ int main(int argc, char **argv) {
     CHECK(dfn2_prepost_config_defaults(&cfg, grid) == 0);
     cfg.erb_fwd = erb_fwd;
     cfg.erb_inv = erb_inv;
-    cfg.gru_hidden = gru_hidden;
-    cfg.gru_hidden_elements = DFN2_TEST_GRU_ELEMENTS;
+    cfg.h_gru = gru_hidden;
+    cfg.h_gru_elements = DFN2_TEST_GRU_ELEMENTS;
     cfg.atten_lim_db = (float)atof(argv[7]);
     p = dfn2_life_create(&cfg);
     CHECK(p != NULL);
@@ -148,15 +148,15 @@ int main(int argc, char **argv) {
             CHECK(dfn2_prepost_state_generation(p) == generation);
         } else {
             CHECK(dfn2_life_frame_open(p, &inputs, &outputs) == 0);
-            CHECK(inputs.gru_hidden == gru_hidden &&
-                  inputs.gru_hidden_elements == DFN2_TEST_GRU_ELEMENTS);
-            CHECK(outputs.gru_hidden_next == gru_hidden);
+            CHECK(inputs.h_gru == gru_hidden &&
+                  inputs.h_gru_elements == DFN2_TEST_GRU_ELEMENTS);
+            CHECK(outputs.h_gru_out == gru_hidden);
             CHECK(outputs.erb_mask_elements == DFN2_N_ERB);
             /* no deep-filter heads and no pathway window: NULL with 0 elements at both ends */
             CHECK(outputs.coefs == NULL && outputs.coefs_elements == 0 &&
                   outputs.alpha == NULL && outputs.alpha_elements == 0);
-            CHECK(inputs.df_convp_window == NULL && inputs.df_convp_window_elements == 0 &&
-                  outputs.df_convp_window_next == NULL && outputs.df_convp_window_elements == 0);
+            CHECK(inputs.df_convp_history == NULL && inputs.df_convp_history_elements == 0 &&
+                  outputs.df_convp_history_out == NULL && outputs.df_convp_history_elements == 0);
             memcpy(outputs.erb_mask,
                    mask + (size_t)(t - DFN2_MASK_LOOKAHEAD) * DFN2_N_ERB,
                    DFN2_N_ERB * sizeof(float));
@@ -216,7 +216,7 @@ def driver(tmp_path_factory):
                  *_grid_flags(khz, mask), '-I', str(dfn_pairs.AINR / 'tests'),
                  str(source),
                  *[str(dfn_pairs.source_path(FAMILY, kind))
-                   for kind in ('prepost', 'process', 'model_io')],
+                   for kind in ('prepost', 'grid', 'process', 'model_io')],
                  lib, '-lm', '-o', str(executable)],
                 check=True, capture_output=True)
             built[(khz, mask)] = executable

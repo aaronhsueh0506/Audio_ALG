@@ -1,5 +1,5 @@
 /* dfn_hop_pool.h -- example: the DeepFilterNet2 tail of an example program's pool, sized and
- * carved in one place: the model stream (stream/ainr/dfn2, freq_only), the audio-scale
+ * carved in one place: the model stream (stream/ainr/dfn2, freq_only), the spectrum
  * conversion buffers, and the synthesis with the output spectrum when the host runs the model's
  * grid, or the rate bridge (stream/ainr/bridge) when the host rate differs (the model is then on
  * its 48 kHz grid). Header-only, no ABI: copy and adapt.
@@ -35,7 +35,7 @@ typedef struct DfnHopPoolPlan {
     DFN2Model model;                  /* the callback, its reset and its descriptor */
     AinrBridgeConfig bridge_cfg;
     int use_bridge;                   /* host rate differs from the model grid's (stream_cfg.grid) */
-    DFN2StreamMemReq stream_req;
+    StreamPoolDesc stream_req;
     AinrBridgeMemReq bridge_req;
     size_t stream_bytes, planar_bytes, bridge_bytes, istft_bytes, spec_bytes;
 } DfnHopPoolPlan;
@@ -70,7 +70,7 @@ static inline int dfn_hop_pool_plan(DfnHopPoolPlan* p, int host_rate, int fft_si
         p->bridge_cfg.sample_rate = host_rate;
         p->bridge_cfg.fft_size = fft_size;
         p->bridge_cfg.lookahead_frames = dfn_hop_lookahead_frames(grid);
-        if (ainr_bridge_get_mem_requirements(&p->bridge_cfg, &p->bridge_req) != 0) return -1;
+        if (ainr_bridge_get_mem_size(&p->bridge_cfg, &p->bridge_req) != 0) return -1;
         p->bridge_bytes = (size_t)p->bridge_req.bytes;
     } else {
         if (fft_size != 0 && fft_size != grid->n_fft) return -1;
@@ -97,14 +97,14 @@ static inline int dfn_hop_pool_build(const DfnHopPoolPlan* p, unsigned char* cur
     DFN2Stream* stream;
     float* planar;
     memset(hop, 0, sizeof(*hop));
-    stream = dfn2_stream_init_ex(&p->stream_cfg, cur, p->stream_bytes, &p->stream_req);
+    stream = dfn2_stream_init(&p->stream_cfg, cur, p->stream_bytes, &p->stream_req);
     cur += ALIGN16(p->stream_bytes);
     if (!stream) return -1;
     planar = (float*)cur;
     cur += ALIGN16(p->planar_bytes);
     if (p->use_bridge) {
-        AinrBridge* bridge = ainr_bridge_init_ex(cur, p->bridge_bytes, &p->bridge_cfg, &p->bridge_req);
-        if (!bridge || ainr_bridge_n_freqs(bridge) != n_freqs ||
+        AinrBridge* bridge = NULL;
+        if (ainr_bridge_init(&p->bridge_cfg, cur, p->bridge_bytes, &p->bridge_req, &bridge) != 0 || ainr_bridge_n_freqs(bridge) != n_freqs ||
             ainr_bridge_hop_size(bridge) != hop_size)
             return -1;
         return dfn_hop_init_bridge(hop, stream, grid, &p->model, bridge, planar);
@@ -113,7 +113,7 @@ static inline int dfn_hop_pool_build(const DfnHopPoolPlan* p, unsigned char* cur
         AcIstft* istft;
         Complex* out_spec;
         if (n_freqs != grid->n_bins || hop_size != grid->hop) return -1;
-        ac_stft_config_default(&scfg, grid->n_fft);   /* scales stay 1: the hop applies the grid's */
+        ac_stft_config_default(&scfg, grid->n_fft);   /* scales stay 1: the stream applies the grid's */
         istft = ac_istft_init(cur, p->istft_bytes, &scfg);
         cur += ALIGN16(p->istft_bytes);
         if (!istft) return -1;

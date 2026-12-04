@@ -16,6 +16,7 @@
 
 #include "dfn2_stream.h"
 #include "erb_fixture.h"
+#include "stream_test.h"
 
 typedef struct Row { int sr, fft, n_erb; } Row;
 
@@ -24,10 +25,6 @@ static const Row ROWS[] = {
     { 32000, 512, 28 },
     { 48000, 1024, 32 },
 };
-
-static int g_fail;
-#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); \
-                                       fprintf(stderr, "\n"); ++g_fail; } } while (0)
 
 static DFN2Grid make_grid(int sr, int fft, int n_erb) {
     DFN2GridSpec spec;
@@ -40,7 +37,7 @@ static DFN2Grid make_grid(int sr, int fft, int n_erb) {
     spec.mask_lookahead = 1;
     dfn2_test_spec_model(&spec, 1);
     spec.frames_per_call = 1;
-    if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(2); }
+    if (dfn2_grid_make(&spec, &grid) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(2); }
     return grid;
 }
 
@@ -89,7 +86,7 @@ static void run_row(const Row *r) {
     float *good_split = (float *)malloc(elems * sizeof(float));
     float *bad = (float *)malloc(elems * sizeof(float));
     DFN2StreamConfig cfg;
-    DFN2StreamMemReq req_good, req_bad;
+    StreamPoolDesc req_good, req_bad;
     void *pool = NULL;
     int kind;
 
@@ -103,10 +100,10 @@ static void run_row(const Row *r) {
     if (posix_memalign(&pool, 16, (size_t)req_good.bytes) != 0) exit(2);
 
     cfg = make_cfg(&grid, fwd, good_unit);
-    CHECK(dfn2_stream_init_ex(&cfg, pool, (size_t)req_good.bytes, &req_good) != NULL,
+    CHECK(dfn2_stream_init(&cfg, pool, (size_t)req_good.bytes, &req_good) != NULL,
           "%d/%d: the unit partition is refused", r->sr, r->fft);
     cfg = make_cfg(&grid, fwd, good_split);
-    CHECK(dfn2_stream_init(&cfg, pool, (size_t)req_good.bytes) != NULL,
+    CHECK(dfn2_stream_init(&cfg, pool, (size_t)req_good.bytes, &req_good) != NULL,
           "%d/%d: the 0.75 / 0.25 partition is refused", r->sr, r->fft);
 
     for (kind = 0; kind < BAD_COUNT; ++kind) {
@@ -115,12 +112,10 @@ static void run_row(const Row *r) {
         CHECK(dfn2_stream_get_mem_size(&cfg, &req_bad) == 0 && req_bad.bytes == req_good.bytes &&
               req_bad.build_flags_hash == req_good.build_flags_hash,
               "%d/%d (%s): pool descriptor depends on the table", r->sr, r->fft, BAD_NAME[kind]);
-        CHECK(dfn2_stream_init(&cfg, pool, (size_t)req_good.bytes) == NULL,
+        CHECK(dfn2_stream_init(&cfg, pool, (size_t)req_good.bytes, &req_good) == NULL,
               "%d/%d (%s): init accepted the table", r->sr, r->fft, BAD_NAME[kind]);
-        CHECK(dfn2_stream_init_ex(&cfg, pool, (size_t)req_good.bytes, &req_good) == NULL,
-              "%d/%d (%s): init_ex accepted the table", r->sr, r->fft, BAD_NAME[kind]);
         cfg = make_cfg(&grid, fwd, good_split);
-        CHECK(dfn2_stream_init(&cfg, pool, (size_t)req_good.bytes) != NULL,
+        CHECK(dfn2_stream_init(&cfg, pool, (size_t)req_good.bytes, &req_good) != NULL,
               "%d/%d (%s): the pool a refusal left behind is not usable", r->sr, r->fft, BAD_NAME[kind]);
     }
 
@@ -130,12 +125,12 @@ static void run_row(const Row *r) {
             float keep = fwd[elems / 2];
             fwd[elems / 2] = bad_fwd[kind];
             cfg = make_cfg(&grid, fwd, good_unit);
-            CHECK(dfn2_stream_init(&cfg, pool, (size_t)req_good.bytes) == NULL,
+            CHECK(dfn2_stream_init(&cfg, pool, (size_t)req_good.bytes, &req_good) == NULL,
                   "%d/%d: init accepted a forward table with %g", r->sr, r->fft, (double)bad_fwd[kind]);
             fwd[elems / 2] = keep;
         }
         cfg = make_cfg(&grid, fwd, good_unit);
-        CHECK(dfn2_stream_init(&cfg, pool, (size_t)req_good.bytes) != NULL, "%d/%d: the restored table is refused",
+        CHECK(dfn2_stream_init(&cfg, pool, (size_t)req_good.bytes, &req_good) != NULL, "%d/%d: the restored table is refused",
               r->sr, r->fft);
     }
 
@@ -143,9 +138,9 @@ static void run_row(const Row *r) {
 }
 
 int main(void) {
+    char detail[64];
     size_t i;
     for (i = 0; i < sizeof(ROWS) / sizeof(ROWS[0]); ++i) run_row(&ROWS[i]);
-    if (g_fail) { printf("erb_partition: %d check(s) FAILED\n", g_fail); return 1; }
-    printf("erb_partition: %d grid(s), %d broken tables each -- PASS\n", (int)(sizeof(ROWS) / sizeof(ROWS[0])), BAD_COUNT);
-    return 0;
+    snprintf(detail, sizeof detail, "%d grid(s), %d broken tables each", (int)(sizeof(ROWS) / sizeof(ROWS[0])), BAD_COUNT);
+    return stream_test_summary("erb_partition", NULL, detail);
 }

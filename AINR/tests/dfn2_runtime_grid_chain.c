@@ -120,8 +120,8 @@ static uint64_t run_chain(void)
     if (dfn2_prepost_config_defaults(&cfg, &grid) != 0) exit(2);
     cfg.erb_fwd = fwd_a;
     cfg.erb_inv = inv_a;
-    cfg.gru_hidden = host_gru;
-    cfg.gru_hidden_elements = gru_n;
+    cfg.h_gru = host_gru;
+    cfg.h_gru_elements = gru_n;
 #if !DFN2_TEST_MASK_ONLY
     cfg.df_convp_history = host_convp;
     cfg.df_convp_history_elements = convp_n;
@@ -171,31 +171,31 @@ static uint64_t run_chain(void)
 #endif
             int rc, skipped = 0;
             if (dfn2_life_frame_open(p, &in, &out) != 0) exit(2);
-            if (in.gru_hidden != host_gru || in.gru_hidden_elements != gru_n ||
-                out.gru_hidden_next != host_gru
+            if (in.h_gru != host_gru || in.h_gru_elements != gru_n ||
+                out.h_gru_out != host_gru
 #if !DFN2_TEST_MASK_ONLY
-                || in.df_convp_window != host_convp || in.df_convp_window_elements != convp_n ||
-                out.df_convp_window_next != host_convp
+                || in.df_convp_history != host_convp || in.df_convp_history_elements != convp_n ||
+                out.df_convp_history_out != host_convp
 #endif
                 ) {
                 fprintf(stderr, "the registered state is not the host's\n");
                 exit(2);
             }
-            hash_f32(&d.in, in.erb_window, in.erb_window_elements);
-            hash_f32(&d.in, in.spec_window, in.spec_window_elements);
-            hash_f32(&d.in, in.gru_hidden, in.gru_hidden_elements);
+            hash_f32(&d.in, in.erb, in.erb_elements);
+            hash_f32(&d.in, in.spec, in.spec_elements);
+            hash_f32(&d.in, in.h_gru, in.h_gru_elements);
 #if !DFN2_TEST_MASK_ONLY
-            hash_f32(&d.in, in.df_convp_window, in.df_convp_window_elements);
+            hash_f32(&d.in, in.df_convp_history, in.df_convp_history_elements);
 #endif
-            gru = out.gru_hidden_next;
+            gru = out.h_gru_out;
 #if !DFN2_TEST_MASK_ONLY
-            convp = out.df_convp_window_next;
+            convp = out.df_convp_history_out;
 #endif
             if (kind != K_SKIP && kind != K_UNWRITTEN) {
                 write_heads(&out, kind);
-                fill(gru, out.gru_hidden_elements, kind_scale(kind));
+                fill(gru, out.h_gru_elements, kind_scale(kind));
 #if !DFN2_TEST_MASK_ONLY
-                fill(convp, out.df_convp_window_elements, kind_scale(kind));
+                fill(convp, out.df_convp_history_elements, kind_scale(kind));
                 if (kind == K_BAD_HEAD) out.coefs[(size_t)h % out.coefs_elements] = NAN;
 #else
                 if (kind == K_BAD_HEAD) out.erb_mask[(size_t)h % out.erb_mask_elements] = NAN;
@@ -203,10 +203,10 @@ static uint64_t run_chain(void)
                 if (kind == K_BAD_HEAD_INF) out.erb_mask[h % grid.n_erb] = INFINITY;
                 if (is_bad_state(kind)) {
 #if !DFN2_TEST_MASK_ONLY
-                    if (h % 2) poison(gru, out.gru_hidden_elements, poison_where(kind), h);
-                    else poison(convp, out.df_convp_window_elements, poison_where(kind), h);
+                    if (h % 2) poison(gru, out.h_gru_elements, poison_where(kind), h);
+                    else poison(convp, out.df_convp_history_elements, poison_where(kind), h);
 #else
-                    poison(gru, out.gru_hidden_elements, poison_where(kind), h);
+                    poison(gru, out.h_gru_elements, poison_where(kind), h);
 #endif
                 }
             }
@@ -215,9 +215,9 @@ static uint64_t run_chain(void)
             hash_u32(&d.status, (uint32_t)rc);
             hash_u32(&d.status, (uint32_t)skipped);
             hash_u32(&d.status, dfn2_prepost_state_generation(p));
-            hash_f32(&d.state, gru, in.gru_hidden_elements);
+            hash_f32(&d.state, gru, in.h_gru_elements);
 #if !DFN2_TEST_MASK_ONLY
-            hash_f32(&d.state, convp, in.df_convp_window_elements);
+            hash_f32(&d.state, convp, in.df_convp_history_elements);
 #endif
         }
         if (dfn2_life_post_process_freq(p, out_re, out_im, &valid) != 0) exit(2);
@@ -284,7 +284,7 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    status = dfn2_grid_make(&grid, &spec);
+    status = dfn2_grid_make(&spec, &grid);
     if (status != DFN2_GRID_OK) {
         printf("grid refused: %s\n", dfn2_grid_status_text(status));
         return 3;

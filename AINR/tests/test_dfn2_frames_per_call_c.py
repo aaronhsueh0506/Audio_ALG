@@ -17,7 +17,7 @@ as an argument:
                descriptor's input_frames (N + 2), the latency accessor (L + D for every N), element
                counts, a descriptor made for another grid refused before infer() runs, and a pool of
                the one-frame grid or of another grid refused
-  abi          the 72-byte descriptor, filled and checked through a grid of either N: nothing
+  abi          the 48-byte descriptor, filled and checked through a grid of either N: nothing
                written or read past it, a descriptor of 3 input frames refused by N > 1
 
 A stand-in reading the wrong window slice fails the comparison, so it is not vacuous.
@@ -41,7 +41,7 @@ import pytest
 import dfn_pairs
 
 FAMILY = 'DeepFilterNet2'
-_SOURCES = ('prepost', 'process', 'model_io')
+_SOURCES = ('prepost', 'grid', 'process', 'model_io')
 PAIRS = ((1, 1), (0, 0), (2, 4), (0, 1), (2, 0))
 # The stream tests need mask_lookahead == 0 (the one-frame host has no frames before its start to compare against);
 # the contract runs at every pair.
@@ -197,25 +197,25 @@ static int stub_infer(void *user, const DFN2PrepostInputs *in,
     Stub *s = (Stub *)user;
     int i, poisoned = 0;
     ++s->calls;
-    if (in->erb_window_elements != (size_t)WF * E ||
-        in->spec_window_elements != (size_t)2 * WF * F ||
+    if (in->erb_elements != (size_t)WF * E ||
+        in->spec_elements != (size_t)2 * WF * F ||
         out->erb_mask_elements != (size_t)NF * E ||
         out->coefs_elements != (size_t)NF * COEF1 ||
         out->alpha_elements != (size_t)NF ||
-        in->df_convp_window_elements != DFN2_TEST_CONVP_ELEMENTS ||
-        in->gru_hidden_elements != DFN2_TEST_GRU_ELEMENTS ||
-        in->gru_hidden != host_gru || out->gru_hidden_next != host_gru ||
-        in->df_convp_window != host_convp || out->df_convp_window_next != host_convp) {
+        in->df_convp_history_elements != DFN2_TEST_CONVP_ELEMENTS ||
+        in->h_gru_elements != DFN2_TEST_GRU_ELEMENTS ||
+        in->h_gru != host_gru || out->h_gru_out != host_gru ||
+        in->df_convp_history != host_convp || out->df_convp_history_out != host_convp) {
         ++s->bad_views;
         return -1;
     }
     for (i = 0; i < NF; ++i) {
         const int at = (i + g_slice_offset) % NF;
         long long head = s->next_head + i;
-        stub_frame(in->erb_window + (size_t)at * E,
-                   in->spec_window + ((size_t)0 * WF + at) * F,
-                   in->spec_window + ((size_t)1 * WF + at) * F,
-                   (float (*)[HID])out->gru_hidden_next, out->df_convp_window_next,
+        stub_frame(in->erb + (size_t)at * E,
+                   in->spec + ((size_t)0 * WF + at) * F,
+                   in->spec + ((size_t)1 * WF + at) * F,
+                   (float (*)[HID])out->h_gru_out, out->df_convp_history_out,
                    out->erb_mask + (size_t)i * E,
                    out->coefs + (size_t)i * COEF1, out->alpha + i);
         rec('H', (int)head, 0, head, out->erb_mask + (size_t)i * E, E);
@@ -225,7 +225,7 @@ static int stub_infer(void *user, const DFN2PrepostInputs *in,
     }
     if (poisoned && s->poison_kind == 1) out->alpha[NF - 1] = (float)NAN;
     if (poisoned && s->poison_kind == 2)
-        out->gru_hidden_next[(size_t)(ROWS - 1) * HID + HID - 1] = (float)NAN;
+        out->h_gru_out[(size_t)(ROWS - 1) * HID + HID - 1] = (float)NAN;
     s->next_head += NF;
     return 0;
 }
@@ -242,8 +242,8 @@ static DFN2Prepost *make(void) {
     if (dfn2_prepost_config_defaults(&cfg, &g_grid) != 0) return NULL;
     cfg.erb_fwd = &erb_fwd[0][0];
     cfg.erb_inv = &erb_inv[0][0];
-    cfg.gru_hidden = host_gru;
-    cfg.gru_hidden_elements = DFN2_TEST_GRU_ELEMENTS;
+    cfg.h_gru = host_gru;
+    cfg.h_gru_elements = DFN2_TEST_GRU_ELEMENTS;
     cfg.df_convp_history = host_convp;
     cfg.df_convp_history_elements = DFN2_TEST_CONVP_ELEMENTS;
     return dfn2_life_create(&cfg);
@@ -330,8 +330,8 @@ static int run_stream(int real, int hops, int reset_hop, long long plo, long lon
         memset(blk_est_im, 0, sizeof blk_est_im);
         CHECK(dfn2_life_pre_process_block_dual(p, blk_est_re, blk_est_im, blk_est_re, blk_est_im) == 1);
         CHECK(dfn2_life_frame_open(p, &views_in, &views_out) == 0);
-        rec('S', 0, 0, 0, views_in.gru_hidden, (int)views_in.gru_hidden_elements);
-        rec('W', 0, 0, 0, views_in.df_convp_window, (int)views_in.df_convp_window_elements);
+        rec('S', 0, 0, 0, views_in.h_gru, (int)views_in.h_gru_elements);
+        rec('W', 0, 0, 0, views_in.df_convp_history, (int)views_in.df_convp_history_elements);
         rec('G', (int)dfn2_prepost_state_generation(p), 0, 0, NULL, 0);
         printf("calls=%d generation=%u\n", stub.calls, dfn2_prepost_state_generation(p));
         dfn2_life_destroy(p);
@@ -379,9 +379,9 @@ static int run_stream(int real, int hops, int reset_hop, long long plo, long lon
                       p, out_spec, out_spec + DFN2_N_BINS, NULL) == 0);
         }
         CHECK(dfn2_life_frame_open(p, &views_in, &views_out) == 0);
-        rec('S', 0, 0, 0, views_in.gru_hidden, (int)views_in.gru_hidden_elements);
-        rec('W', 0, 0, 0, views_in.df_convp_window,
-            (int)views_in.df_convp_window_elements);
+        rec('S', 0, 0, 0, views_in.h_gru, (int)views_in.h_gru_elements);
+        rec('W', 0, 0, 0, views_in.df_convp_history,
+            (int)views_in.df_convp_history_elements);
     }
     rec('G', (int)dfn2_prepost_state_generation(p), 0, 0, NULL, 0);
     printf("calls=%d generation=%u\n", stub.calls,
@@ -395,9 +395,7 @@ static int case_contract(void) {
     DFN2Grid other;
     DFN2GridSpec other_spec;
     DFN2ModelIoDescriptor d, bad, other_d;
-    DFN2ModelIOState io;
-    DFN2PrepostMemReq freq_req;
-    DFN2PrepostConfig cfg;
+    DFN2ModelIoState io;
     DFN2Prepost *p;
     DFN2Model model;
     Stub stub;
@@ -420,18 +418,16 @@ static int case_contract(void) {
     other_spec = dfn2_test_grid_spec();
     other_spec.n_erb = DFN2_N_ERB - 4;
     other_spec.frames_per_call = NF;
-    CHECK(dfn2_grid_make(&other, &other_spec) == DFN2_GRID_OK);
+    CHECK(dfn2_grid_make(&other_spec, &other) == DFN2_GRID_OK);
     CHECK(dfn2_model_io_descriptor_default(&other, &other_d) == 0);
     CHECK(other_d.erb_bands == DFN2_N_ERB - 4);
     CHECK(dfn2_model_io_descriptor_validate(grid, &other_d) == -1);
     CHECK(dfn2_model_io_descriptor_validate(&other, &d) == -1);
 
-    /* Readiness, slots and the window rows, frame by frame. */
+    /* Readiness and the window rows, frame by frame. */
     CHECK(dfn2_model_io_ready_frames(NULL) == 0);
     CHECK(dfn2_model_io_init(&io, io_block, io_bytes, grid, NULL, 0, NULL, 0) == 0);
     CHECK(dfn2_model_io_ready_frames(&io) == (unsigned int)(NF > 1 ? NF : LA + 1));
-    CHECK(dfn2_model_io_frame_slot(&io) == -1);
-    CHECK(dfn2_model_io_frame_slot(NULL) == -1);
     for (f = 0; f < LA + 6 * NF + 3; ++f) {
         int ready, want;
         for (b = 0; b < E; ++b) erb[b] = (float)(1000 * (f + 1) + b);
@@ -442,15 +438,14 @@ static int case_contract(void) {
         ready = dfn2_model_io_push_features(&io, erb, &spec[0][0]);
         want = NF > 1 ? (f + 1) % NF == 0 : f >= LA;
         CHECK(ready == want);
-        CHECK(dfn2_model_io_frame_slot(&io) == (NF > 1 ? f % NF : (f < LA ? -1 : 0)));
         for (s = 0; s < WF; ++s) {
             const int frame = f - (WF - 1) + s;
             for (b = 0; b < E; ++b)
-                CHECK(io.erb_window[s * E + b] ==
+                CHECK(io.erb[s * E + b] ==
                       (frame < 0 ? 0.0f : (float)(1000 * (frame + 1) + b)));
-            CHECK(io.spec_window[(0 * WF + s) * F + 3] ==
+            CHECK(io.spec[(0 * WF + s) * F + 3] ==
                   (frame < 0 ? 0.0f : (float)(1000 * (frame + 1) + 3) + 0.25f));
-            CHECK(io.spec_window[(1 * WF + s) * F + F - 1] ==
+            CHECK(io.spec[(1 * WF + s) * F + F - 1] ==
                   (frame < 0 ? 0.0f : -(float)(1000 * (frame + 1) + F - 1)));
         }
     }
@@ -506,13 +501,13 @@ static int case_contract(void) {
             CHECK(dfn2_life_model_run_frame(&model, p) == -1);
             CHECK(stub.calls == calls);
             CHECK(dfn2_life_frame_open(p, &views_in, &views_out) == 0);
-            CHECK(views_in.erb_window_elements ==
-                  dfn2_prepost_erb_window_elements(grid));
-            CHECK(dfn2_prepost_erb_window_elements(grid) == (size_t)WF * E);
-            CHECK(dfn2_prepost_spec_window_elements(grid) == (size_t)2 * WF * F);
+            CHECK(views_in.erb_elements ==
+                  dfn2_prepost_erb_elements(grid));
+            CHECK(dfn2_prepost_erb_elements(grid) == (size_t)WF * E);
+            CHECK(dfn2_prepost_spec_elements(grid) == (size_t)2 * WF * F);
             CHECK(dfn2_prepost_erb_mask_elements(grid) == (size_t)NF * E);
             CHECK(dfn2_prepost_coefs_elements(grid) == (size_t)NF * COEF1);
-            CHECK(views_in.df_convp_window_elements == (size_t)CH * PW * F);
+            CHECK(views_in.df_convp_history_elements == (size_t)CH * PW * F);
             CHECK(views_out.alpha_elements == (size_t)NF);
             CHECK(isnan(views_out.alpha[NF - 1]));
             model.io_descriptor = &d;
@@ -535,38 +530,6 @@ static int case_contract(void) {
     /* the frames before the first call open nothing and move nothing */
     CHECK(dfn2_prepost_state_generation(p) == 1u);
     dfn2_life_destroy(p);
-
-    CHECK(dfn2_prepost_config_defaults(&cfg, grid) == 0);
-    cfg.erb_fwd = &erb_fwd[0][0];
-    cfg.erb_inv = &erb_inv[0][0];
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &freq_req) == 0);
-    printf("req freq=%llu:%08x\n", (unsigned long long)freq_req.bytes,
-           (unsigned)freq_req.build_flags_hash);
-    return 0;
-}
-
-/* A pool descriptor from another grid or frame count is refused; this grid's own is
- * accepted. argv: bytes hash. */
-static int case_req_check(unsigned long long bytes, unsigned hash) {
-    DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req, other;
-    size_t room;
-    void *pool;
-    CHECK(dfn2_prepost_config_defaults(&cfg, &g_grid) == 0);
-    cfg.erb_fwd = &erb_fwd[0][0];
-    cfg.erb_inv = &erb_inv[0][0];
-    CHECK(dfn2_prepost_get_mem_size(&cfg, &req) == 0);
-    other = req;
-    other.bytes = bytes;
-    other.build_flags_hash = hash;
-    room = (size_t)(req.bytes > bytes ? req.bytes : bytes);
-    room = (room + 15u) / 16u * 16u;
-    pool = aligned_alloc(16u, room);
-    CHECK(pool != NULL);
-    CHECK(dfn2_life_init_ex(pool, room, &cfg, &req) != NULL);
-    CHECK(dfn2_life_init_ex(pool, room, &cfg, &other) == NULL);
-    free(pool);
-    printf("req_check refused\n");
     return 0;
 }
 
@@ -574,20 +537,16 @@ static int case_req_check(unsigned long long bytes, unsigned hash) {
 static void set_frames(const char *text) {
     DFN2GridSpec spec = dfn2_test_grid_spec();
     spec.frames_per_call = atoi(text);
-    if (dfn2_grid_make(&g_grid, &spec) != DFN2_GRID_OK) exit(2);
+    if (dfn2_grid_make(&spec, &g_grid) != DFN2_GRID_OK) exit(2);
 }
 
-/* argv: contract N | req_check N bytes hash |
+/* argv: contract N |
  *       N log real hops reset poison_lo poison_hi kind [slice_offset] */
 int main(int argc, char **argv) {
     build_erb();
     if (argc == 3 && strcmp(argv[1], "contract") == 0) {
         set_frames(argv[2]);
         return case_contract();
-    }
-    if (argc == 5 && strcmp(argv[1], "req_check") == 0) {
-        set_frames(argv[2]);
-        return case_req_check(strtoull(argv[3], NULL, 10), (unsigned)strtoul(argv[4], NULL, 16));
     }
     if (argc == 9 || argc == 10) {
         int rc;
@@ -828,11 +787,6 @@ def _contract(driver, frames):
     done = subprocess.run([str(driver), 'contract', str(frames)],
                           capture_output=True, text=True)
     assert done.returncode == 0, (done.stdout, done.stderr)
-    line = [item for item in done.stdout.splitlines()
-            if item.startswith('req ')][0]
-    fields = dict(item.split('=') for item in line.split()[1:])
-    return {key: (int(value.split(':')[0]), value.split(':')[1])
-            for key, value in fields.items()}
 
 
 @pytest.mark.parametrize('frames', (1,) + FRAMES)
@@ -856,50 +810,11 @@ def test_contract_on_other_grids(drivers, khz, frames):
     _contract(drivers((0, 0), khz=khz), frames)
 
 
-@pytest.mark.parametrize('frames', FRAMES)
-def test_the_pool_of_another_frame_count_is_refused(drivers, frames):
-    pair = (0, 0)
-    driver = drivers(pair)
-    single = _contract(driver, 1)
-    chunked = _contract(driver, frames)
-    assert chunked['freq'][1] != single['freq'][1]
-    assert chunked['freq'][0] > single['freq'][0]
-    bytes_, hash_ = single['freq']
-    done = subprocess.run(
-        [str(driver), 'req_check', str(frames), str(bytes_), hash_],
-        capture_output=True, text=True)
-    assert done.returncode == 0, (done.stdout, done.stderr)
-
-
-@pytest.mark.parametrize('frames', (1, 3))
-@pytest.mark.parametrize('khz', OTHER_GRIDS)
-def test_the_pool_of_another_grid_is_refused(drivers, khz, frames):
-    """The grid is folded into the pool descriptor: the 48 kHz host refuses
-    the descriptor (size and hash) a host of another grid computed, and
-    accepts its own."""
-    pair = (0, 0)
-    shipped_driver = drivers(pair)
-    shipped = _contract(shipped_driver, frames)
-    other = _contract(drivers(pair, khz=khz), frames)
-    assert other['freq'][1] != shipped['freq'][1]
-    # the hash alone is enough to refuse it: same size, other hash
-    bytes_, hash_ = shipped['freq']
-    done = subprocess.run(
-        [str(shipped_driver), 'req_check', str(frames), str(bytes_), other['freq'][1]],
-        capture_output=True, text=True)
-    assert done.returncode == 0, (done.stdout, done.stderr)
-    # and the size alone: the other grid's pool size with this grid's hash
-    done = subprocess.run(
-        [str(shipped_driver), 'req_check', str(frames), str(other['freq'][0]), hash_],
-        capture_output=True, text=True)
-    assert done.returncode == 0, (done.stdout, done.stderr)
-
-
 # ---------------------------------------------------------------------------
 # the descriptor's size
 # ---------------------------------------------------------------------------
 
-# A unit that declares the descriptor itself: the 18 fields, 72 bytes, with a guard band behind
+# A unit that declares the descriptor itself: the 12 fields, 48 bytes, with a guard band behind
 # it, passed to the library through the public prototypes only. The grid comes from
 # dfn2_grid.h, which carries no model-I/O declarations; argv[1] is the frames per call.
 _ABI_DRIVER = r"""
@@ -922,14 +837,8 @@ typedef struct {
     int mask_lookahead;
     int df_lookahead;
     int input_frames;
-    int encoder_gru_layers;
-    int erb_gru_layers;
-    int df_gru_layers;
-    int gru_hidden;
-    int encoder_channels;
-    int df_pathway_window;
     int state_tensor_count;
-} OldDescriptor;
+} DescriptorCopy;
 
 typedef struct DFN2ModelIoDescriptor DFN2ModelIoDescriptor;
 int dfn2_model_io_descriptor_default(const DFN2Grid *grid,
@@ -938,7 +847,7 @@ int dfn2_model_io_descriptor_validate(
     const DFN2Grid *grid, const DFN2ModelIoDescriptor *descriptor);
 
 typedef struct {
-    OldDescriptor d;
+    DescriptorCopy d;
     unsigned char guard[16];
 } Box;
 static Box box;
@@ -960,15 +869,15 @@ int main(int argc, char **argv)
     };
     DFN2Grid grid;
     int written, filled, as_filled, old_frames, made;
-    /* OldDescriptor is the one-frame header's 72-byte struct, and the guard band starts right after it. */
-    if (sizeof(OldDescriptor) != 72 || offsetof(Box, guard) != 72) {
-        fprintf(stderr, "OldDescriptor is %zu bytes (want 72), guard at offset %zu (want 72)\n",
-                sizeof(OldDescriptor), offsetof(Box, guard));
+    /* DescriptorCopy is the descriptor's 48-byte struct, and the guard band starts right after it. */
+    if (sizeof(DescriptorCopy) != 48 || offsetof(Box, guard) != 48) {
+        fprintf(stderr, "DescriptorCopy is %zu bytes (want 48), guard at offset %zu (want 48)\n",
+                sizeof(DescriptorCopy), offsetof(Box, guard));
         return 3;
     }
     if (argc != 2) return 2;
     spec.frames_per_call = atoi(argv[1]);
-    made = dfn2_grid_make(&grid, &spec);
+    made = dfn2_grid_make(&spec, &grid);
     memset(&box, 0xA5, sizeof box);
     filled = dfn2_model_io_descriptor_default(&grid, d);
     written = guard_intact();
@@ -1008,15 +917,15 @@ def abi_driver(tmp_path_factory, audio_common_lib):
     subprocess.run(
         ['cc', *dfn_pairs.house_cflags(), str(source),
          *[str(dfn_pairs.source_path(FAMILY, kind))
-           for kind in ('model_io', 'process')],
+           for kind in ('model_io', 'grid', 'process')],
          audio_common_lib, '-lm', '-o', str(exe)],
         check=True, capture_output=True, text=True)
     return exe
 
 
 @pytest.mark.parametrize('frames', [1, 3])
-def test_a_descriptor_of_72_bytes_is_safe_for_any_frame_count(abi_driver, frames):
-    """default() and validate() touch exactly the 72 bytes of the descriptor; an
+def test_a_descriptor_of_48_bytes_is_safe_for_any_frame_count(abi_driver, frames):
+    """default() and validate() touch exactly the 48 bytes of the descriptor; an
     input_frames of 3 passes a grid of one frame per call and is refused by a grid of
     three. A missing grid is refused and writes nothing past the descriptor."""
     done = subprocess.run([str(abi_driver), str(frames)], capture_output=True, text=True)

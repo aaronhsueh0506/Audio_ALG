@@ -18,6 +18,7 @@
 
 #include "dfn2_stream.h"
 #include "erb_fixture.h"
+#include "stream_test.h"
 
 typedef struct GridRow { int sr, fft, n_erb; } GridRow;
 static const GridRow GRIDS[] = { { 16000, 256, 24 }, { 32000, 512, 28 }, { 48000, 1024, 32 } };
@@ -30,14 +31,10 @@ static const GridRow GRIDS[] = { { 16000, 256, 24 }, { 32000, 512, 28 }, { 48000
 #endif
 #define MAX_MASK 2
 
-static int g_fail;
-#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); \
-                                       fprintf(stderr, "\n"); ++g_fail; } } while (0)
-
 typedef struct Ctx {
     DFN2Grid grid;
     DFN2StreamConfig cfg;
-    DFN2StreamMemReq req;
+    StreamPoolDesc req;
     float *fwd, *inv;
     void *pool;
     DFN2Stream *s;
@@ -54,7 +51,7 @@ static DFN2Grid make_grid(const GridRow *g, int mask_lookahead, int df_lookahead
     spec.mask_lookahead = mask_lookahead;
     dfn2_test_spec_model(&spec, df_lookahead);
     spec.frames_per_call = 1;
-    if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) {
+    if (dfn2_grid_make(&spec, &grid) != DFN2_GRID_OK) {
         fprintf(stderr, "grid_make: %d Hz / %d, pair %d/%d refused\n", g->sr, g->fft, mask_lookahead, df_lookahead);
         exit(2);
     }
@@ -78,7 +75,7 @@ static int ctx_init(Ctx *c, const DFN2Grid *grid, int freq_only, int open) {
     if (dfn2_stream_get_mem_size(&c->cfg, &c->req) != 0) return -1;
     if (posix_memalign(&c->pool, (size_t)c->req.alignment, (size_t)c->req.bytes + 64u) != 0) exit(2);
     if (!open) return 0;
-    c->s = dfn2_stream_init_ex(&c->cfg, c->pool, (size_t)c->req.bytes, &c->req);
+    c->s = dfn2_stream_init(&c->cfg, c->pool, (size_t)c->req.bytes, &c->req);
     return c->s ? 0 : -1;
 }
 
@@ -110,8 +107,8 @@ static void spec_fill(Spec *p, uint32_t *rng) {
 
 static void write_state(DFN2PrepostOutputs *out) {
     size_t i;
-    for (i = 0; i < out->gru_hidden_elements; ++i) out->gru_hidden_next[i] = 0.0f;
-    for (i = 0; i < out->df_convp_window_elements; ++i) out->df_convp_window_next[i] = 0.0f;
+    for (i = 0; i < out->h_gru_elements; ++i) out->h_gru_out[i] = 0.0f;
+    for (i = 0; i < out->df_convp_history_elements; ++i) out->df_convp_history_out[i] = 0.0f;
 }
 
 /* Heads that are the identity on the unit partition: mask 1, deep filter 0. */
@@ -132,8 +129,8 @@ static uint32_t fnv32(uint32_t h, const float *x, size_t n) {
 
 /* Heads that depend on the windows the model is shown, so a corrupt feature normaliser changes the output. */
 static void write_window_heads(const DFN2HopIO *io, DFN2PrepostOutputs *out) {
-    uint32_t h = fnv32(fnv32(2166136261u, io->inputs.erb_window, io->inputs.erb_window_elements),
-                       io->inputs.spec_window, io->inputs.spec_window_elements);
+    uint32_t h = fnv32(fnv32(2166136261u, io->inputs.erb, io->inputs.erb_elements),
+                       io->inputs.spec, io->inputs.spec_elements);
     size_t i;
     for (i = 0; i < out->erb_mask_elements; ++i) out->erb_mask[i] = 0.1f + 0.8f * (float)((h >> (i % 24u)) & 255u) / 255.0f;
     for (i = 0; i < out->coefs_elements; ++i) out->coefs[i] = 0.01f * (float)((h >> (i % 29u)) & 7u) - 0.03f;
@@ -147,26 +144,28 @@ typedef struct HopOut { float *re, *im; int valid; } HopOut;
  * DFN2HopIO is left in *io. dup_rc not NULL: a second begin is offered while the hop is open and its result stored. */
 static void run_hop(DFN2Stream *s, const Spec *sp, int mode, HopOut *o, DFN2HopIO *io, int *pre_rc, int *post_rc, int *dup_rc) {
     int status = STREAM_RUN_NOT_STARTED;
-    *pre_rc = dfn2_stream_pre_process_freq_dual(s, sp->est_re, sp->est_im, sp->app_re, sp->app_im, io);
+    *pre_rc = dfn2_stream_pre_process_freq(s, sp->est_re, sp->est_im, sp->app_re, sp->app_im, io);
     if (*pre_rc != 1) { *post_rc = 99; return; }
     if (dup_rc) {
         DFN2HopIO second;
-        *dup_rc = dfn2_stream_pre_process_freq_dual(s, sp->est_re, sp->est_im, sp->app_re, sp->app_im, &second);
+        *dup_rc = dfn2_stream_pre_process_freq(s, sp->est_re, sp->est_im, sp->app_re, sp->app_im, &second);
     }
     if (io->action != STREAM_WORK_SUBMIT) status = STREAM_RUN_FAILED;   /* a hop without a job ignores the status */
     if (io->action == STREAM_WORK_SUBMIT && mode == 1) { write_identity(&io->outputs); status = 0; }
     if (io->action == STREAM_WORK_SUBMIT && mode == 2) { write_window_heads(io, &io->outputs); status = 0; }
-    *post_rc = dfn2_stream_post_process_freq(s, status, o->re, o->im, &o->valid);
+    *post_rc = dfn2_stream_post_process_freq(s, status, o->re, o->im);
+    o->valid = dfn2_stream_valid_frames(s);
 }
 
 /* ---- latency --------------------------------------------------------------------------------- */
 
-static void row_latency(const GridRow *g, int m, int d, int mode, DFN2StreamMemReq *prev) {
+static void row_latency(const GridRow *g, int m, int d, int mode, StreamPoolDesc *prev) {
     DFN2Grid grid = make_grid(g, m, d);
     Ctx c;
     Spec sp;
     HopOut o;
     float *hist_re, *hist_im;
+    const float scale = dfn2_stft_scale(grid.n_fft), unscale = dfn2_stft_unscale(grid.n_fft);
     uint32_t rng = 12345u + (uint32_t)(m * 8 + d);
     const int lat = m + d, hops = lat + 12, nb = grid.n_bins;
     unsigned gen0;
@@ -181,11 +180,13 @@ static void row_latency(const GridRow *g, int m, int d, int mode, DFN2StreamMemR
         DFN2HopIO io;
         int pre, post;
         spec_fill(&sp, &rng);
-        memcpy(hist_re + (size_t)h * (size_t)nb, sp.app_re, (size_t)nb * sizeof(float));
-        memcpy(hist_im + (size_t)h * (size_t)nb, sp.app_im, (size_t)nb * sizeof(float));
+        for (k = 0; k < nb; ++k) {   /* the stream scales the audio-scale spectrum in and out */
+            hist_re[(size_t)h * (size_t)nb + (size_t)k] = sp.app_re[k] * scale * unscale;
+            hist_im[(size_t)h * (size_t)nb + (size_t)k] = sp.app_im[k] * scale * unscale;
+        }
         run_hop(c.s, &sp, mode, &o, &io, &pre, &post, NULL);
-        if (pre != 1 || post != 0 || (io.action == STREAM_WORK_SUBMIT) != (h >= m)) ++bad;
-        if (io.state_generation != gen0 || dfn2_stream_state_generation(c.s) != gen0) ++bad;   /* not started and identity runs keep the state */
+        if (pre != 1 || post != 1 || (io.action == STREAM_WORK_SUBMIT) != (h >= m)) ++bad;
+        if (io.state_generation != (io.action == STREAM_WORK_SUBMIT ? gen0 : 0u) || dfn2_stream_state_generation(c.s) != gen0) ++bad;   /* not started and identity runs keep the state */
         if (h < lat) {
             for (k = 0; k < nb; ++k) if (o.re[k] != 0.0f || o.im[k] != 0.0f) { ++bad; break; }
             if (o.valid) ++bad;
@@ -199,7 +200,7 @@ static void row_latency(const GridRow *g, int m, int d, int mode, DFN2StreamMemR
           m, d, mode == 1 ? "identity heads" : "not started", bad, lat);
     /* the descriptor of the previous pair (or grid) does not initialise this one */
     if (mode == 0) {
-        CHECK(!prev->bytes || dfn2_stream_init_ex(&c.cfg, c.pool, (size_t)c.req.bytes, prev) == NULL,
+        CHECK(!prev->bytes || dfn2_stream_init(&c.cfg, c.pool, (size_t)c.req.bytes, prev) == NULL,
               "%d Hz / %d pair %d/%d: the previous descriptor is accepted", g->sr, g->fft, m, d);
         *prev = c.req;
     }
@@ -209,16 +210,16 @@ static void row_latency(const GridRow *g, int m, int d, int mode, DFN2StreamMemR
 
 /* ---- the stale-pool gate -------------------------------------------------------------------- */
 
-static int refused_untouched(const Ctx *c, void *pool, size_t pool_bytes, const DFN2StreamMemReq *expected,
+static int refused_untouched(const Ctx *c, void *pool, size_t pool_bytes, const StreamPoolDesc *expected,
                              const unsigned char *snap) {
-    DFN2Stream *s = dfn2_stream_init_ex(&c->cfg, pool, pool_bytes, expected);
+    DFN2Stream *s = dfn2_stream_init(&c->cfg, pool, pool_bytes, expected);
     return s == NULL && memcmp(snap, c->pool, (size_t)c->req.bytes + 64u) == 0;
 }
 
 static void row_gate(int freq_only) {
     DFN2Grid grid = make_grid(&GRIDS[0], 0, 0);
     Ctx c;
-    DFN2StreamMemReq bad;
+    StreamPoolDesc bad;
     unsigned char *snap;
     size_t total;
     Spec sp;
@@ -243,7 +244,7 @@ static void row_gate(int freq_only) {
     GATE("build_flags_hash ^ 1", bad.build_flags_hash ^= 1u);
     GATE("alignment 0", bad.alignment = 0u);
     GATE("alignment 32", bad.alignment = 32u);
-    GATE("reserved != 0", bad.reserved = 1u);
+    GATE("reserved1 != 0", bad.reserved1 = 1u);
     GATE("bytes - 16", bad.bytes -= 16u);
     GATE("bytes + 16", bad.bytes += 16u);
 #undef GATE
@@ -252,14 +253,14 @@ static void row_gate(int freq_only) {
     CHECK(refused_untouched(&c, NULL, (size_t)c.req.bytes, &c.req, snap), "gate %s: a NULL pool is accepted", kind);
 
     /* the same pool then initialises and runs */
-    c.s = dfn2_stream_init_ex(&c.cfg, c.pool, (size_t)c.req.bytes, &c.req);
+    c.s = dfn2_stream_init(&c.cfg, c.pool, (size_t)c.req.bytes, &c.req);
     CHECK(c.s != NULL, "gate %s: the pool does not initialise after the refusals", kind);
     if (c.s) {
         spec_alloc(&sp, grid.n_bins);
         o.re = (float *)malloc((size_t)grid.n_bins * 2u * sizeof(float)); o.im = o.re + grid.n_bins;
         spec_fill(&sp, &rng);
         run_hop(c.s, &sp, 1, &o, &io, &pre, &post, NULL);
-        CHECK(pre == 1 && post == 0 && io.action == STREAM_WORK_SUBMIT, "gate %s: the first hop after the refusals", kind);
+        CHECK(pre == 1 && post == 1 && io.action == STREAM_WORK_SUBMIT, "gate %s: the first hop after the refusals", kind);
         free(o.re); free(sp.est_re);
     }
     free(snap);
@@ -298,21 +299,21 @@ static void row_refusal(void) {
                     arr[0] = sp.est_re; arr[1] = sp.est_im; arr[2] = sp.app_re; arr[3] = sp.app_im;
                     save = arr[which][nb / 2];
                     arr[which][nb / 2] = BAD[v];
-                    if (dfn2_stream_pre_process_freq_dual(a.s, sp.est_re, sp.est_im, sp.app_re, sp.app_im, &junk) != DFN2_STREAM_ERR_RANGE) ++bad;
+                    if (dfn2_stream_pre_process_freq(a.s, sp.est_re, sp.est_im, sp.app_re, sp.app_im, &junk) != STREAM_ERR_RANGE) ++bad;
                     arr[which][nb / 2] = save;
                     if (dfn2_stream_state_generation(a.s) != gen) ++bad;
                 }
                 dup = 0;
                 run_hop(a.s, &sp, 2, &oa, &ia, &pre, &post, h == at && which >= 4 ? &dup : NULL);
-                if (pre != 1 || post != 0 || (h == at && which >= 4 && dup != -1)) ++bad;
+                if (pre != 1 || post != 1 || (h == at && which >= 4 && dup != -1)) ++bad;
                 run_hop(b.s, &sp, 2, &ob, &ib, &pre, &post, NULL);
-                if (pre != 1 || post != 0) ++bad;
+                if (pre != 1 || post != 1) ++bad;
                 if (ia.action != ib.action || ia.state_generation != ib.state_generation || oa.valid != ob.valid) ++bad;
                 if (ia.action == STREAM_WORK_SUBMIT &&
-                    (ia.inputs.erb_window_elements != ib.inputs.erb_window_elements ||
-                     ia.inputs.spec_window_elements != ib.inputs.spec_window_elements ||
-                     memcmp(ia.inputs.erb_window, ib.inputs.erb_window, ia.inputs.erb_window_elements * sizeof(float)) != 0 ||
-                     memcmp(ia.inputs.spec_window, ib.inputs.spec_window, ia.inputs.spec_window_elements * sizeof(float)) != 0))
+                    (ia.inputs.erb_elements != ib.inputs.erb_elements ||
+                     ia.inputs.spec_elements != ib.inputs.spec_elements ||
+                     memcmp(ia.inputs.erb, ib.inputs.erb, ia.inputs.erb_elements * sizeof(float)) != 0 ||
+                     memcmp(ia.inputs.spec, ib.inputs.spec, ia.inputs.spec_elements * sizeof(float)) != 0))
                     ++bad;
                 if (memcmp(oa.re, ob.re, (size_t)nb * sizeof(float)) != 0 || memcmp(oa.im, ob.im, (size_t)nb * sizeof(float)) != 0) ++bad;
             }
@@ -366,20 +367,18 @@ static int drive(Ctx *c, Device *dv, int hops, int fail_first, int reset_at, flo
         }
         spec_fill(&sp, &rng);
         g0 = dfn2_stream_state_generation(c->s);
-        pre = dfn2_stream_pre_process_freq_dual(c->s, sp.est_re, sp.est_im, sp.app_re, sp.app_im, &io);
+        pre = dfn2_stream_pre_process_freq(c->s, sp.est_re, sp.est_im, sp.app_re, sp.app_im, &io);
         if (pre != 1) { ++bad; continue; }
-        if ((io.action == STREAM_WORK_SUBMIT) != (since_reset >= m) || io.state_generation != g0) ++bad;
+        if ((io.action == STREAM_WORK_SUBMIT) != (since_reset >= m) || io.state_generation != (since_reset >= m ? g0 : 0u)) ++bad;
         if (io.action == STREAM_WORK_SUBMIT) {
             int fail = fail_first && jobs == 0;
             device_run(dv, &io, fail);
             status = fail ? STREAM_RUN_FAILED : 0;
             ++jobs;
-        } else if (io.state_generation != g0) {
-            ++bad;
         }
         o.re = out_re + (size_t)h * (size_t)nb; o.im = out_im + (size_t)h * (size_t)nb;
-        post = dfn2_stream_post_process_freq(c->s, status, o.re, o.im, &o.valid);
-        if (post != 0) ++bad;
+        post = dfn2_stream_post_process_freq(c->s, status, o.re, o.im);
+        if (post != 1) ++bad;
         g1 = dfn2_stream_state_generation(c->s);
         if (io.action != STREAM_WORK_SUBMIT && g1 != g0) ++bad;                  /* a hop without a job never moves the generation */
         if (io.action == STREAM_WORK_SUBMIT && g1 != g0 + (status != 0 ? 1u : 0u)) ++bad;
@@ -448,7 +447,8 @@ static void row_warmup(int m, int d) {
 }
 
 int main(void) {
-    DFN2StreamMemReq prev;
+    char detail[64];
+    StreamPoolDesc prev;
     int gi, m, d, mode;
 
     memset(&prev, 0, sizeof prev);
@@ -460,7 +460,6 @@ int main(void) {
     row_gate(1);
     row_refusal();
     for (m = 0; m <= MAX_MASK; ++m) row_warmup(m, MAX_DF ? 1 : 0);
-    printf("freq_rows: %d grids x %d pairs, gate, refusals, warm-up -- %s\n", N_GRIDS, (MAX_MASK + 1) * (MAX_DF + 1),
-           g_fail ? "FAIL" : "PASS");
-    return g_fail ? 1 : 0;
+    snprintf(detail, sizeof detail, "%d grids x %d pairs", N_GRIDS, (MAX_MASK + 1) * (MAX_DF + 1));
+    return stream_test_summary("freq_entries", DFN2_TEST_MASK_ONLY ? "mask_only" : "full", detail);
 }

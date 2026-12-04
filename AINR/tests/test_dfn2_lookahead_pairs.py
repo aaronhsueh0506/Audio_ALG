@@ -184,7 +184,7 @@ int main(int argc, char **argv) {
     float *erb_fwd, *erb_inv, *feat_erb, *feat_spec, *spec_re, *spec_im;
     float *head_mask, *head_coefs, *head_alpha, *win_erb, *win_spec;
     static DFN2State st;
-    static DFN2ModelIOState io;
+    static DFN2ModelIoState io;
     void *state_block, *io_block;
     static float zero_erb[DFN2_N_ERB];
     static float zero_spec[2 * DFN2_DF_BINS];
@@ -266,8 +266,8 @@ int main(int argc, char **argv) {
                                   DFN2_MODEL_INPUT_FRAMES * DFN2_DF_BINS;
                 ++windows;
                 /* The windows are packed at the grid's stride: compare the run. */
-                if (memcmp(we, io.erb_window, erb_window_bytes) != 0 ||
-                    memcmp(ws, io.spec_window, spec_window_bytes) != 0)
+                if (memcmp(we, io.erb, erb_window_bytes) != 0 ||
+                    memcmp(ws, io.spec, spec_window_bytes) != 0)
                     ++window_bad;
             }
             valid = dfn2_enhance_spectrum_stream(
@@ -326,7 +326,8 @@ def _build_stream_driver(tmp_path_factory, audio_common_lib, pair,
     subprocess.run(
         ['cc', *dfn_pairs.house_cflags(), *grid_flags,
          *dfn_pairs.defines(FAMILY, pair),
-         str(source), str(dfn_pairs.source_path(FAMILY, 'process')),
+         str(source), str(dfn_pairs.source_path(FAMILY, 'grid')),
+         str(dfn_pairs.source_path(FAMILY, 'process')),
          str(dfn_pairs.source_path(FAMILY, 'model_io')), audio_common_lib,
          '-lm', '-o', str(exe)],
         check=True, capture_output=True)

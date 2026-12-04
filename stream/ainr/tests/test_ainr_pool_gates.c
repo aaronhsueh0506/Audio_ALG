@@ -103,7 +103,7 @@ static int run_family(Fam f, const AinrConfig *cfg, const ErbTables *erb, int n_
     int rc;
 
     if (get_size(f, cfg, &req) != AINR_OK) { fprintf(stderr, "%s/%s: size fail\n", label, fam_name(f)); return 1; }
-    REQUIRE(req.alignment == AINR_ALIGNMENT, "reported alignment is not AINR_ALIGNMENT");
+    REQUIRE(req.alignment == 16u, "reported alignment is not 16");
     if (req.bytes != want_bytes) {
         fprintf(stderr, "%s/%s: pool is %llu bytes, want %llu\n", label, fam_name(f),
                 (unsigned long long)req.bytes, (unsigned long long)want_bytes);
@@ -207,11 +207,11 @@ static int run_case(int sr, int fft, int n_erb, int n, uint64_t pcm_bytes, uint6
 int main(void) {
     int rc = 0;
 #if AINR_TEST_MODEL_ID == AINR_MODEL_ID_LITE
-    rc |= run_case(48000, 1024, 32, 1, 91616, 32304, "poolgates[lite 48k/1024 N=1]");
+    rc |= run_case(48000, 1024, 32, 1, 91632, 28224, "poolgates[lite 48k/1024 N=1]");
 #else
-    rc |= run_case(16000, 256, 24, 1, 63248, 47712, "poolgates[full 16k/256 N=1]");
-    rc |= run_case(16000, 256, 24, 8, 104064, 102976, "poolgates[full 16k/256 N=8]");
-    rc |= run_case(48000, 1024, 32, 1, 151888, 92576, "poolgates[full 48k/1024 N=1]");
+    rc |= run_case(16000, 256, 24, 1, 63264, 46704, "poolgates[full 16k/256 N=1]");
+    rc |= run_case(16000, 256, 24, 8, 111280, 94720, "poolgates[full 16k/256 N=8]");
+    rc |= run_case(48000, 1024, 32, 1, 151904, 88496, "poolgates[full 48k/1024 N=1]");
 #endif
     if (rc) { printf("test_ainr_pool_gates: FAIL\n"); return 1; }
     printf("test_ainr_pool_gates: PASS\n");

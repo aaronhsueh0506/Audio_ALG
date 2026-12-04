@@ -145,7 +145,7 @@ static inline int dfn_fixture_foreign_descriptor(const DFN2Grid *base, DFN2Model
         spec.df_order = base->df_order + 1;
         break;
     }
-    return dfn2_grid_make(&g, &spec) == DFN2_GRID_OK &&
+    return dfn2_grid_make(&spec, &g) == DFN2_GRID_OK &&
            dfn2_model_io_descriptor_default(&g, d) == 0 ? 0 : -1;
 }
 

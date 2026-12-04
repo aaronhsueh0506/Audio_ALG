@@ -273,7 +273,7 @@ endif
 SRCS := array_sample_beam.c \
         $(BRIDGE_DIR)/ainr_bridge.c \
         $(STREAM_DFN2_DIR)/dfn2_stream.c \
-        $(DFN2_DIR)/dfn2_process.c $(DFN2_DIR)/dfn2_model_io.c \
+        $(DFN2_DIR)/dfn2_grid.c $(DFN2_DIR)/dfn2_process.c $(DFN2_DIR)/dfn2_model_io.c \
         $(DFN2_DIR)/dfn2_prepost.c \
         $(STREAM_ULCNET_DIR)/ulcnet_stream.c \
         4ch_raw.c array_sample_driver.c \
@@ -301,6 +301,7 @@ DFN_PIPELINE_LIB := $(BIN_DIR)/libaudio_pipeline_dfn.a
 SAMPLE_BEAM_OBJ := $(OBJ_DIR)/array_sample_beam.o
 DFN_PIPELINE_OBJS := $(OBJ_DIR)/ainr_bridge.o \
                      $(OBJ_DIR)/dfn2_stream.o \
+                     $(OBJ_DIR)/dfn2_grid.o \
                      $(OBJ_DIR)/dfn2_process.o \
                      $(OBJ_DIR)/dfn2_model_io.o \
                      $(OBJ_DIR)/dfn2_prepost.o
@@ -339,6 +340,9 @@ $(OBJ_DIR)/ainr_bridge.o: $(BRIDGE_DIR)/ainr_bridge.c $(BRIDGE_DIR)/ainr_bridge.
 
 $(OBJ_DIR)/dfn2_stream.o: $(STREAM_DFN2_DIR)/dfn2_stream.c $(STREAM_DFN2_DIR)/dfn2_stream.h $(STREAM_COMMON_DIR)/stream_mem.h $(STREAM_COMMON_DIR)/stream_run.h $(DFN2_DIR)/dfn2_prepost.h | _cfg_guard
 	$(CC) $(LIB_CFLAGS) -I$(STREAM_DFN2_DIR) -I$(STREAM_COMMON_DIR) -MD -MP -c -o $@ $<
+
+$(OBJ_DIR)/dfn2_grid.o: $(DFN2_DIR)/dfn2_grid.c $(DFN2_DIR)/dfn2_grid.h | _cfg_guard
+	$(CC) $(LIB_CFLAGS) -MD -MP -c -o $@ $<
 
 $(OBJ_DIR)/dfn2_process.o: $(DFN2_DIR)/dfn2_process.c $(DFN2_DIR)/dfn2_process.h | _cfg_guard
 	$(CC) $(LIB_CFLAGS) -MD -MP -c -o $@ $<

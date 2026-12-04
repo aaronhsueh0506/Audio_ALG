@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "aec.h"
+#include "ainr_bridge_internal.h"
 #include "dfn/dfn_hop.h"
 #include "dfn/dfn_hop_pool.h"
 #include "utility/mem_align.h"

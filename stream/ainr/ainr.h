@@ -129,11 +129,8 @@ enum {
 extern "C" {
 #endif
 
-#define AINR_ALIGNMENT 16u
-
-/* The models of this library; AinrConfig.model_id names the one a context runs. AINR_MODEL_ID_NONE (0) and any other
- * value are refused with AINR_ERR_MODEL_ID: there is no default model. */
-#define AINR_MODEL_ID_NONE    0
+/* The models of this library; AinrConfig.model_id names the one a context runs. 0 and any other value are refused with
+ * AINR_ERR_MODEL_ID: there is no default model. */
 #define AINR_MODEL_ID_FULL    1   /* band mask and deep filter; 16 kHz / 256 and 48 kHz / 1024 */
 #define AINR_MODEL_ID_LITE    2   /* band mask only (no deep filter), a smaller graph; 48 kHz / 1024 */
 #define AINR_MODEL_ID_FULL_L0 3   /* the full model trained without mask lookahead (one hop less latency); 16, 32 and 48 kHz */
@@ -142,27 +139,27 @@ typedef struct AinrConfig {
     int sr;        /* Hz */
     int fft;       /* FFT size; model_hop = fft / 2 */
     int hop_in;    /* new PCM samples per call: a positive multiple of model_hop, N = hop_in / model_hop */
+    int model_id;  /* AINR_MODEL_ID_* */
     /* The grid's ERB tables, borrowed for the context's life (get_mem_size does not read them): erb_fwd bin-major
      * [n_bins][n_erb], erb_inv band-major [n_erb][n_bins], n_bins = fft / 2 + 1, as ainr_erb_file.h loads them.
      * n_erb is the tables' band count; init refuses one other than the grid's (AinrGraphInfo.n_erb). */
     const float *erb_fwd;
     const float *erb_inv;
     int          n_erb;
-    int          model_id;   /* AINR_MODEL_ID_*; NONE is refused */
 } AinrConfig;
 
 enum {
     AINR_OK = 0,
     AINR_ERR_NULL = -1,
-    AINR_ERR_MODEL_ID = -2,                     /* cfg->model_id is AINR_MODEL_ID_NONE or no model of this library */
+    AINR_ERR_MODEL_ID = -2,                     /* cfg->model_id is 0 or no model of this library */
     AINR_ERR_GRID = -3,                         /* the model has no grid for (sr, fft) */
     AINR_ERR_IN_HOP = -4,                       /* hop_in is not a positive multiple of model_hop */
-    AINR_ERR_FRAMES_PER_CALL = -6,              /* N beyond the model's maximum (64) */
-    AINR_ERR_POOL = -7,                         /* pool too small or misaligned */
-    AINR_ERR_ERB_TABLES = -8,                   /* erb_fwd / erb_inv NULL, n_erb not the grid's, a non-finite or negative forward value, or an inverse that is not a partition of unity */
-    AINR_ERR_SEQUENCE = -9,                     /* preprocess/postprocess not called in pairs */
+    AINR_ERR_FRAMES_PER_CALL = -5,              /* N beyond the model's maximum (64) */
+    AINR_ERR_POOL = -6,                         /* pool too small or misaligned */
+    AINR_ERR_SEQUENCE = -7,                     /* preprocess/postprocess not called in pairs */
     AINR_ERR_NONFINITE_INPUT = -10,             /* _freq bin NaN/Inf or beyond 2^63 * sqrt(fft); NaN/Inf atten_lim */
-    AINR_ERR_NO_GRAPH = -11                     /* the model has no graph for (sr, fft, N) */
+    AINR_ERR_NO_GRAPH = -11,                    /* the model has no graph for (sr, fft, N) */
+    AINR_ERR_ERB_TABLES = -12                   /* erb_fwd / erb_inv NULL, n_erb not the grid's, a non-finite or negative forward value, or an inverse that is not a partition of unity */
 };
 
 /* Short text for a status code, for a log line. Never NULL. */
@@ -193,7 +190,7 @@ int ainr_get_mem_size(const AinrConfig *cfg, StreamMemReq *req);
  * or ainr_get_mem_size()'s refusals in its order; info is zeroed on a refusal. */
 int ainr_get_graph_info(const AinrConfig *cfg, AinrGraphInfo *info);
 
-/* Constructs in the pool (AINR_ALIGNMENT-aligned, >= ainr_get_mem_size() bytes) over cfg's ERB tables. AINR_OK sets
+/* Constructs in the pool (req.alignment-aligned, >= ainr_get_mem_size() bytes) over cfg's ERB tables. AINR_OK sets
  * *ctx; an AINR_ERR_* leaves *ctx NULL, and a small or misaligned pool or missing tables leave the pool unwritten. */
 int ainr_init(const AinrConfig *cfg, void *pool, size_t pool_bytes, AinrCtx **ctx);
 

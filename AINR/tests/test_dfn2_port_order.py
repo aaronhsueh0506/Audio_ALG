@@ -10,7 +10,7 @@ ONNX names are read here, on the exporter side only), and at the registered cata
 registered row, built once per model (``EXTRA_CFLAGS=-DAINR_TEST_MODEL_ID=<AINR_MODEL_ID_*>``): the full model, the lite
 one and the mask_lookahead 0 model (32 kHz / 512 at N 1 and 4, 48 kHz / 1024 at N 1 and 2, 16 kHz / 256 at N 1 and 8),
 all from the one archive. Which N has a graph is the library's table: an N without a row is refused by every entry
-(AINR_ERR_NO_GRAPH, -11) and absent from the graph-io dumper's rows, and N = 65 is the library's refusal (-6). Set
+(AINR_ERR_NO_GRAPH, -11) and absent from the graph-io dumper's rows, and N = 65 is the library's refusal (-5). Set
 AINR_PIN_DUMPERS to ``<full dumper><pathsep><lite dumper>[<pathsep><mask_lookahead 0 dumper>]`` to compare other builds
 (the mutation check of this test).
 
@@ -112,13 +112,9 @@ def work_dumpers():
         return {False: full, True: lite, 'l0': fields[2] if len(fields) > 2 else None}
     if shutil.which('make') is None or shutil.which('cc') is None:
         pytest.skip('no make / C compiler available')
-    paths = {}
-    for key, model in ((False, 'AINR_MODEL_ID_FULL'), (True, 'AINR_MODEL_ID_LITE'), ('l0', 'AINR_MODEL_ID_FULL_L0')):
-        out = subprocess.run(['make', '-s', '-C', str(STREAM_AINR), 'work-dumper',
-                              'EXTRA_CFLAGS=-DAINR_TEST_MODEL_ID=%s' % model],
-                             check=True, capture_output=True, text=True)
-        paths[key] = out.stdout.strip().splitlines()[-1]
-    return paths
+    out = subprocess.run(['make', '-s', '-C', str(STREAM_AINR), 'work-dumper'], check=True, capture_output=True, text=True)
+    full, lite, l0 = out.stdout.strip().splitlines()[-3:]   # the make prints one dumper per model, in MODELS order
+    return {False: full, True: lite, 'l0': l0}
 
 
 def run_work_dumper(path, sr, fft, hop_in, family=0):
@@ -133,8 +129,8 @@ def run_work_dumper(path, sr, fft, hop_in, family=0):
             dump['rc'] = int(fields[1])
         elif fields[0] == 'info':
             dump['queue' if fields[1] == 'queue' else 'mask_lookahead'] = int(fields[2])
-        elif fields[0] == 'counts':
-            dump['counts'] = (int(fields[2]), int(fields[4]))
+        elif fields[0] == 'work':
+            dump['counts'] = (int(fields[4]), int(fields[6]))
         elif fields[0] in ('in', 'out'):
             _kind, index, b, c, h, w, elements = fields
             assert int(index) == len(dump[fields[0]])
@@ -219,7 +215,7 @@ def test_the_l0_customer_arithmetic(work_dumpers, graph_io_rows):
     for sr, fft, n in ((32000, 512, 3), (48000, 1024, 4), (16000, 256, 2)):   # no graph row: refused
         assert run_work_dumper(l0, sr, fft, n * (fft // 2))['rc'] == AINR_ERR_NO_GRAPH
         assert _row_key(False, sr, fft, n) not in graph_io_rows
-    assert run_work_dumper(l0, 32000, 512, 65 * 256)['rc'] == -6   # N = 65: AINR_ERR_FRAMES_PER_CALL
+    assert run_work_dumper(l0, 32000, 512, 65 * 256)['rc'] == -5   # N = 65: AINR_ERR_FRAMES_PER_CALL
     assert run_work_dumper(l0, 32000, 512, 100)['rc'] == -4        # AINR_ERR_IN_HOP
     assert run_work_dumper(l0, 44100, 512, 256)['rc'] == -3        # AINR_ERR_GRID
 
@@ -235,7 +231,7 @@ def test_the_customer_arithmetic_picks_the_exported_n(work_dumpers, graph_io_row
     for sr, fft, n in ((16000, 256, 2), (48000, 1024, 4)):   # no graph row: refused
         assert run_work_dumper(full, sr, fft, n * (fft // 2))['rc'] == AINR_ERR_NO_GRAPH
         assert _row_key(False, sr, fft, n) not in graph_io_rows
-    assert run_work_dumper(full, 16000, 256, 65 * 128)['rc'] == -6   # N = 65: AINR_ERR_FRAMES_PER_CALL
+    assert run_work_dumper(full, 16000, 256, 65 * 128)['rc'] == -5   # N = 65: AINR_ERR_FRAMES_PER_CALL
     assert run_work_dumper(full, 16000, 256, 100)['rc'] == -4       # AINR_ERR_IN_HOP
     assert run_work_dumper(full, 16000, 512, 256)['rc'] == -3       # AINR_ERR_GRID
     assert run_work_dumper(lite, 16000, 256, 128)['rc'] == -3       # lite has only 48 kHz / 1024

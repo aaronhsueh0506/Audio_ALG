@@ -119,8 +119,8 @@ static uint64_t run_dfn2(void)
     if (dfn2_prepost_config_defaults(&cfg, grid) != 0) exit(2);
     cfg.erb_fwd = dfn_fwd_a;
     cfg.erb_inv = dfn_inv_a;
-    cfg.gru_hidden = dfn_gru;
-    cfg.gru_hidden_elements = DFN2_TEST_GRU_ELEMENTS;
+    cfg.h_gru = dfn_gru;
+    cfg.h_gru_elements = DFN2_TEST_GRU_ELEMENTS;
     cfg.df_convp_history = dfn_convp;
     cfg.df_convp_history_elements = DFN2_TEST_CONVP_ELEMENTS;
     p = dfn2_life_create(&cfg);
@@ -158,33 +158,33 @@ static uint64_t run_dfn2(void)
             float* convp;
             int rc, skipped = 0;
             if (dfn2_life_frame_open(p, &in, &out) != 0) exit(2);
-            if (in.erb_window_elements != dfn2_prepost_erb_window_elements(grid) ||
-                in.spec_window_elements != dfn2_prepost_spec_window_elements(grid) ||
-                in.gru_hidden != dfn_gru ||
-                in.gru_hidden_elements != DFN2_TEST_GRU_ELEMENTS ||
-                in.df_convp_window != dfn_convp ||
-                in.df_convp_window_elements != DFN2_TEST_CONVP_ELEMENTS ||
-                out.gru_hidden_next != dfn_gru ||
-                out.df_convp_window_next != dfn_convp ||
+            if (in.erb_elements != dfn2_prepost_erb_elements(grid) ||
+                in.spec_elements != dfn2_prepost_spec_elements(grid) ||
+                in.h_gru != dfn_gru ||
+                in.h_gru_elements != DFN2_TEST_GRU_ELEMENTS ||
+                in.df_convp_history != dfn_convp ||
+                in.df_convp_history_elements != DFN2_TEST_CONVP_ELEMENTS ||
+                out.h_gru_out != dfn_gru ||
+                out.df_convp_history_out != dfn_convp ||
                 out.erb_mask_elements != dfn2_prepost_erb_mask_elements(grid) ||
                 out.coefs_elements != dfn2_prepost_coefs_elements(grid)) exit(2);
-            hash_f32(&d.in, in.erb_window, in.erb_window_elements);
-            hash_f32(&d.in, in.spec_window, in.spec_window_elements);
-            hash_f32(&d.in, in.gru_hidden, in.gru_hidden_elements);
-            hash_f32(&d.in, in.df_convp_window, in.df_convp_window_elements);
-            gru = out.gru_hidden_next;
-            convp = out.df_convp_window_next;
+            hash_f32(&d.in, in.erb, in.erb_elements);
+            hash_f32(&d.in, in.spec, in.spec_elements);
+            hash_f32(&d.in, in.h_gru, in.h_gru_elements);
+            hash_f32(&d.in, in.df_convp_history, in.df_convp_history_elements);
+            gru = out.h_gru_out;
+            convp = out.df_convp_history_out;
             if (kind != K_SKIP && kind != K_UNWRITTEN) {
                 dfn_write_heads(&out, kind);
-                fill(gru, out.gru_hidden_elements, kind_scale(kind));
-                fill(convp, out.df_convp_window_elements, kind_scale(kind));
+                fill(gru, out.h_gru_elements, kind_scale(kind));
+                fill(convp, out.df_convp_history_elements, kind_scale(kind));
                 if (kind == K_BAD_HEAD)
                     out.coefs[(size_t)h % out.coefs_elements] = NAN;
                 if (kind == K_BAD_HEAD_INF) out.erb_mask[h % DFN2_N_ERB] = INFINITY;
                 if (is_bad_state(kind)) {
-                    if (h % 2) poison(gru, out.gru_hidden_elements,
+                    if (h % 2) poison(gru, out.h_gru_elements,
                                       poison_where(kind), h);
-                    else poison(convp, out.df_convp_window_elements,
+                    else poison(convp, out.df_convp_history_elements,
                                 poison_where(kind), h);
                 }
             }
@@ -194,8 +194,8 @@ static uint64_t run_dfn2(void)
             hash_u32(&d.status, (uint32_t)rc);
             hash_u32(&d.status, (uint32_t)skipped);
             hash_u32(&d.status, dfn2_prepost_state_generation(p));
-            hash_f32(&d.state, gru, in.gru_hidden_elements);
-            hash_f32(&d.state, convp, in.df_convp_window_elements);
+            hash_f32(&d.state, gru, in.h_gru_elements);
+            hash_f32(&d.state, convp, in.df_convp_history_elements);
         }
         if (dfn2_life_post_process_freq(p, out_re, out_im, &valid) != 0) exit(2);
         hash_u32(&d.status, (uint32_t)valid);

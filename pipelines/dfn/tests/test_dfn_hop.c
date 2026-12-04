@@ -4,7 +4,7 @@
  * pool plan and reset.
  *
  * A twin drives the same spectra with a model whose heads depend on the windows it is shown, bit
- * for bit: a hand-written recipe on a second dfn2_stream (plain scalar scaling, dfn2_stream_*_freq,
+ * for bit: a hand-written recipe on a second dfn2_stream (plain scalar copies, dfn2_stream_*_freq,
  * and for the bridge path ainr_bridge_* with an explicit frame loop).
  * The unit ERB partition makes every fail-open path an exact identity, so the four behaviours must
  * agree bit for bit; a half-mask model then shows that only the run behaviour commits. Build and
@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ainr_bridge_internal.h"
 #include "dfn/dfn_hop.h"
 #include "dfn/dfn_hop_pool.h"
 #include "dfn/dfn_unit_partition.h"
@@ -64,8 +65,8 @@ static int hash_infer(void* user, const DFN2PrepostInputs* in, DFN2PrepostOutput
     uint32_t call = u->calls++;
     uint32_t h = call * 2654435761u;
     size_t i;
-    for (i = 0; i < in->erb_window_elements; ++i) h = hash_step(h, in->erb_window[i]);
-    for (i = 0; i < in->spec_window_elements; ++i) h = hash_step(h, in->spec_window[i]);
+    for (i = 0; i < in->erb_elements; ++i) h = hash_step(h, in->erb[i]);
+    for (i = 0; i < in->spec_elements; ++i) h = hash_step(h, in->spec[i]);
     if (u->fail_mode && (call == 10 || call == 11 || call == 25)) return u->fail_mode == 1 ? -1 : 0;
     for (i = 0; i < out->erb_mask_elements; ++i) {
         h = h * 1664525u + 1013904223u;
@@ -167,45 +168,43 @@ typedef struct Twin {
     void* pool;
     float w[6 * MAXB];
     int n;
-    float scale, unscale;
 } Twin;
 
 static int twin_init(Twin* t) {
     DFN2StreamConfig c;
-    DFN2StreamMemReq req;
+    StreamPoolDesc req;
     memset(t, 0, sizeof *t);
     memset(&c, 0, sizeof c);
     c.grid = *dfn_test_grid();
     c.erb_fwd = g_erb_fwd;
     c.erb_inv = g_erb_inv;
     t->n = c.grid.n_bins;
-    t->scale = dfn2_stft_scale(c.grid.n_fft);
-    t->unscale = dfn2_stft_unscale(c.grid.n_fft);
     if (dfn2_stream_get_mem_size(&c, &req) != 0 || aligned_alloc16(&t->pool, (size_t)req.bytes) != 0) return -1;
-    t->stream = dfn2_stream_init_ex(&c, t->pool, (size_t)req.bytes, &req);
+    t->stream = dfn2_stream_init(&c, t->pool, (size_t)req.bytes, &req);
     return t->stream ? 0 : -1;
 }
 
-/* One model frame by the documented recipe: scale, pre, model (only when the hop has a job), post, unscale.
+/* One model frame by the documented recipe: pre, model (only when the hop has a job), post.
  * Zero when no spectrum is due. */
 static int twin_frame(Twin* t, const Complex* e, const Complex* p, DFN2Model model, Complex* out) {
     float *er = t->w, *ei = t->w + t->n, *pr = t->w + 2 * t->n, *pi_ = t->w + 3 * t->n;
     float *or_ = t->w + 4 * t->n, *oi = t->w + 5 * t->n;
     DFN2HopIO io;
-    int k, valid = 0;
+    int k, valid;
     for (k = 0; k < t->n; ++k) {
-        er[k] = e[k].r * t->scale; ei[k] = e[k].i * t->scale;
-        pr[k] = p[k].r * t->scale; pi_[k] = p[k].i * t->scale;
+        er[k] = e[k].r; ei[k] = e[k].i;
+        pr[k] = p[k].r; pi_[k] = p[k].i;
     }
-    if (dfn2_stream_pre_process_freq_dual(t->stream, er, ei, pr, pi_, &io) != 1) return -1;
+    if (dfn2_stream_pre_process_freq(t->stream, er, ei, pr, pi_, &io) != 1) return -1;
     if (dfn2_stream_post_process_freq(t->stream,
                                       io.action == STREAM_WORK_SUBMIT ? model.infer(model.user, &io.inputs, &io.outputs)
                                                    : STREAM_RUN_NOT_STARTED,
-                                      or_, oi, &valid) != 0)
+                                      or_, oi) != 1)
         return -1;
+    valid = dfn2_stream_valid_frames(t->stream);
     for (k = 0; k < t->n; ++k) {
-        out[k].r = valid ? or_[k] * t->unscale : 0.0f;
-        out[k].i = valid ? oi[k] * t->unscale : 0.0f;
+        out[k].r = valid ? or_[k] : 0.0f;
+        out[k].i = valid ? oi[k] : 0.0f;
     }
     return 0;
 }
@@ -248,11 +247,10 @@ static int compare_with_twin(int host_rate, int fft, int scenario, int hops, int
         AinrBridgeConfig tc = ainr_bridge_default_config(host_rate, dfn_hop_lookahead_frames(dfn_test_grid()));
         AinrBridgeMemReq treq;
         tc.fft_size = fft;
-        if (ainr_bridge_get_mem_requirements(&tc, &treq) != 0 ||
+        if (ainr_bridge_get_mem_size(&tc, &treq) != 0 ||
             aligned_alloc16(&tb_mem, (size_t)treq.bytes) != 0)
             return 1000;
-        tb = ainr_bridge_init_ex(tb_mem, (size_t)treq.bytes, &tc, &treq);
-        if (!tb) return 1000;
+        if (ainr_bridge_init(&tc, tb_mem, (size_t)treq.bytes, &treq, &tb) != 0) return 1000;
     } else {
         ac_stft_config_default(&scfg, DFN2_N_FFT);
         isz = ac_istft_get_mem_size(&scfg);
@@ -649,7 +647,7 @@ static void test_model_hooks(void) {
     CHECK(dfn_hop_pool_plan(&plan, DFN2_SR, 0) == 0, "plan: the shipped configuration");
     {   /* the plan's stream is a freq_only one: smaller than the stream with the PCM entries (the Twin's kind) */
         DFN2StreamConfig full = plan.stream_cfg, slim = plan.stream_cfg;
-        DFN2StreamMemReq full_req, slim_req;
+        StreamPoolDesc full_req, slim_req;
         full.freq_only = 0;
         slim.freq_only = 1;
         CHECK(dfn2_stream_get_mem_size(&full, &full_req) == 0 && dfn2_stream_get_mem_size(&slim, &slim_req) == 0 &&
@@ -688,7 +686,7 @@ static void test_model_hooks(void) {
         DFN2GridSpec spec = dfn_test_spec_of(dfn_test_grid());
         DFN2Grid packed;
         spec.frames_per_call = 2;
-        if (dfn2_grid_make(&packed, &spec) == DFN2_GRID_OK) {
+        if (dfn2_grid_make(&spec, &packed) == DFN2_GRID_OK) {
             DFN2Model none;
             memset(&none, 0, sizeof none);
             plan_for(&plan, none);
@@ -740,7 +738,7 @@ static void test_model_hooks(void) {
         static float fwd[MAXB * 32], inv[32 * MAXB];
         DFN2GridSpec spec = dfn_test_spec(16000, 256, 24, 96, 0, 0);
         DFN2Grid g16;
-        if (dfn2_grid_make(&g16, &spec) == DFN2_GRID_OK) {
+        if (dfn2_grid_make(&spec, &g16) == DFN2_GRID_OK) {
             dfn_unit_partition(fwd, inv, &g16);
             dfn_hop_pool_plan_init(&plan, &g16);
             plan.stream_cfg.erb_fwd = fwd;

@@ -278,7 +278,7 @@ int main(void)
             DFN2Grid dgrid;
             DFN2ModelIoDescriptor desc;
             gs.frames_per_call = n;
-            CHECK(dfn2_grid_make(&dgrid, &gs) == DFN2_GRID_OK && dfn2_model_io_descriptor_default(&dgrid, &desc) == 0,
+            CHECK(dfn2_grid_make(&gs, &dgrid) == DFN2_GRID_OK && dfn2_model_io_descriptor_default(&dgrid, &desc) == 0,
                   "sr %d fft %d N %d: no descriptor to compare the state count with", cfg.sr, cfg.fft, n);
             CHECK(gw.input_count - gw.signal_in_count == desc.state_tensor_count,
                   "sr %d fft %d N %d: row has %d states, the library %d", cfg.sr, cfg.fft, n,

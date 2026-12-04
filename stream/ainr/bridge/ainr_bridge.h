@@ -17,7 +17,7 @@
  * hop 128 -> 672 (42.0 ms), 16 kHz/hop 256 -> 629 (39.3 ms), 8 kHz/hop 128 -> 330 (41.3 ms), as
  * returned by ainr_bridge_added_delay_samples(), which floors the sum. The model term is a whole number
  * of host samples only when L + 1 is a multiple of 3; every other term is whole, so the exact delay
- * is the floored one plus 0, 1/3 or 2/3 of a sample (ainr_bridge_added_delay_exact()). The resamplers
+ * is the floored one plus 0, 1/3 or 2/3 of a sample (ainr_bridge_internal.h). The resamplers
  * are not an identity (pass-band response applied twice).
  * Post-chain reset of the host: the two host-grid synthesis objects
  * (estimate and apply lane) run at the top of ainr_bridge_begin() with no FIFO or lookahead between
@@ -37,7 +37,7 @@
  *     ainr_bridge_finish(b, out_hop);                      // one host hop out
  * Layer: stream/ (it frames with audiolib's AcStft / AcIstft, which lib/ model cores never do). It
  * embeds no model, so the library core or its stream _freq entries plug in alike.
- * Memory: static pool with the 32-byte descriptor; no heap after init, no stdio. */
+ * Memory: static pool with the 32-byte descriptor of ainr_bridge_get_mem_size(); no heap, no stdio. */
 
 #ifndef AINR_BRIDGE_H
 #define AINR_BRIDGE_H
@@ -50,13 +50,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#define AINR_BRIDGE_DESCRIPTOR_VERSION 1u
-/* Carve layout version; bumped on any change of pool size, carve order or descriptor content. */
-#define AINR_BRIDGE_LAYOUT_VERSION     1u
-#define AINR_BRIDGE_BACKEND_NE10       2u   /* the only FFT backend; id 1 is never returned */
-/* Denominator of ainr_bridge_added_delay_exact(): sixths of a host sample. */
-#define AINR_BRIDGE_DELAY_DENOMINATOR  6
 
 #define AINR_BRIDGE_MODEL_RATE 48000
 #define AINR_BRIDGE_MODEL_FFT  1024
@@ -75,13 +68,14 @@ typedef struct AinrBridgeConfig {
     int lookahead_frames;    /* model frames of delay L, 0..AINR_BRIDGE_MAX_LOOKAHEAD */
 } AinrBridgeConfig;
 
-typedef struct {
-    uint32_t descriptor_version;  /* AINR_BRIDGE_DESCRIPTOR_VERSION          */
-    uint32_t layout_version;      /* AINR_BRIDGE_LAYOUT_VERSION              */
-    uint32_t backend_id;          /* AINR_BRIDGE_BACKEND_NE10                */
-    uint32_t build_flags_hash;    /* FNV-1a-32: grid, FIFO caps, resampler pool sizes */
-    uint32_t alignment;           /* 16                                      */
-    uint32_t reserved;            /* 0                                       */
+/* The pool the bridge needs: filled by ainr_bridge_get_mem_size(), passed back unchanged to ainr_bridge_init(). */
+typedef struct AinrBridgeMemReq {
+    uint32_t descriptor_version;
+    uint32_t layout_version;
+    uint32_t reserved0;
+    uint32_t build_flags_hash;    /* of the grid, FIFO caps and resampler pool sizes */
+    uint32_t alignment;           /* 16 */
+    uint32_t reserved1;
     uint64_t bytes;
 } AinrBridgeMemReq;
 
@@ -97,16 +91,13 @@ typedef struct AinrBridgeFrame {
 /* Host grid `sample_rate`, the rate-default fft size, `lookahead_frames` of model delay. */
 AinrBridgeConfig ainr_bridge_default_config(int sample_rate, int lookahead_frames);
 
-/* Returns -1 on NULL, a rate other than 8000/16000, an fft_size the rate does not offer, or a
- * lookahead_frames outside 0..AINR_BRIDGE_MAX_LOOKAHEAD. */
-int ainr_bridge_get_mem_requirements(const AinrBridgeConfig *cfg, AinrBridgeMemReq *out);
-/* Constructs inside caller memory (16-byte aligned, >= req.bytes); init_ex also checks the stale-pool
- * descriptor against `expected`. A config, size or descriptor rejection writes nothing into the pool. Starts reset. */
-AinrBridge *ainr_bridge_init(void *mem, size_t bytes, const AinrBridgeConfig *cfg);
-AinrBridge *ainr_bridge_init_ex(void *mem, size_t bytes, const AinrBridgeConfig *cfg,
-                                const AinrBridgeMemReq *expected);
-AinrBridge *ainr_bridge_create(const AinrBridgeConfig *cfg);
-void ainr_bridge_destroy(AinrBridge *b);   /* frees only create()'s heap */
+/* The pool for cfg: 0, or -1 (req untouched) on NULL, a rate other than 8000/16000, an fft_size the rate does not
+ * offer, or a lookahead_frames outside 0..AINR_BRIDGE_MAX_LOOKAHEAD. */
+int ainr_bridge_get_mem_size(const AinrBridgeConfig *cfg, AinrBridgeMemReq *req);
+/* Constructs inside the pool (16-byte aligned, >= req->bytes); req is required and must equal what get_mem_size gave
+ * for cfg. 0 sets *out; -1 leaves *out NULL (a refusal of the config, size, alignment or descriptor leaves the pool unwritten). Starts reset. */
+int ainr_bridge_init(const AinrBridgeConfig *cfg, void *pool, size_t pool_bytes, const AinrBridgeMemReq *req,
+                     AinrBridge **out);
 /* Resets the resamplers, FIFOs, overlap-adds and the prefill. The model is the caller's to reset. */
 void ainr_bridge_reset(AinrBridge *b);
 /* Clears only the overlap-add tail and frame counter of the two host-grid synthesis objects (the added delay is
@@ -129,18 +120,8 @@ int ainr_bridge_finish(AinrBridge *b, float *out_hop);
 
 int ainr_bridge_hop_size(const AinrBridge *b);      /* -1 on NULL */
 int ainr_bridge_n_freqs(const AinrBridge *b);       /* -1 on NULL */
-/* Host samples the bridge adds to the host's own latency. */
-int ainr_bridge_added_delay_samples(const AinrBridge *b);   /* floor of the exact value */
-/* The delay without the floor, *numerator / *denominator host samples (denominator always
- * AINR_BRIDGE_DELAY_DENOMINATOR). Host rate sr: numerator = (prefill + up latency) * 6 +
- * ((L + 1) * 512 + down latency in 48 kHz frames) * sr / 8000, an exact division. 0, or -1 on NULL. */
-int ainr_bridge_added_delay_exact(const AinrBridge *b, int *numerator, int *denominator);
-/* Diagnostics: 48 kHz frames run in total and in the last hop. */
-void ainr_bridge_get_counters(const AinrBridge *b, long long *frames_48k, int *last_hop_frames);
-/* Diagnostics: the host-grid hops the synthesis produced from the spectra of the last ainr_bridge_begin()
- * (hop_size floats each, before the resamplers). Valid until the next begin() or reset; NULL for an
- * output pointer you do not need. Returns 0, or -1 on NULL. */
-int ainr_bridge_get_host_hops(const AinrBridge *b, const float **estimate_hop, const float **apply_hop);
+/* Host samples the bridge adds to the host's own latency: the floor of the exact value. */
+int ainr_bridge_added_delay_samples(const AinrBridge *b);
 
 #ifdef __cplusplus
 }

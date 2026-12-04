@@ -17,7 +17,6 @@
 #include "dfn/tests/dfn_test_grid.h"
 #include "dfn2_stream.h"
 #include "ainr_bridge.h"
-#include "dfn2_prepost.h"
 #include "dfn3_prepost.h"
 #include "ulcnet_prepost.h"
 #include "ulcnet_stream.h"
@@ -90,13 +89,21 @@ static void deepvqe_target_grid(DeepVqeGrid *grid) {
     assert(deepvqe_grid_make(grid, &spec) == DEEPVQE_GRID_OK);
 }
 
-/* dfn2_stream takes its config first and calls the query get_mem_size; the macro's argument order is the pool's. */
-static int dfn2_stream_abi_get_mem_requirements(const DFN2StreamConfig *cfg, DFN2StreamMemReq *req) {
+/* The model streams and the bridge take their config first; the macro's argument order is the pool's. */
+static int dfn2_stream_abi_get_mem_requirements(const DFN2StreamConfig *cfg, StreamPoolDesc *req) {
     return dfn2_stream_get_mem_size(cfg, req);
 }
 static DFN2Stream *dfn2_stream_abi_init_ex(void *mem, size_t bytes, const DFN2StreamConfig *cfg,
-                                           const DFN2StreamMemReq *expected) {
-    return dfn2_stream_init_ex(cfg, mem, bytes, expected);
+                                           const StreamPoolDesc *expected) {
+    return dfn2_stream_init(cfg, mem, bytes, expected);
+}
+static int ainr_bridge_abi_get_mem_requirements(const AinrBridgeConfig *cfg, AinrBridgeMemReq *req) {
+    return ainr_bridge_get_mem_size(cfg, req);
+}
+static AinrBridge *ainr_bridge_abi_init_ex(void *mem, size_t bytes, const AinrBridgeConfig *cfg,
+                                           const AinrBridgeMemReq *expected) {
+    AinrBridge *bridge = NULL;
+    return ainr_bridge_init(cfg, mem, bytes, expected, &bridge) == 0 ? bridge : NULL;
 }
 
 /* ulcnet_stream has the same argument order as dfn2_stream. */
@@ -109,7 +116,6 @@ static UlcnetStream *ulcnet_stream_abi_init_ex(void *mem, size_t bytes, const Ul
 }
 
 /* The pre/post APIs call their descriptor query get_mem_size. */
-#define dfn2_prepost_get_mem_requirements dfn2_prepost_get_mem_size
 #define dfn3_prepost_get_mem_requirements dfn3_prepost_get_mem_size
 #define ulcnet_prepost_get_mem_requirements ulcnet_prepost_get_mem_size
 #define deepvqe_prepost_get_mem_requirements deepvqe_prepost_get_mem_size
@@ -117,7 +123,6 @@ static UlcnetStream *ulcnet_stream_abi_init_ex(void *mem, size_t bytes, const Ul
 int main(int argc, char **argv) {
     uint32_t pointer_bytes = (uint32_t)sizeof(void *), foreign_pointer_bytes;
     AecConfig flow, lanes_only;
-    DFN2PrepostConfig dfn2;
     DFN3PrepostConfig dfn3;
     UlcnetPrepostConfig ulc;
     DeepVqePrepostConfig deep;
@@ -162,12 +167,11 @@ int main(int argc, char **argv) {
     ulcnet_target_grid(&ulc_grid);
     deepvqe_target_grid(&deep_grid);
     dfn_unit_partition(erb_fwd, erb_inv, dfn_test_grid());
-    assert(dfn2_prepost_config_defaults(&dfn2, dfn_test_grid()) == 0);
     assert(dfn3_prepost_config_defaults(&dfn3, &dfn3_grid) == 0);
     assert(ulcnet_prepost_config_defaults(&ulc, &ulc_grid) == 0);
     assert(deepvqe_prepost_config_defaults(&deep, &deep_grid) == 0);
-    dfn2.erb_fwd = dfn3.erb_fwd = erb_fwd;
-    dfn2.erb_inv = dfn3.erb_inv = erb_inv;
+    dfn3.erb_fwd = erb_fwd;
+    dfn3.erb_inv = erb_inv;
     memset(&stream, 0, sizeof stream);
     stream.grid = *dfn_test_grid();
     stream.erb_fwd = erb_fwd;
@@ -177,18 +181,17 @@ int main(int argc, char **argv) {
     ulc_stream_freq = ulc_stream;
     ulc_stream_freq.freq_only = 1;
 
-    EXERCISE(dfn2_prepost, DFN2PrepostMemReq, dfn2);
     EXERCISE(dfn3_prepost, DFN3PrepostMemReq, dfn3);
     EXERCISE(ulcnet_prepost, UlcnetPrepostMemReq, ulc);
     EXERCISE(deepvqe_prepost, DeepVqePrepostMemReq, deep);
     /* Two carves of the one instance: with the fusion and the gain stage (FULL), and lanes only (STATE). */
     EXERCISE(aec, AecMemReq, flow);
     EXERCISE(aec, AecMemReq, lanes_only);
-    EXERCISE(dfn2_stream_abi, DFN2StreamMemReq, stream);
-    EXERCISE(ainr_bridge, AinrBridgeMemReq, ainr_bridge_cfg);
+    EXERCISE(dfn2_stream_abi, StreamPoolDesc, stream);
+    EXERCISE(ainr_bridge_abi, AinrBridgeMemReq, ainr_bridge_cfg);
     EXERCISE(ulcnet_stream_abi, UlcnetStreamMemReq, ulc_stream);
     EXERCISE(ulcnet_stream_abi, UlcnetStreamMemReq, ulc_stream_freq);
-    assert(cases == 10u);
+    assert(cases == 9u);
     if (write_file) assert(fclose(write_file) == 0);
     if (foreign_file) {
         assert(fgetc(foreign_file) == EOF);

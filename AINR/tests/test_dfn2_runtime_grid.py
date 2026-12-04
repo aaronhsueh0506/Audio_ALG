@@ -17,8 +17,7 @@ and the property that the library holds no grid of its own:
                          normaliser settings are fixed constants inside ``dfn2_grid.h`` now
                          (no longer spec fields), so they are no longer swept here.
   registered state       the all-or-none registration rule, the board form (nothing registered:
-                         generation moves as documented, no foreign buffer touched) and the stale
-                         pool gate (a refused init_ex leaves the pool and the state unchanged)
+                         generation moves as documented, no foreign buffer touched)
   no grid in the library no dfn2_*.c / .h defines or uses a grid macro (those are the consumer
                          headers' business); the test grid header stands alone and its band-border
                          generator, shared by the C suites, holds on every grid
@@ -48,7 +47,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 # config.ini and the Python side only.
 DFN2_C_DIR = dfn_pairs.AINR.parent / 'lib' / 'ainr' / 'dfn2'
 CHAIN_SOURCE = TESTS_DIR / 'dfn2_runtime_grid_chain.c'
-UNITS = ('process', 'model_io', 'prepost')
+UNITS = ('grid', 'process', 'model_io', 'prepost')
 SIMD_MODES = (1, 0)
 
 pytestmark = pytest.mark.skipif(
@@ -287,7 +286,7 @@ static int read_grid(const char *text, DFN2Grid *g, int *used) {
     spec.frames_per_call = 1;
     spec.mask_only = DFN2_TEST_MASK_ONLY;
     *used = n;
-    return dfn2_grid_make(g, &spec);
+    return dfn2_grid_make(&spec, g);
 }
 
 /* A forward table of 0.01 and an inverse band-major table where band 0 owns every bin (a partition of unity). */
@@ -305,11 +304,6 @@ static int config_for(const DFN2Grid *g, DFN2PrepostConfig *cfg) {
     cfg->erb_fwd = fwd;
     cfg->erb_inv = inv;
     return 0;
-}
-
-static int accepted(void *pool, size_t bytes, const DFN2PrepostConfig *cfg,
-                    const DFN2PrepostMemReq *expected) {
-    return dfn2_life_init_ex(pool, bytes, cfg, expected) != NULL;
 }
 
 static int infer_ok(void *user, const DFN2PrepostInputs *in, DFN2PrepostOutputs *out) {
@@ -348,18 +342,10 @@ static int convp_is(float v) {
     return 1;
 }
 static int state_all(float v) { return gru_is(v) && convp_is(v); }
-/* Zero in every tensor the build registers (the mask-only build has no pathway window). */
-static int registered_zero(void) {
-#if !DFN2_TEST_MASK_ONLY
-    return gru_is(0.0f) && convp_is(0.0f);
-#else
-    return gru_is(0.0f);
-#endif
-}
 /* The state a float host registers: h_gru, and with the full model the pathway window. */
 static void register_state(DFN2PrepostConfig *cfg) {
-    cfg->gru_hidden = s_gru;
-    cfg->gru_hidden_elements = GRU_N;
+    cfg->h_gru = s_gru;
+    cfg->h_gru_elements = GRU_N;
 #if !DFN2_TEST_MASK_ONLY
     cfg->df_convp_history = s_convp;
     cfg->df_convp_history_elements = CONVP_N;
@@ -400,9 +386,9 @@ static int frame_commits(DFN2Prepost *p, const float *gru, const float *convp) {
     DFN2PrepostInputs in;
     DFN2PrepostOutputs out;
     if (to_ready(p) != 1 || dfn2_life_frame_open(p, &in, &out) != 0) return 0;
-    if (in.gru_hidden != gru || out.gru_hidden_next != gru) return 0;
+    if (in.h_gru != gru || out.h_gru_out != gru) return 0;
 #if !DFN2_TEST_MASK_ONLY
-    if (in.df_convp_window != convp || out.df_convp_window_next != convp) return 0;
+    if (in.df_convp_history != convp || out.df_convp_history_out != convp) return 0;
 #else
     (void)convp;
 #endif
@@ -423,42 +409,10 @@ int main(void) {
         if (!strcmp(verb, "req")) {
             /* req <grid>: get_mem_size of the config (no state registered) */
             DFN2PrepostConfig cfg;
-            DFN2PrepostMemReq r;
-            memset(&r, 0, sizeof r);
+            size_t r;
             if (config_for(&a, &cfg) != 0) { printf("req nocfg\n"); continue; }
-            st = dfn2_prepost_get_mem_size(&cfg, &r);
-            printf("req %d %llu %08x\n", st, (unsigned long long)r.bytes,
-                   (unsigned)r.build_flags_hash);
-        } else if (!strcmp(verb, "initex")) {
-            /* initex <grid A> <grid B>: a MemReq made for A offered for a pool built for B */
-            DFN2PrepostConfig ca, cb;
-            DFN2PrepostMemReq ra, rb, bad;
-            size_t bytes;
-            void *pool;
-            int own, cross, tampered = 0;
-            if (read_grid(line + strlen(verb) + 1 + used, &b, &used2) != 0) {
-                printf("initex badgrid2\n");
-                continue;
-            }
-            if (config_for(&a, &ca) != 0 || config_for(&b, &cb) != 0 ||
-                dfn2_prepost_get_mem_size(&ca, &ra) != 0 ||
-                dfn2_prepost_get_mem_size(&cb, &rb) != 0) {
-                printf("initex nosize\n");
-                continue;
-            }
-            bytes = (size_t)rb.bytes;
-            pool = aligned_alloc(16, bytes + 16);
-            own = accepted(pool, bytes, &cb, &rb);
-            cross = accepted(pool, bytes, &cb, &ra);
-            /* every field of the MemReq is compared: a copy with one field changed is refused */
-            bad = rb; bad.build_flags_hash ^= 1u; tampered += !accepted(pool, bytes, &cb, &bad);
-            bad = rb; bad.bytes += 16u; tampered += !accepted(pool, bytes + 16u, &cb, &bad);
-            bad = rb; bad.reserved0 ^= 1u; tampered += !accepted(pool, bytes, &cb, &bad);
-            bad = rb; bad.layout_version += 1u; tampered += !accepted(pool, bytes, &cb, &bad);
-            bad = rb; bad.descriptor_version += 1u; tampered += !accepted(pool, bytes, &cb, &bad);
-            bad = rb; bad.alignment *= 2u; tampered += !accepted(pool, bytes, &cb, &bad);
-            printf("initex %d %d %d\n", own, cross, tampered);
-            free(pool);
+            r = dfn2_prepost_get_mem_size(&cfg);
+            printf("req %d %llu\n", r ? 0 : -1, (unsigned long long)r);
         } else if (!strcmp(verb, "runframe") || !strcmp(verb, "runnull")) {
             /* runframe <grid A> <grid B>: a host for B with one open frame is driven with the
              * descriptor of A (runnull: no descriptor) */
@@ -497,8 +451,7 @@ int main(void) {
             printf("desc %d %d %d\n", rc, dfn2_model_io_descriptor_validate(&a, &d),
                    dfn2_model_io_descriptor_validate(&b, &d));
         } else if (!strcmp(verb, "descfield")) {
-            /* descfield <grid>: every one of the 18 int fields changed by one; the 12 external
-             * ones are refused, the 6 interior ones (caller-filled bookkeeping) are not read */
+            /* descfield <grid>: every one of the 12 int fields changed by one; each is refused */
             DFN2ModelIoDescriptor d;
             int words[sizeof(DFN2ModelIoDescriptor) / sizeof(int)], k, refused = 0;
             dfn2_model_io_descriptor_default(&a, &d);
@@ -523,7 +476,7 @@ int main(void) {
              * are the right size for the unedited grid, so the grid is what is refused */
             DFN2PrepostConfig cfg;
             DFN2ModelIoDescriptor d;
-            DFN2ModelIOState io;
+            DFN2ModelIoState io;
             DFN2State dsp;
             DFN2Grid edited = a;
             size_t state_bytes = dfn2_state_mem_size(&a), io_bytes = dfn2_model_io_mem_size(&a);
@@ -539,45 +492,43 @@ int main(void) {
             free(io_block);
         } else if (!strcmp(verb, "reg")) {
             /* reg <grid>  <bits>: bit 0 = h_gru pointer, 1 = h_gru count, 2 = pathway pointer, 3 = pathway count.
-             * Prints: the get_mem_size status, init, create, clean (a refusal changed neither the request,
-             * the pool nor the state; an acceptance kept the pool size and identity), works (generation 1, each
+             * Prints: the get_mem_size status, init, create, clean (a refusal changed neither the
+             * pool nor the state; an acceptance kept the pool size and identity), works (generation 1, each
              * tensor zeroed exactly when registered, the views, a frame that commits). */
             DFN2PrepostConfig good, cfg;
-            DFN2PrepostMemReq base, req, untouched;
+            size_t base, req;
             DFN2Prepost *p, *made;
             unsigned int bits = 0;
             int status, clean, works = 0;
             size_t bytes;
             unsigned char *pool, *copy;
             if (sscanf(line + strlen(verb) + 1 + used, "%u", &bits) != 1 || bits > 15u ||
-                config_for(&a, &good) != 0 || dfn2_prepost_get_mem_size(&good, &base) != 0) {
+                config_for(&a, &good) != 0 || (base = dfn2_prepost_get_mem_size(&good)) == 0u) {
                 printf("reg badargs\n");
                 continue;
             }
-            bytes = (size_t)base.bytes;
+            bytes = base;
             pool = aligned_alloc(16, (bytes + 15u) / 16u * 16u);
             copy = malloc(bytes);
             cfg = good;
-            cfg.gru_hidden = (bits & 1u) ? s_gru : NULL;
-            cfg.gru_hidden_elements = (bits & 2u) ? GRU_N : 0u;
+            cfg.h_gru = (bits & 1u) ? s_gru : NULL;
+            cfg.h_gru_elements = (bits & 2u) ? GRU_N : 0u;
             cfg.df_convp_history = (bits & 4u) ? s_convp : NULL;
             cfg.df_convp_history_elements = (bits & 8u) ? CONVP_N : 0u;
-            memset(&untouched, 0xa5, sizeof untouched);
-            req = untouched;
             state_fill(7.0f);
             memset(pool, 0xa5, bytes);
             memcpy(copy, pool, bytes);
-            status = dfn2_prepost_get_mem_size(&cfg, &req);
+            req = dfn2_prepost_get_mem_size(&cfg);
+            status = req ? 0 : -1;
             p = dfn2_life_init(pool, bytes, &cfg);
             if (p) {
                 const int gru_in = (bits & 3u) == 3u, convp_in = (bits >> 2) == 3u;
-                clean = status == 0 && req.bytes == base.bytes && req.build_flags_hash == base.build_flags_hash;
+                clean = status == 0 && req == base;
                 works = dfn2_prepost_state_generation(p) == 1u && gru_is(gru_in ? 0.0f : 7.0f) &&
                        convp_is(convp_in ? 0.0f : 7.0f) &&
                        frame_commits(p, gru_in ? s_gru : NULL, convp_in ? s_convp : NULL);
             } else {
-                clean = status == -1 && memcmp(&req, &untouched, sizeof req) == 0 &&
-                        memcmp(pool, copy, bytes) == 0 && state_all(7.0f);
+                clean = status == -1 && memcmp(pool, copy, bytes) == 0 && state_all(7.0f);
             }
             made = dfn2_life_create(&cfg);
             printf("reg %u %d %d %d %d %d\n", bits, status, p != NULL, made != NULL, clean, works);
@@ -597,7 +548,7 @@ int main(void) {
                 unsigned char tail[32];
             } foreign, foreign_ref;
             DFN2PrepostConfig board, reg;
-            DFN2PrepostMemReq req;
+            size_t req;
             DFN2PrepostInputs in;
             DFN2PrepostOutputs out;
             DFN2ModelIoDescriptor desc;
@@ -617,25 +568,25 @@ int main(void) {
             board.erb_inv = inv;
             reg = board;
             register_state(&reg);
-            if (dfn2_prepost_get_mem_size(&board, &req) != 0 || !(pool = aligned_alloc(16, (size_t)req.bytes))) {
+            if ((req = dfn2_prepost_get_mem_size(&board)) == 0u || !(pool = aligned_alloc(16, req))) {
                 printf("board nosize\n");
                 continue;
             }
-            dfn2_life_init(pool, (size_t)req.bytes, &reg);
+            dfn2_life_init(pool, req, &reg);
             state_fill(5.0f);
             memset(&foreign, 0x5a, sizeof foreign);
             memset(foreign.head, 0xa5, sizeof foreign.head);
             memset(foreign.tail, 0xa5, sizeof foreign.tail);
             memcpy(&foreign_ref, &foreign, sizeof foreign);
-            p = dfn2_life_init(pool, (size_t)req.bytes, &board);
+            p = dfn2_life_init(pool, req, &board);
             g[0] = dfn2_prepost_state_generation(p);
             to_ready(p);
             dfn2_life_frame_open(p, &in, &out);
-            views = in.gru_hidden == NULL && in.gru_hidden_elements == 0u && out.gru_hidden_next == NULL &&
-                    out.gru_hidden_elements == 0u;
+            views = in.h_gru == NULL && in.h_gru_elements == 0u && out.h_gru_out == NULL &&
+                    out.h_gru_elements == 0u;
 #if !DFN2_TEST_MASK_ONLY
-            views = views && in.df_convp_window == NULL && in.df_convp_window_elements == 0u &&
-                    out.df_convp_window_next == NULL && out.df_convp_window_elements == 0u;
+            views = views && in.df_convp_history == NULL && in.df_convp_history_elements == 0u &&
+                    out.df_convp_history_out == NULL && out.df_convp_history_elements == 0u;
 #endif
             infer_ok(NULL, &in, &out);
             commit_rc = dfn2_life_frame_finish(p);
@@ -681,61 +632,6 @@ int main(void) {
             printf("board %u %d %u %u %u %u %u %u %u %u %u %d %d\n", g[0], views, g[1], g[2], g[3], g[4], g[5],
                    g[6], g[7], g[8], g[9], statuses, guard);
             free(pool);
-        } else if (!strcmp(verb, "stale")) {
-            /* stale <grid A>  <grid B>: a live instance of B holds the pool; A's config is offered B's MemReq, a
-             * forged copy of it (A's size and alignment, so the identity alone differs), B's config is offered A's,
-             * and A's config is offered A's own MemReq with each compared field changed. Prints the refusals out
-             * of 9, whether the pool and the registered state are byte-identical afterwards, whether the B
-             * instance still reports its grid, and whether A's own MemReq then starts an instance that commits. */
-            DFN2PrepostConfig ca, cb;
-            DFN2PrepostMemReq ra, rb, bad;
-            DFN2Prepost *live;
-            size_t most;
-            unsigned char *pool, *copy;
-            int refused = 0, untouched, alive, field, control;
-            if (read_grid(line + strlen(verb) + 1 + used, &b, &used2) != 0 || config_for(&a, &ca) != 0 ||
-                config_for(&b, &cb) != 0 || dfn2_prepost_get_mem_size(&ca, &ra) != 0 ||
-                dfn2_prepost_get_mem_size(&cb, &rb) != 0) {
-                printf("stale nosize\n");
-                continue;
-            }
-            register_state(&ca);
-            register_state(&cb);
-            most = (size_t)(ra.bytes > rb.bytes ? ra.bytes : rb.bytes);
-            most = (most + 15u) / 16u * 16u;
-            pool = aligned_alloc(16, most);
-            copy = malloc(most);
-            memset(pool, 0xa5, most);
-            fill_tables(&b);   /* ca and cb share the table arrays: each instance is built over its own grid's tables */
-            live = dfn2_life_init_ex(pool, most, &cb, &rb);
-            state_fill(7.0f);
-            memcpy(copy, pool, most);
-            refused += !accepted(pool, most, &ca, &rb);
-            bad = rb;
-            bad.bytes = ra.bytes;
-            bad.alignment = ra.alignment;
-            refused += !accepted(pool, most, &ca, &bad);
-            refused += !accepted(pool, most, &cb, &ra);
-            for (field = 0; field < 6; ++field) {
-                bad = ra;
-                switch (field) {
-                case 0: bad.descriptor_version += 1u; break;
-                case 1: bad.layout_version += 1u; break;
-                case 2: bad.reserved0 = 1u; break;
-                case 3: bad.build_flags_hash ^= 1u; break;
-                case 4: bad.alignment *= 2u; break;
-                default: bad.bytes += 1u; break;
-                }
-                refused += !accepted(pool, most, &ca, &bad);
-            }
-            untouched = memcmp(pool, copy, most) == 0 && state_all(7.0f);
-            alive = live != NULL;
-            fill_tables(&a);
-            live = dfn2_life_init_ex(pool, most, &ca, &ra);
-            control = live != NULL && registered_zero() && frame_commits(live, s_gru, s_convp);
-            printf("stale %d %d %d %d\n", refused, untouched, alive, control);
-            free(pool);
-            free(copy);
         }
     }
     return 0;
@@ -748,7 +644,7 @@ def _pool_main():
     return _POOL_MAIN.replace('@ORDER@', '%d.0f' % values['df_order'])
 
 
-_PARSE_REQ = re.compile(r'req (-?\d+) (\d+) ([0-9a-f]{8})')
+_PARSE_REQ = re.compile(r'req (-?\d+) (\d+)')
 
 # The shipped grid: 48 kHz, 1024-point frames, 32 ERB bands, 96 deep-filter bins, lookahead 1/1.
 _SHIPPED = (48000, 1024, 32, 96, 1, 1)
@@ -781,10 +677,10 @@ class _Pool:
         return text
 
     def req(self, grid, overrides=None):
-        status, size, digest = _PARSE_REQ.fullmatch(
+        status, size = _PARSE_REQ.fullmatch(
             self.run(['req ' + self.grid_text(grid, overrides)])[0]).groups()
         assert status == '0', (grid, status)
-        return int(size), digest
+        return int(size)
 
 
 @pytest.fixture(scope='module')
@@ -795,55 +691,36 @@ def pools(builds):
             for name, flags in CONFIGS.items()}
 
 
-def test_pool_identity_follows_the_grid_the_pair_and_the_variant(pools):
+def test_pool_bytes_follow_the_grid_and_the_model(pools):
     full, mask = pools['full'], pools['mask']
     shipped = full.req(_SHIPPED)
     assert full.req(_SHIPPED) == shipped, 'get_mem_size is a pure function of the config'
-    # Another grid, another identity: bytes follow the frame size, the hash follows everything.
-    grids = [(32000, 512, 28, 96, 1, 1), (16000, 256, 24, 96, 1, 1),
-             (24000, 512, 24, 96, 1, 1), (16000, 256, 24, 64, 1, 1)]
-    # One integer at a time from the 16 kHz grid. 16100 Hz rounds to the same alpha as 16000 Hz
-    # (0.992), so the sample rate is in the hash on its own and not through the alpha.
-    single = [(16100, 256, 24, 96, 1, 1), (16000, 512, 24, 96, 1, 1), (16000, 256, 28, 96, 1, 1),
-              (16000, 256, 24, 95, 1, 1), (16000, 256, 24, 96, 1, 0), (16000, 256, 24, 96, 0, 1)]
-    identities = [shipped] + [full.req(g) for g in grids + single]
-    assert len({i[1] for i in identities}) == len(identities), identities
-    assert len({i[0] for i in identities[:3]}) == 3, 'pool bytes follow the frame size'
-    # Another lookahead pair on the same integers: another hash.
-    pairs = [full.req((16000, 256, 24, 96, m, d)) for m, d in
-             [(1, 1), (0, 0), (2, 0), (0, 1), (1, 0), (2, 2), (0, 4)]]
-    assert len({p[1] for p in pairs}) == len(pairs), pairs
-    # Mask-only is another build: smaller, and another hash.
-    full_16, mask_16 = full.req((16000, 256, 24, 96, 1, 0)), mask.req((16000, 256, 24, 96, 1, 0))
-    assert mask_16[0] < full_16[0] and mask_16[1] != full_16[1]
-    full_48, mask_48 = full.req((48000, 1024, 32, 96, 1, 0)), mask.req((48000, 1024, 32, 96, 1, 0))
-    assert mask_48[0] < full_48[0] and mask_48[1] != full_48[1]
-    assert mask.req((16000, 256, 24, 96, 1, 0)) == mask_16 != mask.req((16000, 256, 24, 96, 0, 0))
-    # The order alone is in the hash (a model trained with another filter length). The seven
-    # feature-normaliser settings are fixed constants inside dfn2_grid.h now, not spec fields,
-    # so there is nothing left to vary there (dfn2_grid.h, dfn2_prepost.c's pp_build_hash()).
+    # Another grid, other bytes: the bytes follow the frame size. (The pool descriptor of the stream
+    # holds the identity: stream/ainr/dfn2/tests/lifecycle.c.)
+    sizes = [full.req(g) for g in [(32000, 512, 28, 96, 1, 1), (16000, 256, 24, 96, 1, 1), (24000, 512, 24, 96, 1, 1)]]
+    assert len({shipped, *sizes[:2]}) == 3, 'pool bytes follow the frame size'
+    # The lookahead pair does not change the pool.
+    pairs = [full.req((16000, 256, 24, 96, m, d)) for m, d in [(1, 1), (0, 0), (2, 0), (0, 1), (1, 0), (2, 2), (0, 4)]]
+    assert len(set(pairs)) == 1, pairs
+    # Mask-only is smaller.
+    assert mask.req((16000, 256, 24, 96, 1, 0)) < full.req((16000, 256, 24, 96, 1, 0))
+    assert mask.req((48000, 1024, 32, 96, 1, 0)) < full.req((48000, 1024, 32, 96, 1, 0))
+    assert mask.req((16000, 256, 24, 96, 1, 0)) > mask.req((16000, 256, 24, 96, 0, 0)), 'the noisy ring follows the lookahead'
     base_grid = (16000, 256, 24, 96, 1, 1)
     base = full.req(base_grid)
     assert full.req(base_grid, {}) == base
-    order = full.req(base_grid, {'df_order': 6})
-    assert order[1] != base[1], 'the order is not in the hash'
-    assert order[0] > base[0], 'a longer filter needs a bigger pool'
+    assert full.req(base_grid, {'df_order': 6}) > base, 'a longer filter needs a bigger pool'
 
 
 class _PoolMirror:
     """An independent Python mirror of the pool of the pre/post unit (dfn2_prepost_get_mem_size):
-    the byte count and the build-flags hash, derived from the layout rules alone -- the field
+    the byte count, derived from the layout rules alone -- the field
     lists of the four header structs under the platform's alignment rules, every array carved at
-    a 16-byte offset, FNV-1a-32 over the fields the library's header comment names -- as a
+    a 16-byte offset -- as a
     function of the grid, the model (``mask_only``: the header structs are the same for both models,
-    the deep-filter regions have 0 elements and are not carved) and the normaliser settings. It reads nothing from the
+    the deep-filter regions have 0 elements and are not carved). It reads nothing from the
     sources; the tests compare it with the C program on every row they use, so a change of the
-    layout or of the hash walk is made on purpose, in both places."""
-
-    LAYOUT_VERSION = {False: 8, True: 9}
-    CARVE_VERSION = 14
-    MODEL_INPUT_FRAMES = 3
-    FEATURE_VERSION = 'dfn2_libdf_wnorm_upstream_init_no_eps_v5'
+    layout is made on purpose, in both places."""
 
     def __init__(self, pointer_bytes=None):
         self.P = pointer_bytes or struct.calcsize('P')
@@ -874,7 +751,7 @@ class _PoolMirror:
         fields = [self._grid()] + ['ptr'] * 2 + ['ptr'] * 2         # erb matrices, normaliser states
         fields += ['ptr'] * 7                                        # deep-filter rings and source rows
         fields += ['ptr'] * 2 + ['ptr'] * 3 + ['ptr'] * 6            # noisy rings, scratch, ERB spans
-        fields += ['ptr', 'sizet', 'll', 'int', 'int']
+        fields += ['ptr', 'sizet', 'll']
         return self._struct_size(fields)[0]
 
     def _io_header(self):
@@ -883,10 +760,10 @@ class _PoolMirror:
         return self._struct_size(fields)[0]
 
     def _prepost_header(self):
-        fields = ['ptr', 'ptr', self._grid(), 'float', 'ptr', 'ptr'] + ['ptr'] * 2   # feat_erb, feat_spec
+        fields = ['ptr', 'ptr', self._grid(), 'float'] + ['ptr'] * 2   # feat_erb, feat_spec
         fields += ['ptr', 'ptr', 'ptr']                                         # head_erb_mask, head_coefs, head_alpha
         fields += ['ptr', 'ptr']                                                # skip_mask, skip_coefs
-        fields += ['ll', 'ptr']
+        fields += ['ll']
         return self._struct_size(fields)[0]
 
     def _carve(self, sizes):
@@ -927,66 +804,6 @@ class _PoolMirror:
             sizes += [4 * db * order * 2]
         return self._carve(sizes)
 
-    @staticmethod
-    def _f32(value):
-        return np.float32(value)
-
-    @classmethod
-    def _bits(cls, value):
-        return struct.unpack('<I', struct.pack('<f', float(cls._f32(value))))[0]
-
-    @staticmethod
-    def _fnv(h, value):
-        for i in range(4):
-            h ^= (value >> (8 * i)) & 0xFF
-            h = (h * 16777619) & 0xFFFFFFFF
-        return h
-
-    @staticmethod
-    def norm_alpha(sample_rate, hop, tau):
-        """train.py make_norm_alpha: three decimals, one more digit while the value reaches 1.0
-        (Python's round() on the exact double), as float32; the tau is the float32 the C library
-        holds."""
-        exact = math.exp(-(hop / sample_rate) / float(np.float32(tau)))
-        precision, alpha = 3, 1.0
-        while alpha >= 1.0:
-            alpha = round(exact, precision)
-            precision += 1
-        return np.float32(alpha)
-
-    # dfn2_grid.h's fixed-tau constants (DFN2_ERB_NORM_TAU_SEC, DFN2_SPEC_NORM_TAU_SEC): no
-    # longer spec fields, so the mirror hard-codes them like the library does.
-    ERB_NORM_TAU_SEC = 1.0
-    SPEC_NORM_TAU_SEC = 1.0
-
-    def build_hash(self, g):
-        """dfn2_prepost.c's pp_build_hash(): the grid's own fields plus the fixed-tau alphas and
-        the stft scale/unscale derived from n_fft -- the seven tau/init/scale settings are no
-        longer part of the hash at all (they are compile-time constants, identical for every
-        grid)."""
-        mask = g['mask']
-        erb_a = self.norm_alpha(g['sample_rate'], g['hop'], self.ERB_NORM_TAU_SEC)
-        spec_a = self.norm_alpha(g['sample_rate'], g['hop'], self.SPEC_NORM_TAU_SEC)
-        scale = np.float32(1.0) / np.sqrt(np.float32(g['n_fft']))
-        unscale = np.sqrt(np.float32(g['n_fft']))
-        history = 0 if mask else g['df_order'] - g['df_lookahead'] - 1
-        h = 2166136261
-        for v in (g['sample_rate'], g['n_fft'], g['hop'], g['n_bins'], g['n_erb'], g['df_bins'],
-                  g['df_order'], g['mask_lookahead'], g['df_lookahead'], history, g['ring'],
-                  g['frames'], g['input_frames'], 1 if mask else 0, self.LAYOUT_VERSION[mask],
-                  self.CARVE_VERSION, self.MODEL_INPUT_FRAMES):
-            h = self._fnv(h, v & 0xFFFFFFFF)
-        for ch in self.FEATURE_VERSION.encode():
-            h ^= ch
-            h = (h * 16777619) & 0xFFFFFFFF
-        for v in (erb_a, spec_a, scale, unscale):
-            h = self._fnv(h, self._bits(v))
-        if self.P == 4:                       # audiolib's ABI token on an ILP32 build
-            for ch in b'|abi:ilp32':
-                h ^= ch
-                h = (h * 16777619) & 0xFFFFFFFF
-        return h
-
 
 _MIRROR_ROWS = [
     ((48000, 1024, 32, 96, 1, 1), {}), ((16000, 256, 24, 96, 0, 0), {}),
@@ -999,8 +816,7 @@ _MIRROR_ROWS = [
 @pytest.mark.skipif(struct.calcsize('P') != 8, reason='the mirror is compared on 64-bit hosts')
 @pytest.mark.parametrize('pool_name', ['full', 'mask'])
 def test_pool_equals_the_independent_mirror(pools, pool_name):
-    """The pool bytes and the build-flags hash of the C library equal the Python mirror of the
-    layout rules, for the shipped grid and others and orders. The mirror holds the formula, so a
+    """The pool bytes of the C library equal the Python mirror of the layout rules, for the shipped grid and others and orders. The mirror holds the formula, so a
     deliberate layout change is made here as well as in the library."""
     mask = pool_name == 'mask'
     pool = pools[pool_name]
@@ -1009,43 +825,8 @@ def test_pool_equals_the_independent_mirror(pools, pool_name):
         grid = (*grid[:5], 0) if mask else grid
         values = {**dfn_pairs.dfn2_spec_values(), **overrides}
         g = _PoolMirror.derive(*grid, mask, order=values['df_order'])
-        size, digest = pool.req(grid, overrides)
-        assert (size, digest) == (mirror.pool_bytes(g), '%08x' % mirror.build_hash(g)), (
-            pool_name, grid, overrides, size, digest)
-
-
-@pytest.mark.parametrize('pool_name', ['full', 'mask'])
-def test_init_ex_refuses_a_memreq_of_another_grid_or_pair(pools, pool_name):
-    pool = pools[pool_name]
-    mask = pool_name == 'mask'
-    base = (16000, 256, 24, 96, 1, 0 if mask else 1)
-    others = [(32000, 512, 28, 96, 1, base[5]), (16000, 256, 24, 64, 1, base[5]),
-              (16000, 256, 28, 96, 1, base[5]), (24000, 256, 24, 96, 1, base[5]),
-              (16100, 256, 24, 96, 1, base[5]),           # same alphas, another sample rate
-              (16000, 256, 24, 96, 0, base[5]), (48000, 1024, 32, 96, 1, base[5])]
-    if not mask:
-        others += [(16000, 256, 24, 96, 1, 0), (16000, 256, 24, 96, 2, 2),
-                   (16000, 256, 24, 96, 0, 1)]
-    lines = ['initex %d %d %d %d %d %d  %d %d %d %d %d %d' % (*base, *base)]
-    lines += ['initex %d %d %d %d %d %d  %d %d %d %d %d %d' % (*other, *base)
-              for other in others]
-    lines += ['initex %d %d %d %d %d %d  %d %d %d %d %d %d' % (*base, *other)
-              for other in others]
-    results = pool.run(lines)
-    own, cross, tampered = map(int, results[0].split()[1:])
-    assert (own, cross, tampered) == (1, 1, 6), ('the control: its own MemReq is accepted '
-                                                  'and every changed field refused', results[0])
-    for other, line in zip(others + others, results[1:]):
-        own, cross, tampered = map(int, line.split()[1:])
-        assert (own, cross, tampered) == (1, 0, 6), (other, line)
-    # A MemReq of another order is refused as well (the order is not part of the mask-only
-    # model, which has nothing left to vary here: the seven feature-normaliser settings are
-    # fixed constants, not spec fields).
-    order = [] if mask else ['initex %s  %s' % (_Pool.grid_text(base, {'df_order': 6}),
-                                                _Pool.grid_text(base))]
-    for line in pool.run(order):
-        own, cross, tampered = map(int, line.split()[1:])
-        assert (own, cross, tampered) == (1, 0, 6), line
+        size = pool.req(grid, overrides)
+        assert size == mirror.pool_bytes(g), (pool_name, grid, overrides, size)
 
 
 @pytest.mark.parametrize('pool_name', ['full', 'mask'])
@@ -1076,7 +857,7 @@ def test_a_descriptor_of_one_grid_is_refused_by_the_host_of_another(pools, pool_
 
 
 # ---------------------------------------------------------------------------
-# the registered state, the board form and the stale-pool gate (full and mask-only, NEON and scalar)
+# the registered state and the board form (full and mask-only, NEON and scalar)
 # ---------------------------------------------------------------------------
 
 _STATE_KEYS = [(name, simd) for name in ('full', 'mask') for simd in SIMD_MODES]
@@ -1150,33 +931,6 @@ def test_board_form_moves_the_generation_as_documented(state_pool):
         assert line.split() == want, (variant, grid, line)
 
 
-def _stale_neighbours(mask):
-    """Grids that differ from the 16 kHz base in one value (and the mask-only / full pairs), as spec text."""
-    pair = (1, 0) if mask else (1, 1)
-    base = (16000, 256, 24, 96, *pair)
-    others = [(32000, 512, 28, 96, *pair), (16000, 256, 24, 64, *pair), (16000, 256, 28, 96, *pair),
-              (24000, 256, 24, 96, *pair), (16100, 256, 24, 96, *pair), (16000, 256, 24, 96, 0, pair[1]),
-              (48000, 1024, 32, 96, *pair)]
-    if not mask:
-        others += [(16000, 256, 24, 96, 1, 0), (16000, 256, 24, 96, 2, 2), (16000, 256, 24, 96, 0, 1)]
-    texts = [_Pool.grid_text(other) for other in others]
-    if not mask:
-        texts.append(_Pool.grid_text(base, {'df_order': 6}))
-    return _Pool.grid_text(base), texts
-
-
-def test_a_refused_stale_pool_changes_nothing(state_pool):
-    """init_ex() refuses a pool made for another grid, pair or order, or described by a MemReq that differs in
-    any compared field, before it writes anything: the pool (a live instance of the other grid) and the
-    registered buffers are byte-identical afterwards, the other instance still reports its grid, and the
-    matching MemReq then starts an instance that runs a frame."""
-    variant, pool = state_pool
-    base, others = _stale_neighbours(variant == 'mask')
-    results = pool.run(['stale %s  %s' % (base, other) for other in others])
-    for other, line in zip(others, results):
-        assert line.split() == ['stale', '9', '1', '1', '1'], (variant, other, line)
-
-
 @pytest.mark.parametrize('pool_name', ['full', 'mask'])
 def test_the_default_descriptor_round_trips_through_its_own_grid_only(pools, pool_name):
     pool = pools[pool_name]
@@ -1195,12 +949,10 @@ def test_the_default_descriptor_round_trips_through_its_own_grid_only(pools, poo
             rc, same, other = map(int, next(results).split()[1:])
             assert rc == 0 and same == 0, (a, rc, same)
             assert other == (0 if a == b else -1), (a, b, other)
-    # The 12 external fields of the 18 are compared: a descriptor changed in one is refused. The
-    # other 6 (GRU layers and width, encoder channels, pathway window) are caller-filled
-    # bookkeeping the library does not read.
+    # All 12 fields are compared: a descriptor changed in one is refused.
     for line in pool.run(['descfield %d %d %d %d %d %d' % g for g in grids]):
         count, refused, plain = map(int, line.split()[1:])
-        assert (count, refused, plain) == (18, 12, 0), line
+        assert (count, refused, plain) == (12, 12, 0), line
 
 
 @pytest.mark.parametrize('pool_name', ['full', 'mask'])
@@ -1274,7 +1026,7 @@ def _grid_macro_uses(directory):
 
 def test_the_library_defines_and_uses_no_grid_macro():
     assert sorted(p.name for p in DFN2_C_DIR.glob('dfn2_*.[ch]')) == [
-        'dfn2_grid.h', 'dfn2_model_io.c', 'dfn2_model_io.h', 'dfn2_model_io_priv.h',
+        'dfn2_grid.c', 'dfn2_grid.h', 'dfn2_model_io.c', 'dfn2_model_io.h',
         'dfn2_prepost.c', 'dfn2_prepost.h', 'dfn2_process.c', 'dfn2_process.h']
     assert _grid_macro_uses(DFN2_C_DIR) == []
 

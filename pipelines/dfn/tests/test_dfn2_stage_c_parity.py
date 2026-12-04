@@ -55,7 +55,7 @@ void *stage_parity_create(const float *fwd, const float *inv, int df_order) {
     void *block;
     size_t bytes;
     spec.df_order = df_order;
-    if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) return NULL;
+    if (dfn2_grid_make(&spec, &grid) != DFN2_GRID_OK) return NULL;
     bytes = dfn2_state_mem_size(&grid);
     block = bytes ? aligned_alloc(16, bytes) : NULL;
     state = (DFN2State *)calloc(1, sizeof(*state));
@@ -110,7 +110,7 @@ def assets(pair, tmp_path_factory):
 @pytest.fixture(scope='module')
 def c_lib(pair, tmp_path_factory):
     lib = build_shim(tmp_path_factory.mktemp('dfn2_stage_c_parity'), 'shim', _SHIM,
-                     extra_sources=[DFN / 'dfn2_process.c'],
+                     extra_sources=[DFN / 'dfn2_grid.c', DFN / 'dfn2_process.c'],
                      extra_includes=[DFN, ROOT / 'pipelines' / 'dfn' / 'tests'],
                      defines=pair_defines(pair))
     fp = ctypes.POINTER(ctypes.c_float)

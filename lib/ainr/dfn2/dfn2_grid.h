@@ -104,7 +104,7 @@ enum {
  *   mask_lookahead in [0, 2]; df_lookahead in [0, df_order - 1], 0 with mask_only
  *   frames_per_call in [1, 64]
  *   both normaliser alphas (fixed tau, this grid's hop rate) strictly in (0, 1) */
-int dfn2_grid_make(DFN2Grid *grid, const DFN2GridSpec *spec);
+int dfn2_grid_make(const DFN2GridSpec *spec, DFN2Grid *grid);
 
 /* The same checks on an existing grid, plus every derived field must equal what dfn2_grid_make()
  * derives (hand-edited hop, ring or alpha: refused). Run by every entry point on a grid. */

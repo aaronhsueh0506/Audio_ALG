@@ -1,4 +1,4 @@
-/* cfg->model_id picks the model at run time, every model in one archive. AINR_MODEL_ID_NONE and an unknown id are refused
+/* cfg->model_id picks the model at run time, every model in one archive. 0 and an unknown id are refused
  * with AINR_ERR_MODEL_ID by every entry of both families before the grid or hop_in is read (req untouched, info zeroed,
  * *ctx NULL). Each model resolves {sr, fft, hop_in} against its own grids: at the N of the graph table's rows sized,
  * initialised and given that row as the graph (every port, the model id echoed, the ERB size, the queue); every other N in
@@ -12,12 +12,11 @@
 
 #include "ainr.h"
 #include "ainr_test_fixture.h"
+#include "stream_test.h"
 #include "dfn2_grids.h"
 #include "graph_io_dfn2.h"
 #include "../../common/tests/stream_test_work.h"
 
-static int g_fail;
-#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); ++g_fail; } } while (0)
 
 static AinrConfig cfg_of(int model_id, int sr, int fft, int hop_in) {
     AinrConfig c = {0};
@@ -136,6 +135,30 @@ static void check_grid(int model_id, const GridWant *g, const GraphIoRow *rows, 
     CHECK(rc == AINR_ERR_FRAMES_PER_CALL, "model %d %d Hz N 65: rc=%d, want AINR_ERR_FRAMES_PER_CALL", model_id, g->sr, rc);
 }
 
+/* The status values and texts are the shared contract of the AI products. */
+static void test_status_table(void)
+{
+    static const struct { int code; const char *text; } T[] = {
+        { AINR_OK, "ok" }, { AINR_ERR_NULL, "NULL argument" },
+        { AINR_ERR_MODEL_ID, "model id is NONE or not a model of this library" },
+        { AINR_ERR_GRID, "no grid of the model at (sr, fft)" },
+        { AINR_ERR_IN_HOP, "hop_in is not a positive multiple of the model hop" },
+        { AINR_ERR_FRAMES_PER_CALL, "frames per call beyond the model's maximum" },
+        { AINR_ERR_POOL, "pool too small or misaligned" },
+        { AINR_ERR_SEQUENCE, "preprocess and postprocess not called in pairs" },
+        { AINR_ERR_NONFINITE_INPUT, "non-finite or out-of-range input" },
+        { AINR_ERR_NO_GRAPH, "no graph of the model at (sr, fft, N)" },
+        { AINR_ERR_ERB_TABLES, "ERB tables missing, of another size or invalid" },
+    };
+    static const int V[] = { 0, -1, -2, -3, -4, -5, -6, -7, -10, -11, -12 };
+    size_t i;
+    for (i = 0; i < sizeof T / sizeof T[0]; ++i) {
+        CHECK(T[i].code == V[i], "status %zu has value %d, want %d", i, T[i].code, V[i]);
+        CHECK(strcmp(ainr_status_text(T[i].code), T[i].text) == 0, "status %d text \"%s\"", T[i].code, ainr_status_text(T[i].code));
+    }
+    CHECK(strcmp(ainr_status_text(-99), "unknown status") == 0, "unknown status text");
+}
+
 int main(void) {
     static const GridWant full[] = { { 16000, 256, 0 }, { 48000, 1024, 2 } };
     static const GridWant l0[] = { { 16000, 256, 0 }, { 32000, 512, 0 }, { 48000, 1024, 0 } };
@@ -143,7 +166,7 @@ int main(void) {
     AinrConfig c;
     size_t i;
 
-    expect_model_refused(AINR_MODEL_ID_NONE, "model NONE");
+    expect_model_refused(0, "model NONE");
     expect_model_refused(999, "model 999");
     expect_model_refused(-1, "model -1");
 
@@ -159,9 +182,7 @@ int main(void) {
     expect_refused(&c, AINR_ERR_GRID, "mask_lookahead 0 model: 44.1 kHz");
     c = cfg_of(AINR_MODEL_ID_LITE, 16000, 256, 128);
     expect_refused(&c, AINR_ERR_GRID, "lite: a grid of another model");
-    CHECK(strcmp(ainr_status_text(AINR_ERR_MODEL_ID), "unknown ainr status") != 0, "MODEL_ID has a text");
+    test_status_table();
 
-    if (g_fail) { printf("test_ainr_model_id: FAIL\n"); return 1; }
-    printf("test_ainr_model_id: PASS (NONE/unknown refused first; full, full_l0 and lite resolve their grids from one archive)\n");
-    return 0;
+    return stream_test_summary("test_ainr_model_id", NULL, "0/unknown refused first; full, full_l0 and lite resolve their grids from one archive");
 }

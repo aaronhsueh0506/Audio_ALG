@@ -1,4 +1,4 @@
-/* The packet entries (N > 1, mask_lookahead 0) against N one-frame hops of one stateful stand-in accelerator (head i from window
+/* Calls of N > 1 frames (mask_lookahead 0) against N one-frame hops of one stateful stand-in accelerator (head i from window
  * slice i, state carried): PCM and spectrum output equal hop for hop, bit for bit, through a failed run, a non-finite head and a reset
  * on packet boundaries, with N times fewer jobs; a stand-in on the wrong slice must differ. Four grids, 16 to 48 kHz; the PCM
  * entries also with the input high-pass on. */
@@ -11,6 +11,7 @@
 
 #include "dfn2_stream.h"
 #include "erb_fixture.h"
+#include "stream_test.h"
 
 #define STATE_N 8
 #define PACKETS 24
@@ -26,10 +27,7 @@ static const Row ROWS[] = {
     { 32000, 512, 28, 0, 4 },
 };
 
-static int g_fail;
 static int g_hpf;   /* the PCM streams run with the input high-pass */
-#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); \
-                                       fprintf(stderr, "\n"); ++g_fail; } } while (0)
 
 typedef struct Device {
     float state[STATE_N];
@@ -55,7 +53,7 @@ static int device_run(Device *dev, const DFN2HopIO *io, const DFN2Grid *g, int m
     ++dev->jobs;
     for (i = 0; i < frames; ++i) {
         const int at = (i + dev->slice_shift) % frames;
-        const float *w = io->inputs.erb_window + (size_t)at * (size_t)n_erb;   /* slice at: three frames */
+        const float *w = io->inputs.erb + (size_t)at * (size_t)n_erb;   /* slice at: three frames */
         float m = 0.0f;
         for (e = 0; e < 3 * n_erb; ++e) m += w[e];
         m /= (float)(3 * n_erb);
@@ -119,7 +117,7 @@ static void input_spec(float *re, float *im, float *ar, float *ai, int n, int fi
 static int run(const DFN2Grid *g, const float *fwd, const float *inv, int block, int freq, int slice_shift, Out *out) {
     const int N = g->frames_per_call, hop = g->hop, nb = g->n_bins;
     DFN2StreamConfig cfg;
-    DFN2StreamMemReq req;
+    StreamPoolDesc req;
     DFN2Stream *s;
     void *pool = NULL;
     Device dev;
@@ -146,10 +144,10 @@ static int run(const DFN2Grid *g, const float *fwd, const float *inv, int block,
         spec.mask_lookahead = g->mask_lookahead;
         spec.frames_per_call = 1;
         dfn2_test_spec_model(&spec, g->df_lookahead);
-        if (dfn2_grid_make(&cfg.grid, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid\n"); exit(2); }
+        if (dfn2_grid_make(&spec, &cfg.grid) != DFN2_GRID_OK) { fprintf(stderr, "grid\n"); exit(2); }
     }
     if (dfn2_stream_get_mem_size(&cfg, &req) != 0 || posix_memalign(&pool, req.alignment, (size_t)req.bytes) != 0) exit(2);
-    s = dfn2_stream_init_ex(&cfg, pool, (size_t)req.bytes, &req);
+    s = dfn2_stream_init(&cfg, pool, (size_t)req.bytes, &req);
     if (!s) { fprintf(stderr, "init\n"); exit(2); }
 
     out->pcm = freq ? NULL : (int16_t *)calloc((size_t)hop * (size_t)N * PACKETS, sizeof(int16_t));
@@ -164,22 +162,23 @@ static int run(const DFN2Grid *g, const float *fwd, const float *inv, int block,
             int rc = 0, valid = 0;
             if (freq) {
                 input_spec(re, im, ar, ai, N, pk * N, nb);
-                CHECK(dfn2_stream_pre_process_packet_freq_dual(s, re, im, ar, ai, &io) == 1, "pre packet %d", pk);
+                CHECK(dfn2_stream_pre_process_freq(s, re, im, ar, ai, &io) == 1, "pre packet %d", pk);
             } else {
                 input_pcm(pcm_in, N, pk * N, hop);
-                CHECK(dfn2_stream_pre_process_packet(s, pcm_in, &io) == 1, "pre packet %d", pk);
+                CHECK(dfn2_stream_pre_process(s, pcm_in, &io) == 1, "pre packet %d", pk);
             }
             CHECK(io.action == STREAM_WORK_SUBMIT, "packet %d has no job", pk);
             rc = device_run(&dev, &io, &cfg.grid, ev == 1 ? 1 : ev == 2 ? 2 : 0);
             if (freq) {
-                CHECK(dfn2_stream_post_process_packet_freq(s, rc, ore, oim, &valid) == 0, "post packet %d", pk);
+                CHECK(dfn2_stream_post_process_freq(s, rc, ore, oim) == 1, "post packet %d", pk);
+                valid = dfn2_stream_valid_frames(s);
                 for (i = 0; i < N; ++i) {
                     memcpy(out->spec + (size_t)(pk * N + i) * 2u * (size_t)nb, ore + (size_t)i * (size_t)nb, (size_t)nb * sizeof(float));
                     memcpy(out->spec + ((size_t)(pk * N + i) * 2u + 1u) * (size_t)nb, oim + (size_t)i * (size_t)nb, (size_t)nb * sizeof(float));
                 }
             } else {
-                valid = dfn2_stream_post_process_packet(s, rc, out->pcm + (size_t)pk * (size_t)N * (size_t)hop);
-                CHECK(valid >= 0, "post packet %d", pk);
+                CHECK(dfn2_stream_post_process(s, rc, out->pcm + (size_t)pk * (size_t)N * (size_t)hop) == 1, "post packet %d", pk);
+                valid = dfn2_stream_valid_frames(s);
             }
             out->valid_hops += valid;
         } else {
@@ -189,19 +188,20 @@ static int run(const DFN2Grid *g, const float *fwd, const float *inv, int block,
                 const int h = pk * N + i;
                 if (freq) {
                     input_spec(re, im, ar, ai, 1, h, nb);
-                    CHECK(dfn2_stream_pre_process_freq_dual(s, re, im, ar, ai, &io) == 1, "pre hop %d", h);
+                    CHECK(dfn2_stream_pre_process_freq(s, re, im, ar, ai, &io) == 1, "pre hop %d", h);
                 } else {
                     input_pcm(pcm_in, 1, h, hop);
                     CHECK(dfn2_stream_pre_process(s, pcm_in, &io) == 1, "pre hop %d", h);
                 }
                 if (io.action == STREAM_WORK_SUBMIT) rc = device_run(&dev, &io, &cfg.grid, ev == 1 ? 1 : ev == 2 ? 2 : 0);
                 if (freq) {
-                    CHECK(dfn2_stream_post_process_freq(s, rc, ore, oim, &valid) == 0, "post hop %d", h);
+                    CHECK(dfn2_stream_post_process_freq(s, rc, ore, oim) == 1, "post hop %d", h);
+                    valid = dfn2_stream_valid_frames(s);
                     memcpy(out->spec + (size_t)h * 2u * (size_t)nb, ore, (size_t)nb * sizeof(float));
                     memcpy(out->spec + ((size_t)h * 2u + 1u) * (size_t)nb, oim, (size_t)nb * sizeof(float));
                 } else {
-                    valid = dfn2_stream_post_process(s, rc, out->pcm + (size_t)h * (size_t)hop);
-                    CHECK(valid >= 0, "post hop %d", h);
+                    CHECK(dfn2_stream_post_process(s, rc, out->pcm + (size_t)h * (size_t)hop) == 1, "post hop %d", h);
+                    valid = dfn2_stream_valid_frames(s);
                 }
                 out->valid_hops += valid ? 1 : 0;
             }
@@ -230,7 +230,7 @@ static void run_row(const Row *r) {
 #endif
     dfn2_test_spec_model(&spec, r->df_lookahead);
     spec.frames_per_call = N;
-    if (dfn2_grid_make(&g, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid_make\n"); exit(2); }
+    if (dfn2_grid_make(&spec, &g) != DFN2_GRID_OK) { fprintf(stderr, "grid_make\n"); exit(2); }
     snprintf(label, sizeof label, "%d/%d D=%d N=%d", r->sr, r->fft, r->df_lookahead, N);
     nb = g.n_bins;
     fwd = (float *)malloc((size_t)nb * (size_t)g.n_erb * sizeof(float));
@@ -270,10 +270,9 @@ static void run_row(const Row *r) {
 }
 
 int main(void) {
+    char detail[48];
     size_t i;
     for (i = 0; i < sizeof ROWS / sizeof ROWS[0]; ++i) run_row(&ROWS[i]);
-    if (g_fail) { printf("packet_equiv: %d check(s) FAILED\n", g_fail); return 1; }
-    printf("packet_equiv: %d grids, PCM and spectrum, packet == N x one hop bit for bit -- PASS\n",
-           (int)(sizeof ROWS / sizeof ROWS[0]));
-    return 0;
+    snprintf(detail, sizeof detail, "%d grids, PCM and spectrum", (int)(sizeof ROWS / sizeof ROWS[0]));
+    return stream_test_summary("packet_equiv", DFN2_TEST_MASK_ONLY ? "mask_only" : "full", detail);
 }

@@ -156,7 +156,7 @@ static int test_dfn2_grid_contract(void)
 {
     const DFN2Grid* g = dfn2_test_grid();
     static DFN2State state;
-    static DFN2ModelIOState model_io;
+    static DFN2ModelIoState model_io;
     const size_t state_bytes = dfn2_state_mem_size(g);
     const size_t io_bytes = dfn2_model_io_mem_size(g);
     void* state_block = aligned_block(state_bytes);
@@ -209,15 +209,15 @@ static int test_dfn2_grid_contract(void)
     /* The band count and the lookahead range are refused by dfn2_grid_make. */
     spec_other = dfn2_test_grid_spec();
     spec_other.n_erb = DFN2_N_ERB + 1;
-    CHECK(dfn2_grid_make(&other, &spec_other) == DFN2_GRID_ERR_N_ERB,
+    CHECK(dfn2_grid_make(&spec_other, &other) == DFN2_GRID_ERR_N_ERB,
           "DFN2 grid refuses a band count the graph cannot take");
     spec_other = dfn2_test_grid_spec();
     spec_other.mask_lookahead = DFN2_GRID_MASK_LOOKAHEAD_MAX + 1;
-    CHECK(dfn2_grid_make(&other, &spec_other) == DFN2_GRID_ERR_MASK_LOOKAHEAD,
+    CHECK(dfn2_grid_make(&spec_other, &other) == DFN2_GRID_ERR_MASK_LOOKAHEAD,
           "DFN2 grid refuses a mask lookahead the graph cannot take");
     spec_other = dfn2_test_grid_spec();
     spec_other.df_lookahead = DFN2_DF_ORDER;
-    CHECK(dfn2_grid_make(&other, &spec_other) == DFN2_GRID_ERR_DF_LOOKAHEAD,
+    CHECK(dfn2_grid_make(&spec_other, &other) == DFN2_GRID_ERR_DF_LOOKAHEAD,
           "DFN2 grid refuses a deep-filter lookahead the order cannot take");
 
     /* The spec normaliser's two configured ends (dfn2_grid.h's fixed DFN2_SPEC_NORM_INIT_LO/
@@ -254,12 +254,12 @@ static int test_dfn2_grid_contract(void)
     spec_other = dfn2_test_grid_spec();
     spec_other.mask_lookahead = other_mask;
     spec_other.df_lookahead = 0;
-    CHECK(dfn2_grid_make(&other, &spec_other) == DFN2_GRID_OK &&
+    CHECK(dfn2_grid_make(&spec_other, &other) == DFN2_GRID_OK &&
           dfn2_model_io_descriptor_validate(&other, &descriptor) == -1,
           "DFN2 a descriptor of another mask lookahead is refused");
     spec_other = dfn2_test_grid_spec();
     spec_other.df_lookahead = other_df;
-    CHECK(dfn2_grid_make(&other, &spec_other) == DFN2_GRID_OK &&
+    CHECK(dfn2_grid_make(&spec_other, &other) == DFN2_GRID_OK &&
           dfn2_model_io_descriptor_validate(&other, &descriptor) == -1,
           "DFN2 a descriptor of another deep-filter lookahead is refused");
     descriptor.erb_bands += 4;
@@ -379,13 +379,13 @@ static int all_zero(const float* values, size_t count)
  * "nothing changed" check compares the carved block and both registered buffers
  * byte for byte, and a restore puts them back. */
 typedef struct IoSnapshot {
-    DFN2ModelIOState header;
+    DFN2ModelIoState header;
     void* block;
     float* gru;
     float* convp;
 } IoSnapshot;
 
-static int io_capture(IoSnapshot* snap, const DFN2ModelIOState* state, const float* gru,
+static int io_capture(IoSnapshot* snap, const DFN2ModelIoState* state, const float* gru,
                       const float* convp)
 {
     snap->header = *state;
@@ -395,7 +395,7 @@ static int io_capture(IoSnapshot* snap, const DFN2ModelIOState* state, const flo
     return snap->block != NULL && snap->gru != NULL && snap->convp != NULL;
 }
 
-static void io_restore(const IoSnapshot* snap, DFN2ModelIOState* state, float* gru,
+static void io_restore(const IoSnapshot* snap, DFN2ModelIoState* state, float* gru,
                        float* convp)
 {
     memcpy(state->block, snap->block, snap->header.block_bytes);
@@ -404,7 +404,7 @@ static void io_restore(const IoSnapshot* snap, DFN2ModelIOState* state, float* g
     *state = snap->header;
 }
 
-static int io_block_unchanged(const IoSnapshot* snap, const DFN2ModelIOState* state)
+static int io_block_unchanged(const IoSnapshot* snap, const DFN2ModelIoState* state)
 {
     return memcmp(state->block, snap->block, snap->header.block_bytes) == 0;
 }
@@ -426,7 +426,7 @@ static int test_dfn2_model_io(void)
     const size_t gru_n = DFN2_TEST_GRU_ELEMENTS;
     const size_t convp_n = DFN2_TEST_CONVP_ELEMENTS;
     const size_t block_bytes = dfn2_model_io_mem_size(grid);
-    static DFN2ModelIOState state;
+    static DFN2ModelIoState state;
     static float gru[DFN2_TEST_GRU_ELEMENTS];
     static float convp[DFN2_TEST_CONVP_ELEMENTS];
     IoSnapshot healthy;
@@ -460,12 +460,12 @@ static int test_dfn2_model_io(void)
                   (frame >= DFN2_MASK_LOOKAHEAD),
               "DFN2 model window warms up for the mask lookahead frames");
     }
-    CHECK(state.erb_window[0 * DFN2_N_ERB + 7] == 7.0f &&
-          state.erb_window[1 * DFN2_N_ERB + 7] == 107.0f &&
-          state.erb_window[2 * DFN2_N_ERB + 7] == 207.0f,
+    CHECK(state.erb[0 * DFN2_N_ERB + 7] == 7.0f &&
+          state.erb[1 * DFN2_N_ERB + 7] == 107.0f &&
+          state.erb[2 * DFN2_N_ERB + 7] == 207.0f,
           "DFN2 ERB model window keeps the last three pushed frames");
-    CHECK(state.spec_window[(1 * wf + 0) * DFN2_DF_BINS + 9] == 109.0f &&
-          state.spec_window[(1 * wf + 2) * DFN2_DF_BINS + 9] == 2109.0f,
+    CHECK(state.spec[(1 * wf + 0) * DFN2_DF_BINS + 9] == 109.0f &&
+          state.spec[(1 * wf + 2) * DFN2_DF_BINS + 9] == 2109.0f,
           "DFN2 complex model window preserves channel-major layout");
 
     /* The first complete window is [t-(2-L) .. t+L] for t = 0, L the mask
@@ -485,15 +485,19 @@ static int test_dfn2_model_io(void)
         int source = slot - (DFN2_MODEL_INPUT_FRAMES - 1 - DFN2_MASK_LOOKAHEAD);
         float want_erb = source >= 0 ? (float)(10 + source) : 0.0f;
         float want_spec = source >= 0 ? (float)(20 + source) : 0.0f;
-        CHECK(state.erb_window[slot * DFN2_N_ERB + 3] == want_erb &&
-              state.spec_window[(0 * wf + slot) * DFN2_DF_BINS + 5] == want_spec &&
-              state.spec_window[(1 * wf + slot) * DFN2_DF_BINS + 5] == want_spec,
+        CHECK(state.erb[slot * DFN2_N_ERB + 3] == want_erb &&
+              state.spec[(0 * wf + slot) * DFN2_DF_BINS + 5] == want_spec &&
+              state.spec[(1 * wf + slot) * DFN2_DF_BINS + 5] == want_spec,
               "DFN2 first window is [t-(2-L)..t+L] with zeros before the start");
     }
 
-    CHECK(state.gru_hidden == gru && state.gru_hidden_elements == gru_n &&
-          state.df_convp_window == convp && state.df_convp_window_elements == convp_n,
+    CHECK(state.h_gru == gru && state.h_gru_elements == gru_n &&
+          state.df_convp_history == convp && state.df_convp_history_elements == convp_n,
           "DFN2 the registered buffers are the graph tensors the host owns");
+    CHECK(dfn2_registration_check(0, gru, gru_n, convp, convp_n) == 0 &&
+          dfn2_registration_check(0, gru, SIZE_MAX / sizeof(float) + 1u, convp, convp_n) == -1 &&
+          dfn2_registration_check(0, gru, gru_n, convp, SIZE_MAX / sizeof(float) + 1u) == -1,
+          "DFN2 a registered count whose byte size overflows is refused");
 
     /* The accelerator writes the two recurrent arrays in place. */
     memset(gru, 0x3c, sizeof(gru));
@@ -508,32 +512,24 @@ static int test_dfn2_model_io(void)
         DFN2_TEST_GRU_HIDDEN - 1] = NAN;
     CHECK(dfn2_model_io_validate_state(&state) != 0,
           "DFN2 validate checks the second ERB stack layer");
-    CHECK(all_zero(gru, gru_n) && all_zero(convp, convp_n),
-          "DFN2 non-finite state zeroes both recurrent arrays");
-    CHECK(io_block_unchanged(&healthy, &state) &&
-          state.feature_frames_seen == healthy.header.feature_frames_seen,
-          "DFN2 state refusal leaves the feature windows and counter alone");
-    CHECK(dfn2_model_io_state_generation(&state) ==
-              healthy.header.state_generation + 1u,
-          "DFN2 a refused validation advances the state generation once");
+    CHECK(!all_zero(gru, gru_n) && !all_zero(convp, convp_n) &&
+          io_block_unchanged(&healthy, &state) &&
+          state.feature_frames_seen == healthy.header.feature_frames_seen &&
+          state.state_generation == healthy.header.state_generation,
+          "DFN2 a refused validation writes nothing");
+    dfn2_model_io_zero_recurrent(&state);
+    CHECK(all_zero(gru, gru_n) && all_zero(convp, convp_n) && io_block_unchanged(&healthy, &state) &&
+          state.feature_frames_seen == healthy.header.feature_frames_seen &&
+          dfn2_model_io_state_generation(&state) == healthy.header.state_generation + 1u,
+          "DFN2 zero_recurrent after a refusal zeroes both arrays and advances the generation once");
 
     io_restore(&healthy, &state, gru, convp);
     convp[convp_n - 1] = INFINITY;   /* last element of the packed run */
-    CHECK(dfn2_model_io_validate_state(&state) != 0 && all_zero(gru, gru_n),
-          "DFN2 refuses a non-finite pathway window and zeroes the batch");
+    CHECK(dfn2_model_io_validate_state(&state) != 0,
+          "DFN2 refuses a non-finite pathway window");
 
     CHECK(dfn2_model_io_validate_state(NULL) != 0,
           "DFN2 validate refuses a null state");
-    io_restore(&healthy, &state, gru, convp);
-    CHECK(dfn2_model_io_validate_arrays(NULL, gru_n, convp, convp_n) != 0 &&
-          dfn2_model_io_validate_arrays(gru, 0u, convp, convp_n) != 0 &&
-          dfn2_model_io_validate_arrays(gru, gru_n, NULL, convp_n) != 0 &&
-          io_block_unchanged(&healthy, &state) && io_buffers_unchanged(&healthy, gru, convp) &&
-          memcmp(&state, &healthy.header, sizeof(state)) == 0,
-          "DFN2 validate_arrays refuses a null array and touches nothing");
-    CHECK(dfn2_model_io_validate_arrays(gru, gru_n, convp, convp_n) == 0,
-          "DFN2 validate_arrays accepts finite arrays");
-
     /* reset and zero_recurrent each advance the generation exactly once. */
     io_restore(&healthy, &state, gru, convp);
     dfn2_model_io_zero_recurrent(&state);
@@ -542,7 +538,7 @@ static int test_dfn2_model_io(void)
           "DFN2 zero_recurrent clears the recurrent arrays and counts");
     io_restore(&healthy, &state, gru, convp);
     dfn2_model_io_reset(&state);
-    CHECK(all_zero(state.erb_window, (size_t)wf * DFN2_N_ERB) &&
+    CHECK(all_zero(state.erb, (size_t)wf * DFN2_N_ERB) &&
           all_zero(gru, gru_n) && all_zero(convp, convp_n) &&
           state.feature_frames_seen == 0u &&
           state.state_generation == healthy.header.state_generation + 1u,
@@ -565,12 +561,6 @@ static int test_dfn2_model_io(void)
     dfn2_model_io_zero_recurrent(&state);
     CHECK(dfn2_model_io_state_generation(&state) == 0u,
           "DFN2 zero_recurrent wraps the generation modulo 2^32");
-    io_restore(&healthy, &state, gru, convp);
-    state.state_generation = 0xffffffffu;
-    gru[0] = NAN;
-    CHECK(dfn2_model_io_validate_state(&state) != 0 &&
-          dfn2_model_io_state_generation(&state) == 0u,
-          "DFN2 a refused validation wraps the generation modulo 2^32");
     free(healthy.block);
     free(healthy.gru);
     free(healthy.convp);
@@ -596,6 +586,7 @@ static int test_dfn2(uint64_t* digest)
     float coefs[DFN2_DF_BINS][DFN2_DF_ORDER][2] = {{{0}}};
     float max_spectral_error = 0.0f;
     int valid_frames = 0;
+    const int lag_mask = grid->mask_lookahead, lag_df = grid->df_lookahead;
 
     dfn_test_build_erb();
     CHECK(ainr_test_hop_open(&hop_io, DFN2_N_FFT, dfn2_stft_scale(DFN2_N_FFT),
@@ -621,18 +612,17 @@ static int test_dfn2(uint64_t* digest)
         CHECK(all_finite(erb, DFN2_N_ERB), "DFN2 finite ERB features");
         CHECK(all_finite(feature_spec, 2 * DFN2_DF_BINS),
               "DFN2 finite complex features");
-        valid = dfn2_enhance_spectrum(&state, spec_re, spec_im, mask,
-                             &coefs[0][0][0], 1.0f,
-                             enhanced_re, enhanced_im);
-        /* The aligned entry emits from call DFN2_DF_LOOKAHEAD on: its target
-         * is that many frames behind the newest spectrum. */
-        CHECK(valid == (frame >= DFN2_DF_LOOKAHEAD),
-              "DFN2 aligned compose is valid from call DF_LOOKAHEAD on");
+        /* One current spectrum per call; the heads (here the same every frame) are those of frame
+         * frame - L, so the output is the frame L + D behind the newest. */
+        valid = dfn2_enhance_spectrum_stream(&state, spec_re, spec_im, frame >= lag_mask, mask,
+                                             &coefs[0][0][0], 1.0f, 0.0f, enhanced_re, enhanced_im, NULL);
+        CHECK(valid == (frame >= lag_mask + lag_df),
+              "DFN2 compose is valid from call MASK_LOOKAHEAD + DF_LOOKAHEAD on");
         valid_frames += valid;
         if (valid) {
-            /* The target is the spectrum DFN2_DF_LOOKAHEAD frames back. */
-            const float* previous_re = history_re[frame - DFN2_DF_LOOKAHEAD];
-            const float* previous_im = history_im[frame - DFN2_DF_LOOKAHEAD];
+            /* The target is the spectrum L + D frames back. */
+            const float* previous_re = history_re[frame - lag_mask - lag_df];
+            const float* previous_im = history_im[frame - lag_mask - lag_df];
             for (int k = 0; k < DFN2_N_BINS; ++k) {
                 float er = fabsf(enhanced_re[k] - previous_re[k]);
                 float ei = fabsf(enhanced_im[k] - previous_im[k]);
@@ -648,8 +638,8 @@ static int test_dfn2(uint64_t* digest)
             *digest = hash_bytes(*digest, output, sizeof(output));
         }
     }
-    CHECK(valid_frames == FRAMES - DFN2_DF_LOOKAHEAD,
-          "DFN2 aligned compose drops exactly DF_LOOKAHEAD warm-up frames");
+    CHECK(valid_frames == FRAMES - lag_mask - lag_df,
+          "DFN2 compose drops exactly MASK_LOOKAHEAD + DF_LOOKAHEAD warm-up frames");
     CHECK(max_spectral_error < 2e-6f,
           "DFN2 lookahead ring returns the target spectrum");
     ainr_test_hop_close(&hop_io);
@@ -1582,12 +1572,15 @@ static int test_dfn_erb_spans_exact(void)
             if (frame % 3 == 0) mask[frame % BANDS] = (frame & 1) ? INFINITY : NAN;
             if (frame % 7 == 2) mask[0] = -INFINITY;
             if (frame % 10 == 9) mask[BANDS - 1] = -0.0f;
-            (void)dfn2_enhance_spectrum(&st, re, im, mask, coefs, 0.5f, out_re, out_im);
-            memset(ref_gain, 0, sizeof(ref_gain));
-            for (int b = 0; b < BANDS; ++b)
-                for (int k = 0; k < BINS; ++k) ref_gain[k] += inv[b][k] * mask[b];
-            CHECK(memcmp(st.scratch_bin_gain, ref_gain, sizeof(ref_gain)) == 0,
-                  "DFN2 mask expansion over the nonzero spans equals the dense sum");
+            {   /* the heads of this call are used from call mask_lookahead on */
+                const int heads = frame >= grid->mask_lookahead;
+                (void)dfn2_enhance_spectrum_stream(&st, re, im, heads, mask, coefs, 0.5f, 0.0f, out_re, out_im, NULL);
+                memset(ref_gain, 0, sizeof(ref_gain));
+                for (int b = 0; b < BANDS; ++b)
+                    for (int k = 0; k < BINS; ++k) ref_gain[k] += inv[b][k] * mask[b];
+                CHECK(!heads || memcmp(st.scratch_bin_gain, ref_gain, sizeof(ref_gain)) == 0,
+                      "DFN2 mask expansion over the nonzero spans equals the dense sum");
+            }
         }
     }
 #undef BIN_AT
@@ -1637,7 +1630,7 @@ static int test_dfn2_state_evolution(uint64_t* digest)
     };
     /* The recurrent state is two host buffers registered with the model I/O state:
      * h_gru [ROWS][HIDDEN] and the pathway window [CH][K][BINS]. */
-    static DFN2ModelIOState state;
+    static DFN2ModelIoState state;
     static float gru_hidden[ROWS * HIDDEN];
     static float df_convp_window[CH * K * BINS];
     static float ref_gru[ROWS * HIDDEN];
@@ -1654,10 +1647,10 @@ static int test_dfn2_state_evolution(uint64_t* digest)
                              (size_t)ROWS * HIDDEN, df_convp_window,
                              (size_t)CH * K * BINS) == 0,
           "DFN2 model I/O state starts for the test grid");
-    CHECK(state.gru_hidden_elements == sizeof(ref_gru) / sizeof(float) &&
-          state.df_convp_window_elements == sizeof(ref_win) / sizeof(float) &&
-          state.gru_hidden_elements == DFN2_TEST_GRU_ELEMENTS &&
-          state.df_convp_window_elements == DFN2_TEST_CONVP_ELEMENTS,
+    CHECK(state.h_gru_elements == sizeof(ref_gru) / sizeof(float) &&
+          state.df_convp_history_elements == sizeof(ref_win) / sizeof(float) &&
+          state.h_gru_elements == DFN2_TEST_GRU_ELEMENTS &&
+          state.df_convp_history_elements == DFN2_TEST_CONVP_ELEMENTS,
           "DFN2 state arrays hold exactly the graph tensors");
     generation = dfn2_model_io_state_generation(&state);
     for (int hop = 0; hop < HOPS; ++hop) {
@@ -1694,6 +1687,7 @@ static int test_dfn2_state_evolution(uint64_t* digest)
         CHECK((dfn2_model_io_validate_state(&state) != 0) == expect_refusal,
               "DFN2 validate refuses exactly the non-finite hops");
         if (expect_refusal) {
+            dfn2_model_io_zero_recurrent(&state);   /* the caller zeroes after a refusal */
             ++zeroings;
             memset(ref_gru, 0, sizeof(ref_gru));
             memset(ref_win, 0, sizeof(ref_win));
@@ -1860,10 +1854,9 @@ static int pin_eq(const char* what, unsigned long long got, unsigned long long w
 }
 #define PIN(expr, want) pin_eq(#expr, (unsigned long long)(expr), (unsigned long long)(want))
 
-/* The memory descriptors are fixed-width PODs of a stable size, and every carve uses audiolib's 16-byte alignment. */
+/* The memory descriptor is a fixed-width POD of a stable size, and every carve uses audiolib's 16-byte alignment. */
 static int test_abi_pins(void)
 {
-    CHECK(PIN(sizeof(DFN2PrepostMemReq), 32), "DFN2PrepostMemReq must stay 32 bytes");
     CHECK(PIN(sizeof(GTCRNProcessMemReq), 32), "GTCRNProcessMemReq must stay 32 bytes");
     CHECK(PIN(DFN2_PREPOST_ALIGNMENT, 16) && PIN(ck_align16_size(1u), DFN2_PREPOST_ALIGNMENT),
           "DFN2_PREPOST_ALIGNMENT must be the shared 16-byte carve alignment (ck_align16_size)");
@@ -1872,12 +1865,11 @@ static int test_abi_pins(void)
     return 1;
 }
 
-/* DFN2ModelIoDescriptor is the 18-int, 72-byte struct an adapter was compiled against. Its twelve external fields
- * are the ones default() writes and validate() compares, the six interior ones are zero from default() and never
- * compared: a field added to the struct but to neither list changes the size or breaks the 12 / 6 split. */
+/* DFN2ModelIoDescriptor is the 12-int, 48-byte struct an adapter is compiled against; every field is written by default() and
+ * compared by validate(): a field added to the struct but not to the list changes the size or breaks the count. */
 static int test_dfn2_descriptor_layout(void)
 {
-    static const size_t external[] = {
+    static const size_t fields[] = {
         offsetof(DFN2ModelIoDescriptor, layout_version), offsetof(DFN2ModelIoDescriptor, sample_rate),
         offsetof(DFN2ModelIoDescriptor, fft_size), offsetof(DFN2ModelIoDescriptor, hop_size),
         offsetof(DFN2ModelIoDescriptor, spectrum_bins), offsetof(DFN2ModelIoDescriptor, erb_bands),
@@ -1885,36 +1877,21 @@ static int test_dfn2_descriptor_layout(void)
         offsetof(DFN2ModelIoDescriptor, mask_lookahead), offsetof(DFN2ModelIoDescriptor, df_lookahead),
         offsetof(DFN2ModelIoDescriptor, input_frames), offsetof(DFN2ModelIoDescriptor, state_tensor_count),
     };
-    static const size_t interior[] = {
-        offsetof(DFN2ModelIoDescriptor, encoder_gru_layers), offsetof(DFN2ModelIoDescriptor, erb_gru_layers),
-        offsetof(DFN2ModelIoDescriptor, df_gru_layers), offsetof(DFN2ModelIoDescriptor, gru_hidden),
-        offsetof(DFN2ModelIoDescriptor, encoder_channels), offsetof(DFN2ModelIoDescriptor, df_pathway_window),
-    };
     const DFN2Grid* g = dfn2_test_grid();
     DFN2ModelIoDescriptor d;
     size_t i;
 
-    CHECK(PIN(sizeof(DFN2ModelIoDescriptor), 72), "DFN2ModelIoDescriptor must stay 72 bytes");
-    CHECK(PIN(sizeof(external) / sizeof(external[0]) + sizeof(interior) / sizeof(interior[0]),
-              sizeof(DFN2ModelIoDescriptor) / sizeof(int)),
-          "the external and interior field lists must cover the descriptor");
-    CHECK(PIN(sizeof(DFN2ModelIoDescriptor) / sizeof(int), 18), "DFN2ModelIoDescriptor must stay 18 fields");
-    for (i = 0; i < sizeof(external) / sizeof(external[0]); ++i) {
+    CHECK(PIN(sizeof(DFN2ModelIoDescriptor), 48), "DFN2ModelIoDescriptor must stay 48 bytes");
+    CHECK(PIN(sizeof(fields) / sizeof(fields[0]), sizeof(DFN2ModelIoDescriptor) / sizeof(int)),
+          "the field list must cover the descriptor");
+    CHECK(PIN(sizeof(DFN2ModelIoDescriptor) / sizeof(int), 12), "DFN2ModelIoDescriptor must stay 12 fields");
+    for (i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
         int bumped;
         CHECK(dfn2_model_io_descriptor_default(g, &d) == 0, "DFN2 descriptor default");
-        *(unsigned int*)((unsigned char*)&d + external[i]) ^= 0x40u;
+        *(unsigned int*)((unsigned char*)&d + fields[i]) ^= 0x40u;
         bumped = dfn2_model_io_descriptor_validate(g, &d);
-        if (bumped != -1) fprintf(stderr, "external field at offset %zu is not validated\n", external[i]);
-        CHECK(bumped == -1, "DFN2 an edited external descriptor field is refused");
-    }
-    for (i = 0; i < sizeof(interior) / sizeof(interior[0]); ++i) {
-        int bumped;
-        CHECK(dfn2_model_io_descriptor_default(g, &d) == 0, "DFN2 descriptor default");
-        CHECK(*(int*)((unsigned char*)&d + interior[i]) == 0, "DFN2 an interior descriptor field is zero by default");
-        *(int*)((unsigned char*)&d + interior[i]) = 7;
-        bumped = dfn2_model_io_descriptor_validate(g, &d);
-        if (bumped != 0) fprintf(stderr, "interior field at offset %zu is validated\n", interior[i]);
-        CHECK(bumped == 0, "DFN2 an interior descriptor field is carried, not validated");
+        if (bumped != -1) fprintf(stderr, "field at offset %zu is not validated\n", fields[i]);
+        CHECK(bumped == -1, "DFN2 an edited descriptor field is refused");
     }
     return 1;
 }

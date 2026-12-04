@@ -149,7 +149,7 @@ static inline const DFN2Grid *dfn2_test_grid(void)
     static int ready;
     if (!ready) {
         const DFN2GridSpec spec = dfn2_test_grid_spec();
-        int status = dfn2_grid_make(&grid, &spec);
+        int status = dfn2_grid_make(&spec, &grid);
         if (status != DFN2_GRID_OK) {
             fprintf(stderr, "dfn2_test_grid: %s\n", dfn2_grid_status_text(status));
             exit(2);

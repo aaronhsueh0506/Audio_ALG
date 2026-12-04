@@ -9,8 +9,8 @@ the application gives it one, so step 1 comes first and its `DFN2Grid` goes to e
 3. The framing: `ac_stft_config_default(&sc, grid.n_fft)` with `sc.spec_scale = dfn2_stft_scale(grid.n_fft)` and `sc.ispec_scale =
    dfn2_stft_unscale(grid.n_fft)`, then `ac_stft_get_mem_size()` / `ac_stft_init()` and `ac_istft_get_mem_size()` / `ac_istft_init()`.
 4. `dfn2_prepost_config_defaults(&cfg, &grid)`, set `erb_fwd`, `erb_inv` (and `atten_lim_db` when wanted) and, on a float host, the
-   state registration; `dfn2_prepost_get_mem_size()`, a 16-byte aligned pool of `req.bytes`, `dfn2_prepost_init_ex()` (a stale `req`
-   is refused).
+   state registration; `dfn2_prepost_get_mem_size()` (the byte count, 0 when the config is refused), a 16-byte aligned pool of that
+   size, `dfn2_prepost_init(&cfg, pool, bytes)`.
 5. `dfn2_model_io_descriptor_default(&grid, &d)`: the graph contract of this build for the grid, to compare with what the accelerator
    runtime reports (`dfn2_model_io_descriptor_validate(&grid, &d)`); a model exported for another grid or lookahead pair fails it.
 6. Per hop (`frames_per_call` 1): `ac_stft_push_planar()` (this spectrum is also the application spectrum and stays until the post),
@@ -73,7 +73,7 @@ static int run_dfn2(const char *erb_path, RunModel run_model, const float *in, f
 {
     /* 1. the grid: what the model fixes, the rest derived and validated */
     DFN2Grid grid;
-    int status = dfn2_grid_make(&grid, &SHIPPED);
+    int status = dfn2_grid_make(&SHIPPED, &grid);
     if (status != DFN2_GRID_OK) {
         fprintf(stderr, "grid refused: %s\n", dfn2_grid_status_text(status));
         return -1;
@@ -109,18 +109,19 @@ static int run_dfn2(const char *erb_path, RunModel run_model, const float *in, f
 
     /* 4. config (copies the grid), exact pool size, init inside caller memory */
     DFN2PrepostConfig cfg;
-    DFN2PrepostMemReq req;
+    size_t bytes;
     if (dfn2_prepost_config_defaults(&cfg, &grid) != 0) goto done;
     cfg.erb_fwd = erb_fwd;
     cfg.erb_inv = erb_inv;
     cfg.atten_lim_db = 0.0f;               /* 0 = no attenuation limit */
-    cfg.gru_hidden = gru;                  /* a float host registers its state; a board registers nothing */
-    cfg.gru_hidden_elements = GRU_ELEMENTS;
+    cfg.h_gru = gru;                       /* a float host registers its state; a board registers nothing */
+    cfg.h_gru_elements = GRU_ELEMENTS;
     cfg.df_convp_history = convp;
     cfg.df_convp_history_elements = convp_elements;
-    if (dfn2_prepost_get_mem_size(&cfg, &req) != 0) goto done;
-    pool = alloc16(req.bytes);
-    p = pool ? dfn2_prepost_init_ex(pool, (size_t)req.bytes, &cfg, &req) : NULL;
+    bytes = dfn2_prepost_get_mem_size(&cfg);
+    if (bytes == 0) goto done;
+    pool = alloc16(bytes);
+    p = pool ? dfn2_prepost_init(&cfg, pool, bytes) : NULL;
     if (!p) goto done;
 
     /* 5. the graph the accelerator runtime was built against. A board fills it from the exported

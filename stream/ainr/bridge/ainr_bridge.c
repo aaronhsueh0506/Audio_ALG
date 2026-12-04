@@ -1,17 +1,12 @@
 /* Sample-rate bridge between a host's 8/16 kHz grid and a 48 kHz model grid; see ainr_bridge.h for
  * the signal, clock and delay contract. */
 
-/* posix_memalign() for ainr_bridge_create() under a strict -std=c11 on a POSIX libc. */
-#ifndef _POSIX_C_SOURCE
-#define _POSIX_C_SOURCE 200112L
-#endif
-
 #include <limits.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "ainr_bridge.h"
+#include "ainr_bridge_internal.h"
 #include "stream_mem.h"
 #include "utility/mem_align.h"
 #include "audio_resampler.h"
@@ -62,7 +57,6 @@ struct AinrBridge {
     long long frames48;
     int last_hop_frames;
     int phase;              /* 0 idle, 1 hop begun, 2 model frame open */
-    void *owned_heap;
 };
 
 /* ck_align16_size() with 0 for an overflow: no region of this layout has size 0. */
@@ -177,9 +171,8 @@ static void fill_descriptor(const AinrBridgeConfig *cfg, const Resolved *r,
     h = stream_fnv1a_u32(h, (uint32_t)r->up_bytes);
     h = stream_fnv1a_u32(h, (uint32_t)r->down_bytes);
     memset(out, 0, sizeof(*out));
-    out->descriptor_version = AINR_BRIDGE_DESCRIPTOR_VERSION;
+    out->descriptor_version = STREAM_POOL_DESC_VERSION;
     out->layout_version = AINR_BRIDGE_LAYOUT_VERSION;
-    out->backend_id = AINR_BRIDGE_BACKEND_NE10;
     out->build_flags_hash = ac_memreq_abi_hash(h);
     out->alignment = BRIDGE_ALIGN;
     out->bytes = (uint64_t)r->bytes;
@@ -194,20 +187,21 @@ AinrBridgeConfig ainr_bridge_default_config(int sample_rate, int lookahead_frame
     return cfg;
 }
 
-int ainr_bridge_get_mem_requirements(const AinrBridgeConfig *cfg, AinrBridgeMemReq *out) {
+int ainr_bridge_get_mem_size(const AinrBridgeConfig *cfg, AinrBridgeMemReq *req) {
     Resolved r;
-    if (!out || resolve(cfg, &r) != 0) return -1;
-    fill_descriptor(cfg, &r, out);
+    if (!req || resolve(cfg, &r) != 0) return -1;
+    fill_descriptor(cfg, &r, req);
     return 0;
 }
 
+/* The customer's descriptor and the shared StreamPoolDesc are one 32-byte layout; init compares them with the shared check. */
+typedef char ainr_bridge_memreq_is_a_pool_desc[sizeof(AinrBridgeMemReq) == sizeof(StreamPoolDesc) ? 1 : -1];
+
 static int descriptor_matches(const AinrBridgeMemReq *a, const AinrBridgeMemReq *b) {
-    return a && b && a->descriptor_version == b->descriptor_version &&
-        a->layout_version == b->layout_version &&
-        a->backend_id == b->backend_id &&
-        a->build_flags_hash == b->build_flags_hash &&
-        a->alignment == b->alignment && a->reserved == 0u &&
-        a->bytes >= b->bytes;
+    StreamPoolDesc da, db;
+    memcpy(&da, a, sizeof da);
+    memcpy(&db, b, sizeof db);
+    return stream_pool_desc_equal(&da, &db);
 }
 
 static void clear_streams(AinrBridge *b) {
@@ -263,8 +257,7 @@ static int calibrate_prefill(AinrBridge *b) {
     return max_deficit;
 }
 
-AinrBridge *ainr_bridge_init_ex(void *mem, size_t bytes, const AinrBridgeConfig *cfg,
-                                const AinrBridgeMemReq *expected) {
+static AinrBridge *bridge_construct(const AinrBridgeConfig *cfg, void *mem, size_t bytes, const AinrBridgeMemReq *expected) {
     Resolved r;
     AinrBridgeMemReq req;
     AinrBridge *b;
@@ -274,7 +267,7 @@ AinrBridge *ainr_bridge_init_ex(void *mem, size_t bytes, const AinrBridgeConfig 
     if (!mem || (uintptr_t)mem % BRIDGE_ALIGN != 0u || resolve(cfg, &r) != 0)
         return NULL;
     fill_descriptor(cfg, &r, &req);
-    if (bytes < r.bytes || (expected && !descriptor_matches(expected, &req)))
+    if (bytes < r.bytes || !descriptor_matches(expected, &req))
         return NULL;
     memset(mem, 0, r.bytes);
     b = (AinrBridge *)mem;
@@ -360,33 +353,16 @@ AinrBridge *ainr_bridge_init_ex(void *mem, size_t bytes, const AinrBridgeConfig 
     return b;
 }
 
-AinrBridge *ainr_bridge_init(void *mem, size_t bytes, const AinrBridgeConfig *cfg) {
-    return ainr_bridge_init_ex(mem, bytes, cfg, NULL);
-}
-
-AinrBridge *ainr_bridge_create(const AinrBridgeConfig *cfg) {
-    AinrBridgeMemReq req;
+int ainr_bridge_init(const AinrBridgeConfig *cfg, void *pool, size_t pool_bytes, const AinrBridgeMemReq *req,
+                     AinrBridge **out) {
     AinrBridge *b;
-    void *mem = NULL;
-    if (ainr_bridge_get_mem_requirements(cfg, &req) != 0) return NULL;
-    if (posix_memalign(&mem, req.alignment, (size_t)req.bytes) != 0) return NULL;
-    b = ainr_bridge_init_ex(mem, (size_t)req.bytes, cfg, &req);
-    if (!b) { free(mem); return NULL; }
-    b->owned_heap = mem;
-    return b;
-}
-
-void ainr_bridge_destroy(AinrBridge *b) {
-    void *owned;
-    if (!b) return;
-    owned = b->owned_heap;
-    b->owned_heap = NULL;
-    audio_resampler_destroy(b->down);
-    audio_resampler_destroy(b->up_p);
-    audio_resampler_destroy(b->up_e);
-    fft_destroy(b->fft48);
-    fft_destroy(b->fft_n_handle);
-    if (owned) free(owned);
+    if (!out) return -1;
+    *out = NULL;
+    if (!req) return -1;
+    b = bridge_construct(cfg, pool, pool_bytes, req);
+    if (!b) return -1;
+    *out = b;
+    return 0;
 }
 
 void ainr_bridge_reset(AinrBridge *b) {

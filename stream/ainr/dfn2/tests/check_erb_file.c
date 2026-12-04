@@ -13,6 +13,7 @@
 #include "../../ainr_erb_file.h"
 #include "dfn2_stream.h"
 #include "erb_fixture.h"
+#include "stream_test.h"
 
 static DFN2Grid make_grid(void) {
     DFN2GridSpec spec;
@@ -25,7 +26,7 @@ static DFN2Grid make_grid(void) {
     dfn2_test_spec_model(&spec, 1);
     spec.mask_lookahead = 1;
     spec.frames_per_call = 1;
-    if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(1); }
+    if (dfn2_grid_make(&spec, &grid) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(1); }
     return grid;
 }
 
@@ -34,8 +35,8 @@ static int zero_accel(DFN2PrepostOutputs *out) {
     for (i = 0; i < out->erb_mask_elements; ++i) out->erb_mask[i] = 0.3f;
     for (i = 0; i < out->coefs_elements; ++i) out->coefs[i] = 0.0f;
     for (i = 0; i < out->alpha_elements; ++i) out->alpha[i] = 0.0f;
-    for (i = 0; i < out->gru_hidden_elements; ++i) out->gru_hidden_next[i] = 0.0f;
-    for (i = 0; i < out->df_convp_window_elements; ++i) out->df_convp_window_next[i] = 0.0f;
+    for (i = 0; i < out->h_gru_elements; ++i) out->h_gru_out[i] = 0.0f;
+    for (i = 0; i < out->df_convp_history_elements; ++i) out->df_convp_history_out[i] = 0.0f;
     return 0;
 }
 
@@ -62,13 +63,15 @@ static void write_erb_file(const char *path, int n_bins_hdr, int n_erb_hdr, cons
 static int load_and_init(const DFN2Grid *g, int freq_only, const char *path, void *pool, size_t bytes,
                          float *fwd, float *inv) {
     DFN2StreamConfig cfg;
+    StreamPoolDesc desc;
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = *g;
     cfg.freq_only = freq_only;
     if (ainr_erb_file_load(path, g->n_bins, g->n_erb, fwd, inv) != 0) return -1;
     cfg.erb_fwd = fwd;
     cfg.erb_inv = inv;
-    return dfn2_stream_init(&cfg, pool, bytes) != NULL;
+    if (dfn2_stream_get_mem_size(&cfg, &desc) != 0) return -1;
+    return dfn2_stream_init(&cfg, pool, bytes, &desc) != NULL;
 }
 
 static int check_defects(const DFN2Grid *g, const float *fwd, const float *inv_bin, const char *path) {
@@ -90,7 +93,7 @@ static int check_defects(const DFN2Grid *g, const float *fwd, const float *inv_b
     if (!lf || !li) { fprintf(stderr, "malloc fail\n"); exit(1); }
     for (kind = 0; kind < 2; ++kind) {
         DFN2StreamConfig cfg;
-        DFN2StreamMemReq req;
+        StreamPoolDesc req;
         void *pool = NULL;
         memset(&cfg, 0, sizeof(cfg));
         cfg.grid = *g;
@@ -118,8 +121,7 @@ static int check_defects(const DFN2Grid *g, const float *fwd, const float *inv_b
     return fail;
 }
 
-static void run_hops(DFN2Stream *s, int hops, int16_t *digest_out) {
-    int hop = dfn2_stream_hop_size(s);
+static void run_hops(DFN2Stream *s, int hop, int hops, int16_t *digest_out) {
     int16_t *pcm_in = calloc((size_t)hop, sizeof(int16_t));
     int16_t *pcm_out = calloc((size_t)hop, sizeof(int16_t));
     int i, k;
@@ -130,15 +132,13 @@ static void run_hops(DFN2Stream *s, int hops, int16_t *digest_out) {
         for (k = 0; k < hop; ++k) pcm_in[k] = (int16_t)((k * 13 + i * 5) % 211 - 100);
         if (dfn2_stream_pre_process(s, pcm_in, &io) != 1) { fprintf(stderr, "pre fail hop %d\n", i); exit(1); }
         ai_rc = io.action == STREAM_WORK_SUBMIT ? zero_accel(&io.outputs) : 0;
-        if (dfn2_stream_post_process(s, ai_rc, pcm_out) < 0) { fprintf(stderr, "post fail hop %d\n", i); exit(1); }
+        if (dfn2_stream_post_process(s, ai_rc, pcm_out) != 1) { fprintf(stderr, "post fail hop %d\n", i); exit(1); }
         for (k = 0; k < hop; ++k) acc = (int16_t)(acc * 31 + pcm_out[k]);
     }
     *digest_out = acc;
     free(pcm_in);
     free(pcm_out);
 }
-
-#define CHECK(cond, ...) do { if (!(cond)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
 
 int main(void) {
     DFN2Grid grid = make_grid();
@@ -153,7 +153,7 @@ int main(void) {
     /* PID-suffixed, not a fixed name: concurrent runs must not interleave writes/reads of one /tmp path. */
     char path[64];
     DFN2StreamConfig cfg_mem, cfg_file;
-    DFN2StreamMemReq req_mem, req_file;
+    StreamPoolDesc req_mem, req_file;
     void *pool_mem = NULL, *pool_file = NULL;
     DFN2Stream *s_mem, *s_file;
     int16_t digest_mem, digest_file;
@@ -169,9 +169,9 @@ int main(void) {
 
     /* The loaded tables are the written ones: forward as is, inverse transposed to band-major. */
     write_erb_file(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
-    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == 0, "loader refused the good file");
-    CHECK(memcmp(lfwd, fwd, elems * sizeof(float)) == 0, "forward table differs from the file");
-    CHECK(memcmp(linv, inv_band_major, elems * sizeof(float)) == 0, "inverse is not the band-major transpose");
+    REQUIRE(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == 0, "loader refused the good file");
+    REQUIRE(memcmp(lfwd, fwd, elems * sizeof(float)) == 0, "forward table differs from the file");
+    REQUIRE(memcmp(linv, inv_band_major, elems * sizeof(float)) == 0, "inverse is not the band-major transpose");
     printf("loader: tables match (forward as is, inverse transposed)\n");
 
     /* A stream over the loaded tables runs byte-identically to one over tables built in memory. */
@@ -179,22 +179,22 @@ int main(void) {
     cfg_mem.grid = grid;
     cfg_mem.erb_fwd = fwd;
     cfg_mem.erb_inv = inv_band_major;
-    CHECK(dfn2_stream_get_mem_size(&cfg_mem, &req_mem) == 0, "get_mem_size mem");
-    CHECK(posix_memalign(&pool_mem, req_mem.alignment, req_mem.bytes) == 0, "alloc");
-    s_mem = dfn2_stream_init_ex(&cfg_mem, pool_mem, req_mem.bytes, &req_mem);
-    CHECK(s_mem != NULL, "init_ex over memory tables");
+    REQUIRE(dfn2_stream_get_mem_size(&cfg_mem, &req_mem) == 0, "get_mem_size mem");
+    REQUIRE(posix_memalign(&pool_mem, req_mem.alignment, req_mem.bytes) == 0, "alloc");
+    s_mem = dfn2_stream_init(&cfg_mem, pool_mem, req_mem.bytes, &req_mem);
+    REQUIRE(s_mem != NULL, "init_ex over memory tables");
 
     memset(&cfg_file, 0, sizeof(cfg_file));
     cfg_file.grid = grid;
     cfg_file.erb_fwd = lfwd;
     cfg_file.erb_inv = linv;
-    CHECK(dfn2_stream_get_mem_size(&cfg_file, &req_file) == 0, "get_mem_size file");
-    CHECK(posix_memalign(&pool_file, req_file.alignment, req_file.bytes) == 0, "alloc");
-    s_file = dfn2_stream_init_ex(&cfg_file, pool_file, req_file.bytes, &req_file);
-    CHECK(s_file != NULL, "init_ex over loaded tables");
+    REQUIRE(dfn2_stream_get_mem_size(&cfg_file, &req_file) == 0, "get_mem_size file");
+    REQUIRE(posix_memalign(&pool_file, req_file.alignment, req_file.bytes) == 0, "alloc");
+    s_file = dfn2_stream_init(&cfg_file, pool_file, req_file.bytes, &req_file);
+    REQUIRE(s_file != NULL, "init_ex over loaded tables");
 
-    run_hops(s_mem, 12, &digest_mem);
-    run_hops(s_file, 12, &digest_file);
+    run_hops(s_mem, cfg_mem.grid.hop, 12, &digest_mem);
+    run_hops(s_file, cfg_file.grid.hop, 12, &digest_file);
     printf("digest_mem=%d digest_file=%d %s\n", digest_mem, digest_file, digest_mem == digest_file ? "MATCH" : "MISMATCH");
     if (digest_mem != digest_file) return 1;
     free(pool_mem);
@@ -202,31 +202,31 @@ int main(void) {
 
     /* Loader refusals. */
     write_erb_file(path, grid.n_bins, grid.n_erb + 1, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
-    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "other n_erb accepted");
+    REQUIRE(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "other n_erb accepted");
     write_erb_file(path, grid.n_bins + 1, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
-    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "other n_bins accepted");
+    REQUIRE(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "other n_bins accepted");
     write_erb_file(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
-    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb + 1, lfwd, linv) == -1, "caller dims differ from the file's");
+    REQUIRE(ainr_erb_file_load(path, grid.n_bins, grid.n_erb + 1, lfwd, linv) == -1, "caller dims differ from the file's");
     printf("dimension mismatch correctly refused\n");
     write_erb_file(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems / 2);
-    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "truncated forward table accepted");
+    REQUIRE(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "truncated forward table accepted");
     write_erb_file(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
     {   /* truncated inside the inverse table: drop the last float */
         FILE *fp = fopen(path, "rb+");
         long end;
-        CHECK(fp != NULL, "reopen");
+        REQUIRE(fp != NULL, "reopen");
         fseek(fp, 0, SEEK_END);
         end = ftell(fp);
         fclose(fp);
-        CHECK(truncate(path, (off_t)(end - 4)) == 0, "truncate");
+        REQUIRE(truncate(path, (off_t)(end - 4)) == 0, "truncate");
     }
-    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "file short by one float accepted");
+    REQUIRE(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "file short by one float accepted");
     printf("short read correctly refused\n");
     remove(path);
-    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "missing file accepted");
-    CHECK(ainr_erb_file_load(NULL, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "NULL path accepted");
-    CHECK(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, NULL, linv) == -1, "NULL forward buffer accepted");
-    CHECK(ainr_erb_file_load(path, 0, grid.n_erb, lfwd, linv) == -1, "n_bins 0 accepted");
+    REQUIRE(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "missing file accepted");
+    REQUIRE(ainr_erb_file_load(NULL, grid.n_bins, grid.n_erb, lfwd, linv) == -1, "NULL path accepted");
+    REQUIRE(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, NULL, linv) == -1, "NULL forward buffer accepted");
+    REQUIRE(ainr_erb_file_load(path, 0, grid.n_erb, lfwd, linv) == -1, "n_bins 0 accepted");
     printf("missing file and NULL arguments correctly refused\n");
 
     if (check_defects(&grid, fwd, inv_bin_major, path)) return 1;
@@ -235,16 +235,16 @@ int main(void) {
     {
         float *bad_inv = malloc(elems * sizeof(float));
         DFN2StreamConfig cfg;
-        DFN2StreamMemReq req;
+        StreamPoolDesc req;
         void *pool = NULL;
-        CHECK(bad_inv != NULL, "malloc");
+        REQUIRE(bad_inv != NULL, "malloc");
         for (i = 0; i < elems; ++i) bad_inv[i] = (float)((i + 3) % 11) * 0.02f;
         write_erb_file(path, grid.n_bins, grid.n_erb, fwd, bad_inv, elems, 0, (size_t)-1, 0.0f, elems);
         memset(&cfg, 0, sizeof(cfg));
         cfg.grid = grid;
-        CHECK(dfn2_stream_get_mem_size(&cfg, &req) == 0, "get_mem_size");
-        CHECK(posix_memalign(&pool, req.alignment, req.bytes) == 0, "alloc");
-        CHECK(load_and_init(&grid, 0, path, pool, (size_t)req.bytes, lfwd, linv) == 0,
+        REQUIRE(dfn2_stream_get_mem_size(&cfg, &req) == 0, "get_mem_size");
+        REQUIRE(posix_memalign(&pool, req.alignment, req.bytes) == 0, "alloc");
+        REQUIRE(load_and_init(&grid, 0, path, pool, (size_t)req.bytes, lfwd, linv) == 0,
               "non-partition inverse: expected loaded then refused by init");
         remove(path);
         free(pool); free(bad_inv);

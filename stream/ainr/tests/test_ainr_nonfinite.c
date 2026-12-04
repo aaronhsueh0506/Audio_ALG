@@ -11,7 +11,7 @@
  *
  * Every window handed out and every delivered spectrum must also be finite. N = 1 and N = 8 (full
  * 16 kHz/256), 48 kHz/1024 N = 1 (full or lite by AINR_TEST_MODEL_ID). A second part drives the
- * DFN2Stream freq entry directly: its own guard returns DFN2_STREAM_ERR_RANGE with the stream untouched. A third part
+ * DFN2Stream freq entry directly: its own guard returns STREAM_ERR_RANGE with the stream untouched. A third part
  * pins the limit: a bin at exactly 2^63 (model scale) is accepted, the next float up refused. */
 
 #include <math.h>
@@ -295,7 +295,7 @@ static int run_stream_guard(const char *label) {
     DFN2GridSpec spec;
     DFN2Grid grid;
     DFN2StreamConfig scfg;
-    DFN2StreamMemReq req;
+    StreamPoolDesc req;
     DFN2Stream *s[2];
     float *x[4], *out_re, *out_im, *tr[2];
     size_t nb, tl[2] = {0, 0};
@@ -311,7 +311,7 @@ static int run_stream_guard(const char *label) {
 #endif
     spec.mask_only = (AINR_TEST_MODEL_ID == AINR_MODEL_ID_LITE);
     spec.frames_per_call = 1;
-    if (dfn2_grid_make(&grid, &spec) != DFN2_GRID_OK) { fprintf(stderr, "%s: grid fail\n", label); return 1; }
+    if (dfn2_grid_make(&spec, &grid) != DFN2_GRID_OK) { fprintf(stderr, "%s: grid fail\n", label); return 1; }
     nb = (size_t)grid.n_bins;
     ErbTables erb = erb_tables_synthetic(grid.n_bins, grid.n_erb);
     memset(&scfg, 0, sizeof(scfg));
@@ -321,7 +321,7 @@ static int run_stream_guard(const char *label) {
     if (dfn2_stream_get_mem_size(&scfg, &req) != 0) { fprintf(stderr, "%s: mem size fail\n", label); return 1; }
     for (w = 0; w < 2; ++w) {
         void *pool = alloc_aligned((size_t)req.bytes, req.alignment);
-        s[w] = dfn2_stream_init(&scfg, pool, (size_t)req.bytes);
+        s[w] = dfn2_stream_init(&scfg, pool, (size_t)req.bytes, &req);
         if (!s[w]) { fprintf(stderr, "%s: init fail\n", label); return 1; }
         tr[w] = (float *)malloc((size_t)BLOCKS * nb * 8u * sizeof(float));
     }
@@ -341,7 +341,7 @@ static int run_stream_guard(const char *label) {
                 for (v = 0; v < 8; ++v) {   /* 0..3: NaN/Inf, 4..7: finite, above the limit */
                     size_t at = nb - 1 - (size_t)(v & 3);
                     y[v & 3][at] = v >= 4 ? ((v & 1) ? -1e25f : 1e25f) : ((v & 1) ? INFINITY : NAN);
-                    if (dfn2_stream_pre_process_freq_dual(s[0], y[0], y[1], y[2], y[3], &io) != DFN2_STREAM_ERR_RANGE) {
+                    if (dfn2_stream_pre_process_freq(s[0], y[0], y[1], y[2], y[3], &io) != STREAM_ERR_RANGE) {
                         fprintf(stderr, "%s: array %d with a %s bin was accepted\n", label, v & 3,
                                 v >= 4 ? "too large" : "non-finite");
                         bad = 1;
@@ -350,18 +350,18 @@ static int run_stream_guard(const char *label) {
                 }
                 for (k = 0; k < 4; ++k) free(y[k]);
             }
-            if (dfn2_stream_pre_process_freq_dual(s[w], x[0], x[1], x[2], x[3], &io) != 1) {
+            if (dfn2_stream_pre_process_freq(s[w], x[0], x[1], x[2], x[3], &io) != 1) {
                 fprintf(stderr, "%s: block %d preprocess failed (stream %d)\n", label, blk, w);
                 return 1;
             }
             if (io.action == STREAM_WORK_SUBMIT) {   /* the views of a hop without a job are not valid */
                 size_t i;
-                memcpy(tr[w] + tl[w], io.inputs.erb_window, io.inputs.erb_window_elements * sizeof(float));
-                tl[w] += io.inputs.erb_window_elements;
-                memcpy(tr[w] + tl[w], io.inputs.spec_window, io.inputs.spec_window_elements * sizeof(float));
-                tl[w] += io.inputs.spec_window_elements;
-                if (!all_finite(io.inputs.erb_window, io.inputs.erb_window_elements) ||
-                    !all_finite(io.inputs.spec_window, io.inputs.spec_window_elements)) {
+                memcpy(tr[w] + tl[w], io.inputs.erb, io.inputs.erb_elements * sizeof(float));
+                tl[w] += io.inputs.erb_elements;
+                memcpy(tr[w] + tl[w], io.inputs.spec, io.inputs.spec_elements * sizeof(float));
+                tl[w] += io.inputs.spec_elements;
+                if (!all_finite(io.inputs.erb, io.inputs.erb_elements) ||
+                    !all_finite(io.inputs.spec, io.inputs.spec_elements)) {
                     fprintf(stderr, "%s: block %d window not finite (stream %d)\n", label, blk, w);
                     bad = 1;
                 }
@@ -369,7 +369,7 @@ static int run_stream_guard(const char *label) {
                 for (i = 0; i < io.outputs.coefs_elements; ++i) io.outputs.coefs[i] = 0.01f;
                 for (i = 0; i < io.outputs.alpha_elements; ++i) io.outputs.alpha[i] = 0.3f;
             }
-            if (dfn2_stream_post_process_freq(s[w], 0, out_re, out_im, NULL) != 0) return 1;
+            if (dfn2_stream_post_process_freq(s[w], 0, out_re, out_im) != 1) return 1;
             memcpy(tr[w] + tl[w], out_re, nb * sizeof(float)); tl[w] += nb;
             memcpy(tr[w] + tl[w], out_im, nb * sizeof(float)); tl[w] += nb;
         }
@@ -380,21 +380,21 @@ static int run_stream_guard(const char *label) {
     } else if (!bad) {
         printf("%s: DFN2Stream freq guard OK (8 refused offers, state untouched)\n", label);
     }
-    {   /* the limit: one float above 2^63 refused, 2^63 accepted, on a fresh stream */
+    {   /* the limit: one float above 2^63 at model scale refused, 2^63 accepted, on a fresh stream */
         void *pool = alloc_aligned((size_t)req.bytes, req.alignment);
-        DFN2Stream *f = dfn2_stream_init(&scfg, pool, (size_t)req.bytes);
-        float lim = ldexpf(1.0f, 63), over = nextafterf(lim, INFINITY), *z = (float *)calloc(nb, sizeof(float));
+        DFN2Stream *f = dfn2_stream_init(&scfg, pool, (size_t)req.bytes, &req);
+        float lim = ldexpf(1.0f, 63) / dfn2_stft_scale(grid.n_fft), over = nextafterf(lim, INFINITY), *z = (float *)calloc(nb, sizeof(float));
         DFN2HopIO io;
         memset(&io, 0, sizeof(io));
         z[2] = lim;
         if (!f) { fprintf(stderr, "%s: init fail\n", label); return 1; }
         z[3] = over;
-        if (dfn2_stream_pre_process_freq_dual(f, z, z, z, z, &io) != DFN2_STREAM_ERR_RANGE) {
+        if (dfn2_stream_pre_process_freq(f, z, z, z, z, &io) != STREAM_ERR_RANGE) {
             fprintf(stderr, "%s: a bin one float above 2^63 was accepted\n", label); bad = 1;
         }
         z[3] = -lim;
-        if (dfn2_stream_pre_process_freq_dual(f, z, z, z, z, &io) != 1 ||
-            dfn2_stream_post_process_freq(f, 1, out_re, out_im, NULL) != 0) {
+        if (dfn2_stream_pre_process_freq(f, z, z, z, z, &io) != 1 ||
+            dfn2_stream_post_process_freq(f, 1, out_re, out_im) != 1) {
             fprintf(stderr, "%s: a bin at +-2^63 was refused\n", label); bad = 1;
         }
         free(z); free(pool);
@@ -417,7 +417,7 @@ int main(void) {
     rc |= run_boundary(48000, 1024, 32, "limit[full 48k/1024]");
     rc |= run_stream_guard("nonfinite_stream[full]");
 #endif
-    if (rc) { printf("test_ainr_freq_nonfinite: FAIL\n"); return 1; }
-    printf("test_ainr_freq_nonfinite: PASS\n");
+    if (rc) { printf("test_ainr_nonfinite: FAIL\n"); return 1; }
+    printf("test_ainr_nonfinite: PASS\n");
     return 0;
 }

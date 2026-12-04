@@ -33,10 +33,10 @@ static int shared_fake(long long ghop, int fail_status, DFN2PrepostOutputs *out)
         out->coefs[i] = 0.01f * (float)(((ghop * 7 + (long long)i) % 53) - 26);
     for (i = 0; i < out->alpha_elements; ++i)
         out->alpha[i] = 0.2f;
-    for (i = 0; i < out->gru_hidden_elements; ++i)
-        out->gru_hidden_next[i] = 0.05f * (float)(((ghop + (long long)i) % 41) - 20);
-    for (i = 0; i < out->df_convp_window_elements; ++i)
-        out->df_convp_window_next[i] = 0.02f * (float)(((ghop * 3 + (long long)i) % 31) - 15);
+    for (i = 0; i < out->h_gru_elements; ++i)
+        out->h_gru_out[i] = 0.05f * (float)(((ghop + (long long)i) % 41) - 20);
+    for (i = 0; i < out->df_convp_history_elements; ++i)
+        out->df_convp_history_out[i] = 0.02f * (float)(((ghop * 3 + (long long)i) % 31) - 15);
     return 0;
 }
 
@@ -55,7 +55,7 @@ static int board_init(BoardDriver *d, const DFN2Grid *grid, const float *erb_fwd
                       int hpf_enable, float hpf_cutoff_hz) {
     AcStftConfig scfg;
     DFN2PrepostConfig pcfg;
-    DFN2PrepostMemReq preq;
+    size_t pbytes;
     size_t n_bins = (size_t)grid->n_bins, hop = (size_t)grid->hop;
     size_t sb, ib;
 
@@ -87,9 +87,10 @@ static int board_init(BoardDriver *d, const DFN2Grid *grid, const float *erb_fwd
     if (dfn2_prepost_config_defaults(&pcfg, grid) != 0) return -1;
     pcfg.erb_fwd = erb_fwd;
     pcfg.erb_inv = erb_inv;
-    if (dfn2_prepost_get_mem_size(&pcfg, &preq) != 0) return -1;
-    if (posix_memalign(&d->prepost_pool, (size_t)preq.alignment, (size_t)preq.bytes) != 0) return -1;
-    d->prepost = dfn2_prepost_init(d->prepost_pool, (size_t)preq.bytes, &pcfg);
+    pbytes = dfn2_prepost_get_mem_size(&pcfg);
+    if (pbytes == 0u) return -1;
+    if (posix_memalign(&d->prepost_pool, DFN2_PREPOST_ALIGNMENT, pbytes) != 0) return -1;
+    d->prepost = dfn2_prepost_init(&pcfg, d->prepost_pool, pbytes);
     if (!d->prepost) return -1;
 
     d->spec_re = malloc(n_bins * sizeof(float));
@@ -166,7 +167,7 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
     DFN2Grid grid;
     BoardDriver A;
     DFN2StreamConfig cfg;
-    DFN2StreamMemReq req;
+    StreamPoolDesc req;
     DFN2Stream *B;
     void *pool_b;
     float *erb_fwd, *erb_inv;
@@ -184,7 +185,7 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
     memset(&st, 0, sizeof(st));
     st.first_valid_a = st.first_valid_b = -1;
 
-    if (dfn2_grid_make(&grid, spec) != DFN2_GRID_OK) {
+    if (dfn2_grid_make(spec, &grid) != DFN2_GRID_OK) {
         fprintf(stderr, "[%s] dfn2_grid_make failed\n", label);
         return -1;
     }
@@ -218,9 +219,9 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
         return -1;
     }
     if (posix_memalign(&pool_b, (size_t)req.alignment, (size_t)req.bytes) != 0) return -1;
-    B = dfn2_stream_init_ex(&cfg, pool_b, (size_t)req.bytes, &req);
+    B = dfn2_stream_init(&cfg, pool_b, (size_t)req.bytes, &req);
     if (!B) {
-        fprintf(stderr, "[%s] dfn2_stream_init_ex failed\n", label);
+        fprintf(stderr, "[%s] dfn2_stream_init failed\n", label);
         return -1;
     }
 
@@ -271,8 +272,8 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
                     st.mismatches++;
                 }
                 if (job_a && job_b) {
-                    if (in_a.erb_window_elements != io_b.inputs.erb_window_elements ||
-                        !cmp_floats_exact(in_a.erb_window, io_b.inputs.erb_window, in_a.erb_window_elements)) {
+                    if (in_a.erb_elements != io_b.inputs.erb_elements ||
+                        !cmp_floats_exact(in_a.erb, io_b.inputs.erb, in_a.erb_elements)) {
                         fprintf(stderr, "[%s] hop %lld: feature window (erb_window) mismatch A vs B\n", label, ghop);
                         st.feat_mismatches++;
                     }
@@ -289,7 +290,7 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
                 }
 
                 post_rc_a = board_post(&A, job_a, ai_rc, pcm_out_a, &valid_a);
-                post_rc_b = dfn2_stream_post_process(B, ai_rc, pcm_out_b);
+                post_rc_b = dfn2_stream_post_process(B, ai_rc, pcm_out_b) == 1 ? dfn2_stream_valid_frames(B) : -1;
                 valid_b = (post_rc_b == 1);
 
                 if (st.first_valid_a < 0 && valid_a) st.first_valid_a = ghop;

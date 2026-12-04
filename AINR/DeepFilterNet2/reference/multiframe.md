@@ -35,8 +35,7 @@ with the lookahead pair:
 
 - the window holds `N + 2` frames: the call's N frames and the two before them, and its heads are the frames `T - N + 1 - M .. T - M`
   (T the newest frame of the call). With N > 1 the stream's packet entries take the N frames at once (N * `n_bins` per plane) and call
-  `pre_frame` N times; the Nth returns 1, so every block has a job, at any M. `dfn2_model_io_frame_slot()` names the slot of the last pushed
-  frame (N > 1: its position in the call). The first block's first M heads belong to frames before the stream start: `post_frame` discards
+  `pre_frame` N times; the Nth returns 1, so every block has a job, at any M. The first block's first M heads belong to frames before the stream start: `post_frame` discards
   them while the clock is below M, their output is silence, and only the accelerator's state has seen M more frames than at N == 1;
 - `views()` publishes N heads per tensor, `validate_run()` checks them all once, and the stream calls `post_frame` for each of the N frames in order,
   so the output is the N == 1 stream with no shift:

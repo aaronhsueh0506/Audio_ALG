@@ -6,9 +6,9 @@ selects it and no link-time or compile-time check can see it. What guards it:
 
 * Run time. The grid maker accepts exactly the pairs the model constructor accepts (``mask`` in
   0..2, ``df`` in 0..order-1, ``df`` 0 when mask-only) and names the range that fails for any
-  other; a pool sized for another pair is refused by ``dfn2_prepost_init_ex`` (the pool hash
-  folds the whole grid), a model-I/O descriptor of another pair by ``dfn2_life_model_run_frame``,
-  and a grid whose pair fields were edited by hand by every entry point that takes one.
+  other; a model-I/O descriptor of another pair is refused by ``dfn2_life_model_run_frame``
+  and a grid whose pair fields were edited by hand by every entry point that takes one (a pool
+  sized for another grid is refused by ``dfn2_stream_init``: stream/ainr/dfn2/tests/lifecycle.c).
 * One build (DeepFilterNet2). The full and the mask-only model are the same objects: the grid's
   ``mask_only`` field picks the model at run time, so no unit carries a variant or pair symbol,
   and objects built under any test flag link with any other and run both models.
@@ -29,7 +29,7 @@ import dfn_pairs
 DFN2 = 'DeepFilterNet2'
 DFN3 = 'DeepFilterNet3'
 
-_KINDS = ('process', 'model_io', 'prepost')
+_KINDS = ('grid', 'process', 'model_io', 'prepost')
 _GC_LINK = '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections'
 
 
@@ -48,14 +48,13 @@ static int one_model(int mask_only) {
     };
     DFN2Grid grid;
     DFN2PrepostConfig config;
-    DFN2PrepostMemReq request;
-    static DFN2ModelIOState io;
+    static DFN2ModelIoState io;
     static const float erb[24];
     static const float spec_feat[2 * 96];
     static const float fwd[129 * 24];
     static const float inv[24 * 129];
     static _Alignas(16) float block[4096];
-    if (dfn2_grid_make(&grid, &spec) != 0 || grid.mask_only != mask_only) return 1;
+    if (dfn2_grid_make(&spec, &grid) != 0 || grid.mask_only != mask_only) return 1;
     if (dfn2_model_io_layout_version(&grid) != (mask_only ? 9u : 8u)) return 1;
     if (dfn2_model_io_mem_size(&grid) > sizeof block) return 1;
     if (dfn2_model_io_init(&io, block, sizeof block, &grid, NULL, 0, NULL, 0) != 0) return 1;
@@ -63,7 +62,7 @@ static int one_model(int mask_only) {
     if (dfn2_prepost_config_defaults(&config, &grid) != 0) return 1;
     config.erb_fwd = fwd;
     config.erb_inv = inv;
-    return dfn2_prepost_get_mem_size(&config, &request) == 0 ? 0 : 1;
+    return dfn2_prepost_get_mem_size(&config) != 0u ? 0 : 1;
 }
 
 int main(void) { return one_model(0) || one_model(1); }
@@ -113,7 +112,7 @@ def test_no_dfn2_unit_carries_a_variant_or_pair_symbol(dfn2_objects):
     """``nm``: no unit defines or wants a ``dfn2_variant_*`` symbol and no symbol names the
     lookahead pair -- the model and the pair are run-time grid fields."""
     work, built = dfn2_objects
-    defines = {'process': 'dfn2_grid_make', 'model_io': 'dfn2_model_io_init',
+    defines = {'grid': 'dfn2_grid_make', 'process': 'dfn2_compute_features', 'model_io': 'dfn2_model_io_init',
                'prepost': 'dfn2_prepost_get_mem_size'}
     for kind in _KINDS:
         listing = subprocess.run(['nm', str(built[kind])], capture_output=True, text=True,
@@ -253,7 +252,7 @@ static float erb_fwd[N_BINS * N_ERB];
 static float erb_inv[N_ERB * N_BINS];
 static float zero_bins[N_BINS];
 static DFN2State state_scratch;
-static DFN2ModelIOState io_scratch;
+static DFN2ModelIoState io_scratch;
 static int infer_calls;
 
 #ifndef DFN2_TEST_MASK_ONLY
@@ -293,45 +292,6 @@ static int make_config(DFN2PrepostConfig *cfg, const DFN2Grid *grid)
     cfg->erb_fwd = erb_fwd;
     cfg->erb_inv = erb_inv;
     return 0;
-}
-
-static void *aligned_pool(size_t bytes, void **raw)
-{
-    unsigned char *p = (unsigned char *)malloc(bytes + DFN2_PREPOST_ALIGNMENT);
-    *raw = p;
-    if (!p) return NULL;
-    return p + (DFN2_PREPOST_ALIGNMENT -
-                (size_t)((uintptr_t)p % DFN2_PREPOST_ALIGNMENT)) %
-                   DFN2_PREPOST_ALIGNMENT;
-}
-
-/* A pool sized by one pair offered to another: the descriptor has the right
- * size and only the identity (the hash) can tell them apart. */
-static void stale_pool(const Pair *a, const Pair *b)
-{
-    DFN2PrepostConfig ca, cb;
-    DFN2PrepostMemReq ra, rb, stale;
-    void *raw = NULL, *pool;
-    int by_stale, by_exact, by_plain;
-    if (make_config(&ca, &a->grid) || make_config(&cb, &b->grid) ||
-        dfn2_prepost_get_mem_size(&ca, &ra) ||
-        dfn2_prepost_get_mem_size(&cb, &rb)) {
-        printf("stale error\n");
-        return;
-    }
-    stale = ra;
-    stale.bytes = rb.bytes;
-    pool = aligned_pool((size_t)rb.bytes, &raw);
-    by_stale = dfn2_life_init_ex(pool, (size_t)rb.bytes, &cb, &stale) != NULL;
-    by_exact = dfn2_life_init_ex(pool, (size_t)rb.bytes, &cb, &rb) != NULL;
-    by_plain = dfn2_life_init_ex(pool, (size_t)rb.bytes, &cb, NULL) != NULL;
-    printf("stale a=%d/%d b=%d/%d same_hash=%d same_bytes=%d stale=%d exact=%d "
-           "plain=%d\n",
-           a->grid.mask_lookahead, a->grid.df_lookahead,
-           b->grid.mask_lookahead, b->grid.df_lookahead,
-           ra.build_flags_hash == rb.build_flags_hash, ra.bytes == rb.bytes,
-           by_stale, by_exact, by_plain);
-    free(raw);
 }
 
 /* A descriptor made for one pair against an instance of another, through the
@@ -448,7 +408,7 @@ int main(void)
     for (mask = 0; mask <= 2; ++mask) {
         for (df = 0; df <= 4; ++df) {
             const DFN2GridSpec spec = spec_for(mask, df);
-            int status = dfn2_grid_make(&pairs[count].grid, &spec);
+            int status = dfn2_grid_make(&spec, &pairs[count].grid);
             if (status != DFN2_GRID_OK) {
                 printf("refused %d/%d %d\n", mask, df, status);
                 continue;
@@ -460,7 +420,6 @@ int main(void)
     for (a = 0; a < count; ++a) {
         hand_edited(&pairs[a]);
         for (b = 0; b < count; ++b) {
-            stale_pool(&pairs[a], &pairs[b]);
             descriptor(&pairs[a], &pairs[b]);
         }
     }
@@ -534,27 +493,6 @@ def _guard_pairs(build):
         (mask, df) for mask in range(3) for df in range(5)
         if _expected_status(dfn_pairs.dfn2_status_codes(), (mask, df),
                             mask_only) == 0)
-
-
-@pytest.mark.parametrize('build', sorted(_GUARD_BUILDS))
-def test_dfn2_pool_of_another_pair_is_refused(guard_output, build):
-    """``dfn2_prepost_init_ex`` with the MemReq of another pair is refused: the
-    pool hash folds the whole grid, lookahead pair included. The stale request
-    here has the right size and every field but the hash equal to the real one,
-    so only the hash can refuse it; the real request and no request at all still
-    build. A pool of the same pair is accepted."""
-    lines = guard_output[build]
-    pairs = _guard_pairs(build)
-    assert 'pairs %d' % len(pairs) in lines
-    rows = _rows(lines, 'stale')
-    assert len(rows) == len(pairs) ** 2
-    for row in rows:
-        same = row['a'] == row['b']
-        assert row['same_hash'] == int(same), row
-        assert row['stale'] == int(same), row
-        assert row['exact'] == 1 and row['plain'] == 1, row
-    refused = [row for row in rows if row['stale'] == 0]
-    assert len(refused) == len(pairs) * (len(pairs) - 1) > 0
 
 
 @pytest.mark.parametrize('build', sorted(_GUARD_BUILDS))

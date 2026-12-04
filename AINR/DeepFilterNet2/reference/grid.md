@@ -7,7 +7,7 @@ compile-time capacity, the pool is sized from the grid at run time. The grid, th
 belong together.
 
 The shipped model's spec is the `SHIPPED` initializer of the example under [Calling the library](frequency-api.md#calling-the-library);
-`dfn2_grid_make(&grid, &spec)` returns `DFN2_GRID_OK` or the first failing status (`dfn2_grid_status_text()` names it).
+`dfn2_grid_make(&spec, &grid)` returns `DFN2_GRID_OK` or the first failing status (`dfn2_grid_status_text()` names it).
 
 **Given and derived.** The spec holds what a trained model fixes; the rest follows by formula (`dfn2_grid.h`):
 
@@ -78,12 +78,10 @@ zero from `dfn2_model_io_descriptor_default()` and never read.
   per-variant object directory is needed. The layout version follows the grid: `dfn2_model_io_layout_version(grid)` returns 8 for the full
   model (`DFN2_MODEL_IO_LAYOUT_VERSION_FULL`) and 9 for the mask-only model (`DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY`), the version of the
   graphs the two models export.
-- `DFN2_PREPOST_CARVE_VERSION` is 14 (`DFN2_STREAM_LAYOUT_VERSION` 8; `mask_only` was added to `DFN2GridSpec` / `DFN2Grid`, so every caller is
-  rebuilt). The pool hash (`build_flags_hash`, FNV-1a-32) folds the whole grid: sample rate, n_fft, hop,
-  n_bins, n_erb, df_bins, `df_order`, both lookaheads, history, ring, `frames_per_call`, `input_frames`, `mask_only`, the
-  layout and carve versions, the feature version, the two alphas and `dfn2_stft_scale(n_fft)` / `dfn2_stft_unscale(n_fft)`. The
-  seven normaliser settings are no longer in the hash at all (they are fixed constants, identical for every grid). A
-  `DFN2PrepostMemReq` recorded by another grid or build is refused by `dfn2_prepost_init_ex`; query the size again.
+- `DFN2_PREPOST_CARVE_VERSION` is 15 (`DFN2_STREAM_LAYOUT_VERSION` 9). The stream's pool hash (`build_flags_hash`, FNV-1a-32) folds the whole
+  grid: sample rate, n_fft, hop, n_bins, n_erb, df_bins, `df_order`, both lookaheads, history, ring, `frames_per_call`,
+  `input_frames`, `mask_only`, the two alphas, the stream layout and the prepost carve version, the high-pass setting and
+  `freq_only`. A descriptor recorded by another grid or build is refused by `dfn2_stream_init`; query the size again.
 
 **Board samples.** The board samples (`audio_sample/`, outside this repo) hold no grid table: each hands `{sr, fft, hop_in}` and the model id (`cfg.model_id`, `AINR_MODEL_ID_FULL` 1, `AINR_MODEL_ID_LITE` 2, `AINR_MODEL_ID_FULL_L0` 3) to
 `stream/ainr/ainr.h` together with the grid's ERB tables; the model's grid table (`stream/ainr/dfn2_grids.h`) resolves the `DFN2GridSpec` row (the model's numbers: `df_order`, the lookahead pair,

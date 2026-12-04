@@ -164,7 +164,7 @@ int main(void) {
             if (parse_spec(line + 5, &spec) < 0) return 2;
             memset(&g, 0xA5, sizeof g);
             before = g;
-            st = dfn2_grid_make(&g, &spec);
+            st = dfn2_grid_make(&spec, &g);
             if (st != 0) untouched = memcmp(&g, &before, sizeof g) == 0;
             else vst = dfn2_grid_validate(&g);
             if (st != 0) memset(&g, 0, sizeof g);
@@ -179,7 +179,7 @@ int main(void) {
             int st;
             used = parse_spec(line + 5, &spec);
             if (used < 0 || sscanf(line + 5 + used, "%31s %31s", field, value) != 2) return 2;
-            st = dfn2_grid_make(&g, &spec);
+            st = dfn2_grid_make(&spec, &g);
             if (st != 0 || set_field(&g, field, value) != 0) {
                 printf("edit %d -99\n", st);
             } else {
@@ -190,7 +190,7 @@ int main(void) {
             spec = shipped_spec();
             spec.sample_rate = 16000; spec.n_fft = 256; spec.n_erb = 24; spec.df_bins = 96;
             spec.mask_lookahead = 1; spec.df_lookahead = 1;
-            printf("null %d %d %d\n", dfn2_grid_make(NULL, &spec), dfn2_grid_make(&g, NULL),
+            printf("null %d %d %d\n", dfn2_grid_make(&spec, NULL), dfn2_grid_make(NULL, &g),
                    dfn2_grid_validate(NULL));
         } else if (!strcmp(verb, "text")) {
             const char *t;
@@ -298,7 +298,7 @@ class _Builds:
         return exe
 
     def program(self, label, source, flags=(), simd=1,
-                units=('process', 'model_io', 'prepost')):
+                units=('grid', 'process', 'model_io', 'prepost')):
         key = (label, tuple(flags), simd, tuple(units))
         if key not in self._exes:
             self._exes[key] = self._compile(label, source, flags, simd, units)
@@ -331,7 +331,7 @@ _VARIANTS = {
 
 @pytest.fixture(scope='module')
 def probes(builds):
-    specs = [('probe_' + name, _probe_source(), flags, 1, ('process',))
+    specs = [('probe_' + name, _probe_source(), flags, 1, ('grid', 'process'))
              for name, flags in _VARIANTS.items()]
     return dict(zip(_VARIANTS, map(_Probe, builds.programs(specs))))
 
@@ -642,7 +642,7 @@ def ubsan_probe(builds):
     why = _ubsan_unusable(builds.work)
     if why:
         pytest.skip('UBSan unusable on this host: ' + why)
-    return _Probe(builds.program('probe_ubsan', _probe_source(), _UBSAN, 1, ('process',)))
+    return _Probe(builds.program('probe_ubsan', _probe_source(), _UBSAN, 1, ('grid', 'process')))
 
 
 def test_the_extremes_of_make_and_validate_run_clean_under_ubsan(ubsan_probe, probes, dfn_py):
@@ -696,12 +696,12 @@ def test_the_extremes_of_make_and_validate_run_clean_under_ubsan(ubsan_probe, pr
 
 
 def test_the_ubsan_gate_can_fail(builds, ubsan_probe, tmp_path):
-    """The same cases against a copy of dfn2_process.c with the old `2 * n_erb > n_bins`
+    """The same cases against a copy of dfn2_grid.c with the overflow-prone check `2 * n_erb > n_bins`
     abort under the sanitizer, naming the signed overflow; the shipped file does not."""
-    source = (DFN2_C_DIR / 'dfn2_process.c').read_text(encoding='utf-8')
+    source = (DFN2_C_DIR / 'dfn2_grid.c').read_text(encoding='utf-8')
     fixed = 'spec->n_erb > n_bins / 2'
     assert source.count(fixed) == 1, 'the overflow-free form is gone: update this mutation'
-    mutated = tmp_path / 'dfn2_process.c'
+    mutated = tmp_path / 'dfn2_grid.c'
     mutated.write_text(source.replace(fixed, '2 * spec->n_erb > n_bins'), encoding='utf-8')
     probe_source = tmp_path / 'probe.c'
     probe_source.write_text(_probe_source(), encoding='utf-8')
@@ -984,7 +984,7 @@ void *parity_dfn_create(int sr, int n_fft, int n_erb, int df_bins, int mask_look
     DFN2Grid grid;
     ParityDfn *host;
     size_t bytes;
-    if (dfn2_grid_make(&grid, &spec) != 0) return NULL;
+    if (dfn2_grid_make(&spec, &grid) != 0) return NULL;
     host = (ParityDfn *)calloc(1, sizeof(*host));
     if (!host) return NULL;
     bytes = dfn2_state_mem_size(&grid);
@@ -1006,11 +1006,11 @@ void parity_dfn_features(void *host, const float *re, const float *im,
                          float *erb, float *spec) {
     dfn2_compute_features(&((ParityDfn *)host)->state, re, im, erb, spec);
 }
-int parity_dfn_compose(void *host, const float *re, const float *im,
+int parity_dfn_compose(void *host, const float *re, const float *im, int heads_valid,
                        const float *mask, const float *coefs, float alpha,
                        float *out_re, float *out_im) {
-    return dfn2_enhance_spectrum(&((ParityDfn *)host)->state, re, im, mask, coefs, alpha,
-                                 out_re, out_im);
+    return dfn2_enhance_spectrum_stream(&((ParityDfn *)host)->state, re, im, heads_valid,
+                                        mask, coefs, alpha, 0.0f, out_re, out_im, NULL);
 }
 '''
 
@@ -1043,7 +1043,7 @@ int main(int argc, char **argv) {
     float *head_mask, *head_coefs, *head_alpha, *win_erb, *win_spec;
     float *zero_erb, *zero_spec, *zero_bins, *unit_mask, *zero_coefs, *out_re, *out_im;
     static DFN2State st;
-    static DFN2ModelIOState io;
+    static DFN2ModelIoState io;
     DFN2GridSpec spec;
     DFN2Grid grid;
     void *state_block, *io_block;
@@ -1062,7 +1062,7 @@ int main(int argc, char **argv) {
     spec.df_lookahead = atoi(argv[9]);
     spec.df_order = atoi(argv[10]);
     spec.frames_per_call = 1;
-    if (dfn2_grid_make(&grid, &spec) != 0) return 2;
+    if (dfn2_grid_make(&spec, &grid) != 0) return 2;
     atten_lim_db = (float)atof(argv[3]);
     wf = grid.input_frames;
     n_erb = grid.n_erb;
@@ -1134,9 +1134,9 @@ int main(int argc, char **argv) {
                 const size_t erb_n = (size_t)wf * n_erb;
                 const size_t spec_n = (size_t)2 * wf * df_bins;
                 ++windows;
-                if (memcmp(win_erb + (size_t)t * erb_n, io.erb_window,
+                if (memcmp(win_erb + (size_t)t * erb_n, io.erb,
                            erb_n * sizeof(float)) != 0 ||
-                    memcmp(win_spec + (size_t)t * spec_n, io.spec_window,
+                    memcmp(win_spec + (size_t)t * spec_n, io.spec,
                            spec_n * sizeof(float)) != 0)
                     ++window_bad;
             }
@@ -1185,7 +1185,7 @@ def grid_lib(request, tmp_path_factory):
     library = work / ('grid.dylib' if sys.platform == 'darwin' else 'grid.so')
     shared = '-dynamiclib' if sys.platform == 'darwin' else '-shared'
     built = _cc([shared, '-fPIC', *dfn_pairs.house_cflags(simd), '-I', str(DFN2_C_DIR),
-                 str(wrapper), str(DFN2_C_DIR / 'dfn2_process.c'),
+                 str(wrapper), str(DFN2_C_DIR / 'dfn2_grid.c'), str(DFN2_C_DIR / 'dfn2_process.c'),
                  dfn_pairs.audio_common_lib(simd), '-lm', '-o', str(library)])
     assert built.returncode == 0, built.stderr
     lib = ctypes.CDLL(str(library))
@@ -1195,7 +1195,7 @@ def grid_lib(request, tmp_path_factory):
     lib.parity_dfn_destroy.argtypes = [ctypes.c_void_p]
     lib.parity_dfn_features.argtypes = [ctypes.c_void_p, fp, fp, fp, fp]
     lib.parity_dfn_compose.argtypes = [
-        ctypes.c_void_p, fp, fp, fp, fp, ctypes.c_float, fp, fp]
+        ctypes.c_void_p, fp, fp, ctypes.c_int, fp, fp, ctypes.c_float, fp, fp]
     lib.parity_dfn_compose.restype = ctypes.c_int
     return lib
 
@@ -1249,23 +1249,28 @@ def test_c_features_and_compose_match_python(grid_lib, dfn_py, name):
 
     state = create()
     c_out = []
+    lookahead = PAIR[0]
     try:
+        # One current spectrum per call; the heads that arrive with call c belong to frame c - mask_lookahead
+        # (none before that), and the output is frame c - mask_lookahead - df_lookahead.
         for frame in range(frames):
+            head = max(frame - lookahead, 0)
             out_re = np.empty(bins, np.float32)
             out_im = np.empty(bins, np.float32)
             valid = lib.parity_dfn_compose(
-                state, _fp(real[frame]), _fp(imag[frame]),
-                _fp(np.ascontiguousarray(mask[0, 0, frame].numpy())),
-                _fp(np.ascontiguousarray(coefs[0, frame].numpy())),
-                ctypes.c_float(alpha[0, frame, 0].item()),
+                state, _fp(real[frame]), _fp(imag[frame]), int(frame >= lookahead),
+                _fp(np.ascontiguousarray(mask[0, 0, head].numpy())),
+                _fp(np.ascontiguousarray(coefs[0, head].numpy())),
+                ctypes.c_float(alpha[0, head, 0].item()),
                 _fp(out_re), _fp(out_im))
+            assert valid == int(frame >= lookahead + PAIR[1])
             if valid:
                 c_out.append(out_re + 1j * out_im)
     finally:
         lib.parity_dfn_destroy(state)
     got = np.stack(c_out, axis=1)
     np.testing.assert_allclose(
-        got, expected[:, :frames - model.df_lookahead].numpy(), rtol=4e-5, atol=8e-6)
+        got, expected[:, :frames - lookahead - model.df_lookahead].numpy(), rtol=4e-5, atol=8e-6)
 
 
 def test_the_wrapper_refuses_a_grid_the_library_refuses(grid_lib):
@@ -1283,7 +1288,7 @@ def test_the_wrapper_refuses_a_grid_the_library_refuses(grid_lib):
 def stream_driver(request, builds):
     simd = request.param
     return builds.program('stream', _STREAM_DRIVER, simd=simd,
-                          units=('process', 'model_io'))
+                          units=('grid', 'process', 'model_io'))
 
 
 @pytest.fixture(scope='module', params=list(GRIDS))
@@ -1366,7 +1371,7 @@ def test_c_host_stream_reproduces_the_offline_model(stream_driver, stream_case, 
 
 
 def test_the_stream_driver_refuses_a_grid_the_library_refuses(builds, stream_case):
-    exe = builds.program('stream', _STREAM_DRIVER, simd=1, units=('process', 'model_io'))
+    exe = builds.program('stream', _STREAM_DRIVER, simd=1, units=('grid', 'process', 'model_io'))
     tail = _spec_tail(dfn_pairs.dfn2_grid_config(16000, 256, 24, 96))
     done = subprocess.run([str(exe), str(stream_case['source']),
                            str(stream_case['work'] / 'unused.bin'), '0', '16000', '960',

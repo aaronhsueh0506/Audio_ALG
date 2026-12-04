@@ -65,9 +65,7 @@ typedef struct DFN2State {
     void   *block;         /* the carved block, kept for dfn2_state_reset() */
     size_t  block_bytes;
 
-    long long stream_frame_index;   /* stream API counter; mixing APIs needs dfn2_state_reset() */
-    int   df_ring_idx;     /* next write position (unused by the mask-only model) */
-    int   df_ring_count;   /* frames accumulated; warm-up ends when full */
+    long long stream_frame_index;   /* frames enhanced since init or dfn2_state_reset() */
 } DFN2State;
 
 /* Bytes dfn2_state_init() carves for `grid`, a multiple of 16; 0 on NULL or an invalid grid. */
@@ -101,16 +99,9 @@ void dfn2_apply_atten_lim(int n_bins,
                           float *enh_re, float *enh_im,
                           float atten_lim_db);
 
-/* Network outputs -> enhanced spectrum, model.py compose() (mask-only: noisy * mask, `coefs` and `alpha` ignored): erb_mask
- * [n_erb] in [0,1], coefs [df_bins * df_order * 2], alpha clamped to [0, 1]; out_* delayed by df_lookahead frames. 1 when
- * out is valid, 0 during warm-up (not for the ISTFT) or on a NULL pointer or non-finite alpha. */
-int dfn2_enhance_spectrum(DFN2State *st,
-                 const float *spec_re, const float *spec_im,
-                 const float *erb_mask, const float *coefs, float alpha,
-                 float *out_re, float *out_im);
-
-/* Streaming form, one CURRENT spectrum per call: heads_valid 1 = the heads of frame current - mask_lookahead (0 only for the
- * first mask_lookahead frames, head pointers may then be NULL); a valid out is frame current - mask_lookahead - df_lookahead
+/* Network outputs -> enhanced spectrum, model.py compose() (mask-only: noisy * mask, `coefs` and `alpha` ignored), one CURRENT
+ * spectrum per call: heads_valid 1 = the heads of frame current - mask_lookahead (0 only for the first mask_lookahead frames,
+ * head pointers may then be NULL); a valid out is frame current - mask_lookahead - df_lookahead
  * (output_frame_index may be NULL). alpha clamped to [0, 1]; atten_lim_db 0 = off, else |atten_lim_db| dB (sign ignored).
  * 1 = valid out, 0 = warm-up, -1 = pointer, timing or non-finite alpha / atten_lim_db. */
 int dfn2_enhance_spectrum_stream(DFN2State *st,
