@@ -58,9 +58,7 @@ typedef struct UlcnetStreamLayout {
 } UlcnetStreamLayout;
 
 static int cfg_valid(const UlcnetStreamConfig *cfg) {
-    if (!cfg) return 0;
-    if (ulcnet_grid_validate(&cfg->grid) != ULCNET_GRID_OK) return 0;
-    return 1;
+    return cfg && ulcnet_grid_validate(&cfg->grid) == ULCNET_GRID_OK;
 }
 
 /* Framing config shared by layout and init. The stream's one FFT handle is borrowed when `fft` is non-NULL; regions are
@@ -81,7 +79,7 @@ static int stream_layout(const UlcnetStreamConfig *cfg, unsigned char *base, Ulc
     void *ptr;
     AcStftConfig scfg;
     UlcnetPrepostConfig pcfg;
-    size_t pp_bytes, fft_bytes, scratch_bytes, scratch_units;
+    size_t pp_bytes, fft_bytes, scratch_units;
     size_t hop, n_bins, plane;
 
     if (!cfg || !out || !total || !cfg_valid(cfg)) return -1;
@@ -99,10 +97,7 @@ static int stream_layout(const UlcnetStreamConfig *cfg, unsigned char *base, Ulc
         out->fft_mem = ptr;
 
         stft_config(&scfg, cfg->grid.n_fft, NULL);
-        out->stft_bytes = stream_borrowed_fft_size(ac_stft_get_mem_size(&scfg), cfg->grid.n_fft);
-        out->istft_bytes = stream_borrowed_fft_size(ac_istft_get_mem_size(&scfg), cfg->grid.n_fft);
-        if (out->stft_bytes == 0 || out->istft_bytes == 0) return -1;
-
+        if (stream_framing_sizes(&scfg, cfg->grid.n_fft, &out->stft_bytes, &out->istft_bytes) != 0) return -1;
         if (stream_carve(base, &cursor, out->stft_bytes, &ptr) != 0) return -1;
         out->stft_err_mem = ptr;
         if (stream_carve(base, &cursor, out->stft_bytes, &ptr) != 0) return -1;
@@ -124,8 +119,7 @@ static int stream_layout(const UlcnetStreamConfig *cfg, unsigned char *base, Ulc
                                     ck_add_size(ck_add_size(ck_mul_size(2u, n_bins),
                                                             ck_mul_size(2u, plane)), hop));
     }
-    scratch_bytes = ck_mul_size(scratch_units, sizeof(float));
-    if (MEM_SIZE_INVALID(scratch_bytes) || stream_carve(base, &cursor, scratch_bytes, &ptr) != 0) return -1;
+    if (stream_carve_n(base, &cursor, scratch_units, sizeof(float), &ptr) != 0) return -1;
     out->scratch_mem = ptr;
 
     *total = ck_align16_size(cursor);
@@ -154,12 +148,8 @@ int ulcnet_stream_get_mem_size(const UlcnetStreamConfig *cfg, StreamPoolDesc *de
     if (!desc || !cfg_valid(cfg)) return -1;
     if (stream_layout(cfg, NULL, &layout, &total) != 0) return -1;
 
-    memset(desc, 0, sizeof(*desc));
-    desc->descriptor_version = STREAM_POOL_DESC_VERSION;
-    desc->layout_version = ULCNET_STREAM_LAYOUT_VERSION;
-    desc->build_flags_hash = build_hash(cfg);
-    desc->alignment = ULCNET_STREAM_ALIGNMENT;
-    desc->bytes = (uint64_t)total;
+    stream_pool_desc_fill(desc, ULCNET_STREAM_LAYOUT_VERSION, build_hash(cfg), ULCNET_STREAM_ALIGNMENT,
+                          (uint64_t)total);
     return 0;
 }
 
@@ -180,8 +170,7 @@ static UlcnetStream *finish_init(const UlcnetStreamConfig *cfg, const UlcnetStre
         if (!s->fft) return NULL;
 
         stft_config(&scfg, cfg->grid.n_fft, s->fft);
-        if (ac_stft_get_mem_size(&scfg) != layout->stft_bytes || ac_istft_get_mem_size(&scfg) != layout->istft_bytes)
-            return NULL;
+        if (!stream_framing_matches(&scfg, layout->stft_bytes, layout->istft_bytes)) return NULL;
 
         s->stft_err = ac_stft_init(layout->stft_err_mem, layout->stft_bytes, &scfg);
         if (!s->stft_err) return NULL;
@@ -225,9 +214,8 @@ UlcnetStream *ulcnet_stream_init(const UlcnetStreamConfig *cfg, void *pool, size
 
     if (!desc || !cfg_valid(cfg)) return NULL;
     if (ulcnet_stream_get_mem_size(cfg, &own) != 0) return NULL;
-    if (!stream_pool_desc_equal(desc, &own) || stream_pool_check(pool, pool_bytes, &own) != 0) return NULL;
+    if (stream_pool_accept(desc, &own, pool, pool_bytes) != 0) return NULL;
 
-    memset(pool, 0, (size_t)own.bytes);
     if (stream_layout(cfg, (unsigned char *)pool, &layout, &total) != 0) return NULL;
     if (total != (size_t)own.bytes) return NULL;   /* sizing/carve agreement */
 

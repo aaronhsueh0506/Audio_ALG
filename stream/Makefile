@@ -5,32 +5,20 @@
 # same archive); `make -C stream test` force-loads the whole archive with audiolib into one program (a duplicate symbol
 # fails the link), links the same set as a shared object, walks every model id of ainr.h and aiaec.h
 # (tests/test_ai_audio.c) and audits the members and exports.
-CC ?= cc
-AR ?= ar
+# The customer archive is checked as C99: the default standard here is c99 (the module archives default to c11).
 CFLAGS ?= -O2 -std=c99 -Wall -Wextra -Wpedantic
-EXTRA_CFLAGS ?=
-SIMD ?= 1
-override SIMD := $(strip $(SIMD))
-BACKEND ?= ne10
-ifneq ($(BACKEND),ne10)
-$(error BACKEND must be ne10 (got '$(BACKEND)'): ne10 is the only FFT backend)
-endif
-WERROR ?= 0
-ifeq ($(WERROR),1)
-override CFLAGS += -Werror
-endif
 # PIC=1 compiles the parts with -fPIC (their own build directories), the way an SDK builds a shared object; on an ELF
 # host the shared-object probe of test-link runs only then (Darwin objects are position independent as built).
 PIC ?= 0
 ifeq ($(PIC),1)
 override EXTRA_CFLAGS += -fPIC
 endif
-override CFLAGS += -ffp-contract=off -fno-math-errno $(EXTRA_CFLAGS)
 LIB_NAME ?= libai_audio.a
 
-include ../lib/deps.mk
-$(eval $(call RESOLVE_COMMON_LIB))
-$(eval $(call CHECK_01,SIMD))
+# The shared configuration adds no include roots here: the test programs see the customer headers alone (TEST_ROOTS).
+STREAM_ROOT := .
+STREAM_CFLAGS = $(EXTRA_CFLAGS)
+include $(STREAM_ROOT)/common/stream_config.mk
 $(eval $(call CHECK_01,PIC))
 
 FWD = BACKEND=$(BACKEND) SIMD=$(SIMD) $(TOOLCHAIN_FWD)
@@ -39,11 +27,6 @@ FWD = BACKEND=$(BACKEND) SIMD=$(SIMD) $(TOOLCHAIN_FWD)
 # aggregates (an SDK makefile compiles that list into the same archive) and audit-symbols pins the member set to.
 PARTS := aiaec aiaec/deepvqe_s aiaec/ulcnet ainr ainr/dfn2
 
-BUILD_DIR ?= build
-override CC_TARGET_SIG := $(TARGET_ABI_SIGNATURE)
-CFG_SIG_PAYLOAD := CC_TARGET_SIG=$(CC_TARGET_SIG) CC=$(CC) AR=$(AR) CFLAGS=$(CFLAGS) SIMD=$(SIMD) BACKEND=$(BACKEND) WERROR=$(WERROR) COMMON_LIB=$(COMMON_LIB) LIB_NAME=$(LIB_NAME)
-CFG_SIG := $(shell printf '%s' "$(CFG_SIG_PAYLOAD)" | cksum | cut -d' ' -f1)
-OBJ_DIR := $(BUILD_DIR)/simd$(SIMD)-$(CFG_SIG)
 LIB := $(OBJ_DIR)/$(LIB_NAME)
 
 # The customer include roots: each product's header directory alone.

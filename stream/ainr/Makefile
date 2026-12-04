@@ -4,16 +4,14 @@
 STREAM_ROOT := ..
 LIB_NAME := libainr.a
 SOURCES := ainr.c
-HEADERS := ainr.h dfn2_grids.h graph_io_dfn2.h dfn2/dfn2_stream.h ../../lib/ainr/dfn2/dfn2_grid.h ../common/graph_io.h \
-	../common/stream_mem.h ../common/stream_run.h
-STREAM_INCLUDES := -Idfn2 -I../../lib/ainr/dfn2 -I../common -I../common/tests
+STREAM_INCLUDES := -Idfn2 -I../../lib/ainr/dfn2
 # The per-model suites build once per entry of MODELS (-DAINR_TEST_MODEL_ID=<AINR_MODEL_ID_*>); a suite that runs other
 # models sets its own MODELS.
 MODELS := full=AINR_MODEL_ID_FULL lite=AINR_MODEL_ID_LITE full_l0=AINR_MODEL_ID_FULL_L0
 MODEL_DEFINE := AINR_TEST_MODEL_ID
 
 # The suites link this archive, the dfn2 archive and audiolib; DFN2_LIB asks dfn2/ for its archive's path the first time
-# a recipe uses it (a plain `make clean` never runs a sub-make).
+# a recipe uses it.
 TEST_LIBS = "$(LIB)" "$(DFN2_LIB)" "$(COMMON_LIB)"
 
 include $(STREAM_ROOT)/common/stream.mk
@@ -28,12 +26,11 @@ FWD = BACKEND=$(BACKEND) SIMD=$(SIMD) $(TOOLCHAIN_FWD)
 dfn2-lib:
 	+$(MAKE) --no-print-directory -C dfn2 $(FWD) lib
 
-DFN2_LIB = $(eval DFN2_LIB := $$(shell $$(MAKE) -s --no-print-directory -C dfn2 $$(FWD) print-lib-path))$(DFN2_LIB)
+$(eval $(call SUB_LIB,DFN2_LIB,dfn2,FWD))
 
 # The test fixtures and the headers the suites include (ERB file reader, graph rows).
-TEST_DEPS := $(LIB) dfn2-lib $(wildcard tests/*.h) dfn2/tests/erb_fixture.h ainr_erb_file.h graph_io_dfn2.h \
-	../common/graph_io.h ../common/stream_check.h ../common/tests/stream_test.h ../common/tests/stream_test_work.h \
-	$(COMMON_LIB) $(COMMON_HEADERS)
+TEST_DEPS += dfn2-lib $(wildcard tests/*.h) dfn2/tests/erb_fixture.h ainr_erb_file.h graph_io_dfn2.h \
+	$(STREAM_COMMON)/graph_io.h $(STREAM_COMMON)/stream_check.h $(STREAM_COMMON)/tests/stream_test_work.h
 
 # model_id: 0 and an unknown id refused by every entry; each model's rows sized, initialised and given their graph and
 # head count; every other N in 1..64 AINR_ERR_NO_GRAPH, N = 65 refused.
@@ -43,8 +40,8 @@ test-model-id: tests/test_ainr_model_id.c $(TEST_DEPS) | _cfg_guard
 
 # graph_io: the DFN2 graph rows (graph_io_dfn2.h) against ainr_get_graph_info() of their model and the StreamWork of real
 # preprocess calls, once per model. stream_check_work() links ../common/stream_check.c (never in the archive).
-test-graph-io: tests/test_ainr_graph_io.c ../common/stream_check.c $(TEST_DEPS) | _cfg_guard
-	$(call RUN_PER_MODEL,test_ainr_graph_io,,../common/stream_check.c,)
+test-graph-io: tests/test_ainr_graph_io.c $(STREAM_COMMON)/stream_check.c $(TEST_DEPS) | _cfg_guard
+	$(call RUN_PER_MODEL,test_ainr_graph_io,,$(STREAM_COMMON)/stream_check.c,)
 
 # block: ainr.h against dfn2_stream_* driven directly on the full model's real grid-table rows.
 test-block: MODELS := full=AINR_MODEL_ID_FULL
@@ -90,16 +87,11 @@ test-atten-lim: tests/test_ainr_atten_lim.c $(TEST_DEPS) | _cfg_guard
 # order. Each prints, for one {sr, fft, hop_in} of its model, the status, the grid's lookaheads and the StreamWork views
 # of the first block with a job (grammar in the file), for the Python pins to compare against the exporter.
 work-dumper: tests/dump_work.c $(TEST_DEPS) | _cfg_guard
-	@set -e; for spec in $(MODELS); do \
-	  tag=$${spec%%=*}; id=$${spec#*=}; \
-	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -D$(MODEL_DEFINE)=$$id tests/dump_work.c $(TEST_LIBS) $(LDFLAGS) -lm \
-	    -o "$(OBJ_DIR)/dump_work_$$tag"; \
-	  echo "$(abspath $(OBJ_DIR))/dump_work_$$tag"; \
-	done
+	$(call PRINT_PER_MODEL,dump_work)
 
 # graph-io-dumper: tests/dump_graph_io.c prints the rows of graph_io_dfn2.h and the tables' layout constants; the Python
 # pin AINR/tests/test_dfn2_port_order.py compares them with a fresh export. Prints the binary path.
-$(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_dfn2.h ../common/graph_io.h ../common/stream_run.h | _cfg_guard
+$(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_dfn2.h $(STREAM_COMMON)/graph_io.h $(STREAM_COMMON)/stream_run.h | _cfg_guard
 	$(CC) $(CFLAGS) tests/dump_graph_io.c -lm -o "$@"
 
 graph-io-dumper: $(OBJ_DIR)/dump_graph_io

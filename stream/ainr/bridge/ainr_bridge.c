@@ -62,12 +62,6 @@ struct AinrBridge {
     int phase;              /* 0 idle, 1 hop begun, 2 model frame open */
 };
 
-/* ck_align16_size() with 0 for an overflow: no region of this layout has size 0. */
-static size_t align_up(size_t v) {
-    size_t aligned = ck_align16_size(v);
-    return MEM_SIZE_INVALID(aligned) ? 0u : aligned;
-}
-
 /* Capability gate: the three host grids the resamplers, FIFO capacities and
  * prefill calibration are sized for; hop = fft / 2. */
 static int grid_dims(int sample_rate, int fft_size, int *fft, int *hop) {
@@ -101,13 +95,54 @@ typedef struct Resolved {
 /* Bytes of an STFT/ISTFT object that borrows the bridge's FFT handle and window
  * table (the object that carves its own, less those two regions). */
 static size_t borrowed_bytes(size_t own_bytes, int fft_size) {
-    size_t shared = align_up(fft_get_mem_size(fft_size)) +
-                    align_up((size_t)fft_size * sizeof(float));
-    return own_bytes > shared ? align_up(own_bytes - shared) : 0u;
+    size_t shared = ck_add_size(ck_align16_size(fft_get_mem_size(fft_size)),
+                                ck_align16_size((size_t)fft_size * sizeof(float)));
+    return own_bytes > shared ? ck_align16_size(own_bytes - shared) : 0u;
+}
+
+/* The pool's regions, in carve order (bump AINR_BRIDGE_LAYOUT_VERSION on a change): the bridge itself, then the FFT
+ * handles, resamplers, windows, STFT / ISTFT objects and buffers. */
+typedef struct BridgeLayout {
+    void *self;
+    void *fft_n, *fft48, *up_e, *up_p, *down;
+    void *win_n, *win48;
+    void *synth_e, *synth_p, *synth48, *stft_e, *stft_p;
+    void *e_hop, *p_hop, *fifo_e, *fifo_p, *chunk48, *out_fifo;
+    void *spec_e48, *spec_p48, *out48;
+} BridgeLayout;
+
+/* One carve walk over r: sizing (base == NULL, the pointers stay NULL) or placing; -1 on overflow. */
+static int bridge_layout(const Resolved *r, unsigned char *base, BridgeLayout *l, size_t *total) {
+    size_t cursor = 0;
+    if (stream_carve(base, &cursor, sizeof(AinrBridge), &l->self) != 0 ||
+        stream_carve(base, &cursor, r->fft_n_bytes, &l->fft_n) != 0 ||
+        stream_carve(base, &cursor, r->fft48_bytes, &l->fft48) != 0 ||
+        stream_carve(base, &cursor, r->up_bytes, &l->up_e) != 0 ||
+        stream_carve(base, &cursor, r->up_bytes, &l->up_p) != 0 ||
+        stream_carve(base, &cursor, r->down_bytes, &l->down) != 0 ||
+        stream_carve_n(base, &cursor, (size_t)r->fft_n, sizeof(float), &l->win_n) != 0 ||
+        stream_carve_n(base, &cursor, B48_FFT, sizeof(float), &l->win48) != 0 ||
+        stream_carve(base, &cursor, r->synth_n_bytes, &l->synth_e) != 0 ||
+        stream_carve(base, &cursor, r->synth_n_bytes, &l->synth_p) != 0 ||
+        stream_carve(base, &cursor, r->synth48_bytes, &l->synth48) != 0 ||
+        stream_carve(base, &cursor, r->stft48_bytes, &l->stft_e) != 0 ||
+        stream_carve(base, &cursor, r->stft48_bytes, &l->stft_p) != 0 ||
+        stream_carve_n(base, &cursor, (size_t)r->hop_n, sizeof(float), &l->e_hop) != 0 ||
+        stream_carve_n(base, &cursor, (size_t)r->hop_n, sizeof(float), &l->p_hop) != 0 ||
+        stream_carve_n(base, &cursor, FIFO48_CAP, sizeof(float), &l->fifo_e) != 0 ||
+        stream_carve_n(base, &cursor, FIFO48_CAP, sizeof(float), &l->fifo_p) != 0 ||
+        stream_carve_n(base, &cursor, B48_HOP, sizeof(float), &l->chunk48) != 0 ||
+        stream_carve_n(base, &cursor, OUT_FIFO_CAP, sizeof(float), &l->out_fifo) != 0 ||
+        stream_carve_n(base, &cursor, B48_BINS, sizeof(Complex), &l->spec_e48) != 0 ||
+        stream_carve_n(base, &cursor, B48_BINS, sizeof(Complex), &l->spec_p48) != 0 ||
+        stream_carve_n(base, &cursor, B48_BINS, sizeof(Complex), &l->out48) != 0)
+        return -1;
+    *total = ck_align16_size(cursor);
+    return MEM_SIZE_INVALID(*total) ? -1 : 0;
 }
 
 static int resolve(const AinrBridgeConfig *cfg, Resolved *r) {
-    size_t value;
+    BridgeLayout layout;
     if (!cfg || !r || grid_dims(cfg->sample_rate, cfg->fft_size,
                                 &r->fft_n, &r->hop_n) != 0)
         return -1;
@@ -128,40 +163,10 @@ static int resolve(const AinrBridgeConfig *cfg, Resolved *r) {
         !r->synth48_bytes || !r->stft48_bytes || !r->up_bytes ||
         !r->down_bytes)
         return -1;
-    value = align_up(sizeof(AinrBridge));
-#define ADD_REGION(bytes_) do { \
-        size_t add_ = align_up((size_t)(bytes_)); \
-        if (!add_ || value > SIZE_MAX - add_) return -1; \
-        value += add_; \
-    } while (0)
-    ADD_REGION(r->fft_n_bytes);
-    ADD_REGION(r->fft48_bytes);
-    ADD_REGION(r->up_bytes);
-    ADD_REGION(r->up_bytes);
-    ADD_REGION(r->down_bytes);
-    ADD_REGION((size_t)r->fft_n * sizeof(float));        /* win_n   */
-    ADD_REGION((size_t)B48_FFT * sizeof(float));         /* win48   */
-    ADD_REGION(r->synth_n_bytes);                        /* synth_e */
-    ADD_REGION(r->synth_n_bytes);                        /* synth_p */
-    ADD_REGION(r->synth48_bytes);                        /* synth48 */
-    ADD_REGION(r->stft48_bytes);                         /* stft_e  */
-    ADD_REGION(r->stft48_bytes);                         /* stft_p  */
-    ADD_REGION((size_t)r->hop_n * sizeof(float));        /* e_hop   */
-    ADD_REGION((size_t)r->hop_n * sizeof(float));        /* p_hop   */
-    ADD_REGION((size_t)FIFO48_CAP * sizeof(float));      /* fifo_e  */
-    ADD_REGION((size_t)FIFO48_CAP * sizeof(float));      /* fifo_p  */
-    ADD_REGION((size_t)B48_HOP * sizeof(float));         /* chunk48 */
-    ADD_REGION((size_t)OUT_FIFO_CAP * sizeof(float));    /* out_fifo */
-    ADD_REGION((size_t)B48_BINS * sizeof(Complex));      /* spec_e48 */
-    ADD_REGION((size_t)B48_BINS * sizeof(Complex));      /* spec_p48 */
-    ADD_REGION((size_t)B48_BINS * sizeof(Complex));      /* out48   */
-#undef ADD_REGION
-    r->bytes = value;
-    return 0;
+    return bridge_layout(r, NULL, &layout, &r->bytes);
 }
 
-static void fill_descriptor(const AinrBridgeConfig *cfg, const Resolved *r,
-                            AinrBridgeMemReq *out) {
+static void fill_descriptor(const AinrBridgeConfig *cfg, const Resolved *r, StreamPoolDesc *out) {
     uint32_t h = AC_FNV1A_SEED;
     h = ac_fnv1a_u32(h, AINR_BRIDGE_LAYOUT_VERSION);
     h = ac_fnv1a_u32(h, (uint32_t)cfg->sample_rate);
@@ -173,12 +178,7 @@ static void fill_descriptor(const AinrBridgeConfig *cfg, const Resolved *r,
      * is refused on the hash. */
     h = ac_fnv1a_u32(h, (uint32_t)r->up_bytes);
     h = ac_fnv1a_u32(h, (uint32_t)r->down_bytes);
-    memset(out, 0, sizeof(*out));
-    out->descriptor_version = STREAM_POOL_DESC_VERSION;
-    out->layout_version = AINR_BRIDGE_LAYOUT_VERSION;
-    out->build_flags_hash = ac_memreq_abi_hash(h);
-    out->alignment = BRIDGE_ALIGN;
-    out->bytes = (uint64_t)r->bytes;
+    stream_pool_desc_fill(out, AINR_BRIDGE_LAYOUT_VERSION, ac_memreq_abi_hash(h), BRIDGE_ALIGN, (uint64_t)r->bytes);
 }
 
 AinrBridgeConfig ainr_bridge_default_config(int sample_rate, int lookahead_frames) {
@@ -190,21 +190,16 @@ AinrBridgeConfig ainr_bridge_default_config(int sample_rate, int lookahead_frame
     return cfg;
 }
 
-int ainr_bridge_get_mem_size(const AinrBridgeConfig *cfg, AinrBridgeMemReq *req) {
-    Resolved r;
-    if (!req || resolve(cfg, &r) != 0) return -1;
-    fill_descriptor(cfg, &r, req);
-    return 0;
-}
-
-/* The customer's descriptor and the shared StreamPoolDesc are one 32-byte layout; init compares them with the shared check. */
+/* The customer's descriptor and the shared StreamPoolDesc are one 32-byte layout; init compares them with the shared gate. */
 typedef char ainr_bridge_memreq_is_a_pool_desc[sizeof(AinrBridgeMemReq) == sizeof(StreamPoolDesc) ? 1 : -1];
 
-static int descriptor_matches(const AinrBridgeMemReq *a, const AinrBridgeMemReq *b) {
-    StreamPoolDesc da, db;
-    memcpy(&da, a, sizeof da);
-    memcpy(&db, b, sizeof db);
-    return stream_pool_desc_equal(&da, &db);
+int ainr_bridge_get_mem_size(const AinrBridgeConfig *cfg, AinrBridgeMemReq *req) {
+    Resolved r;
+    StreamPoolDesc desc;
+    if (!req || resolve(cfg, &r) != 0) return -1;
+    fill_descriptor(cfg, &r, &desc);
+    memcpy(req, &desc, sizeof *req);
+    return 0;
 }
 
 static void clear_streams(AinrBridge *b) {
@@ -262,81 +257,56 @@ static int calibrate_prefill(AinrBridge *b) {
 
 static AinrBridge *bridge_construct(const AinrBridgeConfig *cfg, void *mem, size_t bytes, const AinrBridgeMemReq *expected) {
     Resolved r;
-    AinrBridgeMemReq req;
+    BridgeLayout l;
+    StreamPoolDesc given, own;
     AinrBridge *b;
-    unsigned char *cursor, *end;
+    size_t total = 0;
     int lat_up, lat_down;
     long long sixths;
-    if (!mem || (uintptr_t)mem % BRIDGE_ALIGN != 0u || resolve(cfg, &r) != 0)
-        return NULL;
-    fill_descriptor(cfg, &r, &req);
-    if (bytes < r.bytes || !descriptor_matches(expected, &req))
-        return NULL;
-    memset(mem, 0, r.bytes);
-    b = (AinrBridge *)mem;
+    if (resolve(cfg, &r) != 0) return NULL;
+    fill_descriptor(cfg, &r, &own);
+    memcpy(&given, expected, sizeof given);
+    if (stream_pool_accept(&given, &own, mem, bytes) != 0) return NULL;
+    if (bridge_layout(&r, (unsigned char *)mem, &l, &total) != 0 || total != r.bytes) return NULL;
+    b = (AinrBridge *)l.self;
     b->fft_n = r.fft_n;
     b->hop_n = r.hop_n;
-    cursor = (unsigned char *)mem + align_up(sizeof(*b));
-    end = (unsigned char *)mem + r.bytes;
-    /* The carve order is the ADD_REGION order of resolve(); a region missing from either list stops here. */
-#define TAKE(ptr_, type_, bytes_) do { \
-        size_t take_ = align_up((size_t)(bytes_)); \
-        if (!take_ || (size_t)(end - cursor) < take_) return NULL; \
-        ptr_ = (type_)cursor; \
-        cursor += take_; \
-    } while (0)
-    {
-        void *region;
-        TAKE(region, void *, r.fft_n_bytes);
-        b->fft_n_handle = fft_init(region, r.fft_n_bytes, r.fft_n);
-        TAKE(region, void *, r.fft48_bytes);
-        b->fft48 = fft_init(region, r.fft48_bytes, B48_FFT);
-        TAKE(region, void *, r.up_bytes);
-        b->up_e = audio_resampler_init(region, r.up_bytes, cfg->sample_rate, B48_RATE, 1);
-        TAKE(region, void *, r.up_bytes);
-        b->up_p = audio_resampler_init(region, r.up_bytes, cfg->sample_rate, B48_RATE, 1);
-        TAKE(region, void *, r.down_bytes);
-        b->down = audio_resampler_init(region, r.down_bytes, B48_RATE, cfg->sample_rate, 1);
-    }
+    b->fft_n_handle = fft_init(l.fft_n, r.fft_n_bytes, r.fft_n);
+    b->fft48 = fft_init(l.fft48, r.fft48_bytes, B48_FFT);
+    b->up_e = audio_resampler_init(l.up_e, r.up_bytes, cfg->sample_rate, B48_RATE, 1);
+    b->up_p = audio_resampler_init(l.up_p, r.up_bytes, cfg->sample_rate, B48_RATE, 1);
+    b->down = audio_resampler_init(l.down, r.down_bytes, B48_RATE, cfg->sample_rate, 1);
     if (!b->fft_n_handle || !b->fft48 || !b->up_e || !b->up_p || !b->down)
         return NULL;
-    TAKE(b->win_n, float *, (size_t)r.fft_n * sizeof(float));
-    TAKE(b->win48, float *, (size_t)B48_FFT * sizeof(float));
+    b->win_n = (float *)l.win_n;
+    b->win48 = (float *)l.win48;
     ac_window_build(b->win_n, r.fft_n);
     ac_window_build(b->win48, B48_FFT);
     {
         AcStftConfig nc, wc;
-        void *region;
         ac_stft_config_default(&nc, r.fft_n);
         nc.fft = b->fft_n_handle;
         nc.window = b->win_n;
         ac_stft_config_default(&wc, B48_FFT);   /* scales stay 1: a scaled model applies its own */
         wc.fft = b->fft48;
         wc.window = b->win48;
-        TAKE(region, void *, r.synth_n_bytes);
-        b->synth_e = ac_istft_init(region, r.synth_n_bytes, &nc);
-        TAKE(region, void *, r.synth_n_bytes);
-        b->synth_p = ac_istft_init(region, r.synth_n_bytes, &nc);
-        TAKE(region, void *, r.synth48_bytes);
-        b->synth48 = ac_istft_init(region, r.synth48_bytes, &wc);
-        TAKE(region, void *, r.stft48_bytes);
-        b->stft_e = ac_stft_init(region, r.stft48_bytes, &wc);
-        TAKE(region, void *, r.stft48_bytes);
-        b->stft_p = ac_stft_init(region, r.stft48_bytes, &wc);
+        b->synth_e = ac_istft_init(l.synth_e, r.synth_n_bytes, &nc);
+        b->synth_p = ac_istft_init(l.synth_p, r.synth_n_bytes, &nc);
+        b->synth48 = ac_istft_init(l.synth48, r.synth48_bytes, &wc);
+        b->stft_e = ac_stft_init(l.stft_e, r.stft48_bytes, &wc);
+        b->stft_p = ac_stft_init(l.stft_p, r.stft48_bytes, &wc);
     }
     if (!b->synth_e || !b->synth_p || !b->synth48 || !b->stft_e || !b->stft_p)
         return NULL;
-    TAKE(b->e_hop, float *, (size_t)r.hop_n * sizeof(float));
-    TAKE(b->p_hop, float *, (size_t)r.hop_n * sizeof(float));
-    TAKE(b->fifo_e, float *, (size_t)FIFO48_CAP * sizeof(float));
-    TAKE(b->fifo_p, float *, (size_t)FIFO48_CAP * sizeof(float));
-    TAKE(b->chunk48, float *, (size_t)B48_HOP * sizeof(float));
-    TAKE(b->out_fifo, float *, (size_t)OUT_FIFO_CAP * sizeof(float));
-    TAKE(b->spec_e48, Complex *, (size_t)B48_BINS * sizeof(Complex));
-    TAKE(b->spec_p48, Complex *, (size_t)B48_BINS * sizeof(Complex));
-    TAKE(b->out48, Complex *, (size_t)B48_BINS * sizeof(Complex));
-#undef TAKE
-    if (cursor != end) return NULL;
+    b->e_hop = (float *)l.e_hop;
+    b->p_hop = (float *)l.p_hop;
+    b->fifo_e = (float *)l.fifo_e;
+    b->fifo_p = (float *)l.fifo_p;
+    b->chunk48 = (float *)l.chunk48;
+    b->out_fifo = (float *)l.out_fifo;
+    b->spec_e48 = (Complex *)l.spec_e48;
+    b->spec_p48 = (Complex *)l.spec_p48;
+    b->out48 = (Complex *)l.out48;
 
     b->prefill = calibrate_prefill(b);
     lat_up = audio_resampler_latency_input_frames(b->up_e);
@@ -391,22 +361,14 @@ static int push_up(AinrBridge *b, AudioResampler *up, const float *hop, float *f
     return produced;
 }
 
-/* 1 when every part of the n bins is finite and at most 2^68 in magnitude. */
-static int bins_in_range(const Complex *x, int n) {
-    const float *f = (const float *)x;
-    int k;
-    for (k = 0; k < 2 * n; ++k) {
-        uint32_t bits;
-        memcpy(&bits, &f[k], sizeof bits);
-        if ((bits & 0x7FFFFFFFu) > B48_BIN_LIMIT_BITS) return 0;
-    }
-    return 1;
-}
-
 int ainr_bridge_begin(AinrBridge *b, const Complex *estimate_spec, const Complex *apply_spec) {
     int produced_e, produced_p;
+    size_t parts;
     if (!b || !estimate_spec || !apply_spec || b->phase != 0) return -1;
-    if (!bins_in_range(estimate_spec, b->fft_n / 2 + 1) || !bins_in_range(apply_spec, b->fft_n / 2 + 1)) return -1;
+    parts = 2 * (size_t)(b->fft_n / 2 + 1);   /* a bin is finite and at most 2^68 in both its parts */
+    if (!stream_plane_within((const float *)estimate_spec, parts, B48_BIN_LIMIT_BITS) ||
+        !stream_plane_within((const float *)apply_spec, parts, B48_BIN_LIMIT_BITS))
+        return -1;
     ac_istft_push(b->synth_e, estimate_spec, b->e_hop);
     ac_istft_push(b->synth_p, apply_spec, b->p_hop);
     produced_e = push_up(b, b->up_e, b->e_hop, b->fifo_e);
@@ -429,7 +391,8 @@ int ainr_bridge_model_begin(AinrBridge *b, AinrBridgeFrame *frame) {
         memmove(b->fifo_p, b->fifo_p + B48_HOP, (size_t)b->fill * sizeof(float));
         memset(b->out48, 0, (size_t)B48_BINS * sizeof(Complex));
         b->phase = 2;
-        if (bins_in_range(b->spec_e48, B48_BINS) && bins_in_range(b->spec_p48, B48_BINS)) {
+        if (stream_plane_within((const float *)b->spec_e48, 2 * (size_t)B48_BINS, B48_BIN_LIMIT_BITS) &&
+            stream_plane_within((const float *)b->spec_p48, 2 * (size_t)B48_BINS, B48_BIN_LIMIT_BITS)) {
             frame->estimate_spec = b->spec_e48;
             frame->apply_spec = b->spec_p48;
             frame->out_spec = b->out48;

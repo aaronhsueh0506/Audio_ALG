@@ -5,10 +5,7 @@ STREAM_ROOT := ..
 LIB_NAME := libaiaec.a
 SOURCES := aiaec.c
 LIB_DIRS := ../../lib/aiaec/deepvqe_s ../../lib/aiaec/ulcnet
-HEADERS := aiaec.h aiaec_internal.h graph_io_deepvqe.h graph_io_ulcnet.h \
-	$(wildcard deepvqe_s/*.h ulcnet/*.h $(addsuffix /*.h,$(LIB_DIRS))) \
-	$(STREAM_ROOT)/common/graph_io.h $(STREAM_ROOT)/common/stream_mem.h $(STREAM_ROOT)/common/stream_run.h
-STREAM_INCLUDES := -Ideepvqe_s -Iulcnet $(addprefix -I,$(LIB_DIRS)) -I$(STREAM_ROOT)/common -I$(STREAM_ROOT)/common/tests
+STREAM_INCLUDES := -Ideepvqe_s -Iulcnet $(addprefix -I,$(LIB_DIRS))
 MODELS := deepvqe_s=AIAEC_MODEL_ID_E2E align_ulcnet=AIAEC_MODEL_ID_HYBRID
 MODEL_DEFINE := AIAEC_TEST_MODEL_ID
 
@@ -17,9 +14,10 @@ include $(STREAM_ROOT)/common/stream.mk
 # Forwarded to the model directories' Makefiles.
 FWD = BACKEND=$(BACKEND) SIMD=$(SIMD) $(TOOLCHAIN_FWD)
 
-# The model archives, built before a test links them. PART_LIBS is read inside recipes, after `part-libs` has run.
-PART_LIBS = $(shell for d in deepvqe_s ulcnet; do $(MAKE) -s --no-print-directory -C $$d $(FWD) print-lib-path; done)
-TEST_LIBS = "$(LIB)" $(addprefix ",$(addsuffix ",$(PART_LIBS))) "$(COMMON_LIB)"
+# The model archives, built before a test links them; each path is asked of its directory the first time a recipe uses it.
+$(eval $(call SUB_LIB,DEEPVQE_LIB,deepvqe_s,FWD))
+$(eval $(call SUB_LIB,ULCNET_LIB,ulcnet,FWD))
+TEST_LIBS = "$(LIB)" "$(DEEPVQE_LIB)" "$(ULCNET_LIB)" "$(COMMON_LIB)"
 
 .PHONY: test part-libs test-model-id test-graph-io test-block test-batching test-freq test-nonfinite test-pool-gates \
 	test-state-generation test-latency test-packet work-dumper graph-io-dumper packet-driver
@@ -27,7 +25,7 @@ TEST_LIBS = "$(LIB)" $(addprefix ",$(addsuffix ",$(PART_LIBS))) "$(COMMON_LIB)"
 part-libs:
 	+@for d in deepvqe_s ulcnet; do $(MAKE) --no-print-directory -C $$d $(FWD) lib >/dev/null || exit 1; done
 
-TEST_DEPS := $(LIB) part-libs $(COMMON_LIB) $(COMMON_HEADERS) $(wildcard tests/*.h) $(STREAM_ROOT)/common/tests/stream_test.h
+TEST_DEPS += part-libs $(wildcard tests/*.h)
 
 # Every model id refused by every entry, each model's rows: refusal order, the delivered grids, its own block.
 test-model-id: $(TEST_DEPS) tests/test_aiaec_model_id.c | _cfg_guard
@@ -35,8 +33,8 @@ test-model-id: $(TEST_DEPS) tests/test_aiaec_model_id.c | _cfg_guard
 
 # The graph rows against aiaec_get_graph_info() and the StreamWork of real pre calls; stream_check_work() links
 # ../common/stream_check.c (never in the archive).
-test-graph-io: $(TEST_DEPS) tests/test_aiaec_graph_io.c graph_io_deepvqe.h graph_io_ulcnet.h $(STREAM_ROOT)/common/graph_io.h | _cfg_guard
-	$(call RUN_PER_MODEL,test_aiaec_graph_io,,$(STREAM_ROOT)/common/stream_check.c,)
+test-graph-io: $(TEST_DEPS) tests/test_aiaec_graph_io.c graph_io_deepvqe.h graph_io_ulcnet.h $(STREAM_COMMON)/graph_io.h | _cfg_guard
+	$(call RUN_PER_MODEL,test_aiaec_graph_io,,$(STREAM_COMMON)/stream_check.c,)
 
 # The block entries against the model streams driven directly, work views, kind / size rejection.
 test-block: $(TEST_DEPS) tests/test_aiaec_block.c | _cfg_guard
@@ -77,7 +75,7 @@ test: test-model-id test-graph-io test-block test-batching test-freq test-nonfin
 
 # graph-io-dumper: tests/dump_graph_io.c prints the rows of both graph tables with the libraries' layout versions;
 # AIAEC/tests/test_aiaec_bind_info_pin.py compares them with a fresh export. Prints the binary path.
-$(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_deepvqe.h graph_io_ulcnet.h $(STREAM_ROOT)/common/graph_io.h | _cfg_guard
+$(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_deepvqe.h graph_io_ulcnet.h $(STREAM_COMMON)/graph_io.h | _cfg_guard
 	$(CC) $(CFLAGS) tests/dump_graph_io.c -lm -o "$@"
 
 graph-io-dumper: $(OBJ_DIR)/dump_graph_io
@@ -86,12 +84,7 @@ graph-io-dumper: $(OBJ_DIR)/dump_graph_io
 # work-dumper: tests/dump_work.c once per model, the paths printed in MODELS order (deepvqe_s, then align_ulcnet).
 # AIAEC/tests/test_aiaec_bind_info_pin.py runs them and compares the StreamWork views of a real pre call with the export.
 work-dumper: $(TEST_DEPS) tests/dump_work.c | _cfg_guard
-	@set -e; for spec in $(MODELS); do \
-	  tag=$${spec%%=*}; id=$${spec#*=}; \
-	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -D$(MODEL_DEFINE)=$$id tests/dump_work.c $(TEST_LIBS) $(LDFLAGS) -lm \
-	    -o "$(OBJ_DIR)/dump_work_$$tag"; \
-	  echo "$(abspath $(OBJ_DIR))/dump_work_$$tag"; \
-	done
+	$(call PRINT_PER_MODEL,dump_work)
 
 # packet-driver: tests/packet_driver.c (the hybrid model's _freq family behind a binary stdin/stdout protocol, N chosen
 # per request); prints the binary path for AIAEC/tests/test_aiaec_packet_ort.py.

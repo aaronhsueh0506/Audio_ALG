@@ -1,7 +1,8 @@
-/* stream_mem.h unit test: StreamMemReq layout, stream_carve, stream_plane_within,
- * stream_planes_within, stream_s16_to_f32, stream_borrowed_fft_size, stream_set_in / stream_set_out, StreamPoolDesc,
- * stream_pool_desc_equal, stream_pool_check, the streams' float -> int16 output rule (sk_clip_scale_to_s16_arr) and the
- * stream_test.h helpers they use. */
+/* stream_mem.h unit test: StreamMemReq layout, stream_carve, stream_carve_n, stream_plane_within,
+ * stream_planes_within, stream_s16_to_f32, stream_borrowed_fft_size, stream_framing_sizes / stream_framing_matches,
+ * stream_set_in / stream_set_out, StreamPoolDesc, stream_pool_desc_fill, stream_pool_desc_equal, stream_pool_check,
+ * stream_pool_accept, the streams' float -> int16 output rule (sk_clip_scale_to_s16_arr) and the stream_test.h helpers
+ * they use. */
 #include "stream_mem.h"
 #include "utility/simd_kernels.h"
 #include "stream_test.h"
@@ -275,6 +276,70 @@ static void test_borrowed_fft_size(void) {
     }
 }
 
+/* stream_pool_desc_fill sets all seven fields whatever the destination held; stream_pool_accept zeroes exactly own->bytes
+ * of an accepted pool and touches nothing on a refusal. */
+static void test_pool_fill_accept(void) {
+    StreamPoolDesc d, own;
+    unsigned char *raw = NULL, *pool = stream_test_guarded_pool(256u, &raw);
+    size_t k;
+
+    memset(&d, 0xFF, sizeof d);
+    stream_pool_desc_fill(&d, 7u, 0xA5A5A5A5u, 16u, 4096u);
+    own = desc_sample();
+    CHECK(stream_pool_desc_equal(&d, &own) == 1 && d.reserved0 == 0u && d.reserved1 == 0u &&
+          d.descriptor_version == STREAM_POOL_DESC_VERSION, "fill: every field set, reserved words 0");
+    stream_pool_desc_fill(&d, 1u, 2u, 3u, (uint64_t)1 << 40);
+    CHECK(d.layout_version == 1u && d.build_flags_hash == 2u && d.alignment == 3u && d.bytes == ((uint64_t)1 << 40),
+          "fill: the arguments land in their own fields");
+
+    stream_pool_desc_fill(&own, 7u, 0xA5A5A5A5u, 16u, 100u);
+    d = own;
+    CHECK(stream_pool_accept(&d, &own, pool, 256u) == 0, "accept: equal descriptor, pool large enough");
+    for (k = 0; k < 256u; ++k)
+        if (pool[k] != (k < 100u ? 0u : (unsigned)STREAM_TEST_CANARY)) { CHECK(0, "accept: byte %zu is %u", k, pool[k]); break; }
+    CHECK(stream_test_guards_intact(raw, 256u), "accept wrote outside the pool");
+
+    memset(pool, STREAM_TEST_CANARY, 256u);
+    d.build_flags_hash ^= 1u;
+    CHECK(stream_pool_accept(&d, &own, pool, 256u) == -1 && stream_pool_accept(NULL, &own, pool, 256u) == -1 &&
+          stream_pool_accept(&own, NULL, pool, 256u) == -1, "accept: a differing or NULL descriptor is refused");
+    CHECK(stream_pool_accept(&own, &own, pool, 99u) == -1 && stream_pool_accept(&own, &own, NULL, 256u) == -1 &&
+          stream_pool_accept(&own, &own, pool + 8, 248u) == -1, "accept: a short, NULL or misaligned pool is refused");
+    for (k = 0; k < 256u; ++k)
+        if (pool[k] != STREAM_TEST_CANARY) { CHECK(0, "a refusal wrote byte %zu", k); break; }
+    free(raw);
+}
+
+/* stream_framing_sizes gives the borrowed sizes of an unborrowed config and refuses a size of 0; stream_framing_matches
+ * is true for the config that borrows a handle only at exactly those sizes. */
+static void test_framing(void) {
+    const int ffts[] = {256, 512, 1024};
+    size_t i, a, b;
+    AcStftConfig cfg;
+
+    for (i = 0; i < sizeof ffts / sizeof ffts[0]; ++i) {
+        const int n = ffts[i];
+        ac_stft_config_default(&cfg, n);
+        cfg.ola = AC_OLA_ACCUMULATE;
+        CHECK(stream_framing_sizes(&cfg, n, &a, &b) == 0 &&
+              a == stream_borrowed_fft_size(ac_stft_get_mem_size(&cfg), n) &&
+              b == stream_borrowed_fft_size(ac_istft_get_mem_size(&cfg), n) && a > 0u && b > 0u, "n_fft %d: sizes", n);
+        {
+            void *fft_mem = stream_test_alloc(fft_get_mem_size(n), 16u, 0);
+            FftHandle *fft = fft_init(fft_mem, fft_get_mem_size(n), n);
+            AcStftConfig bor = cfg;
+            bor.fft = fft;
+            CHECK(fft != NULL && stream_framing_matches(&bor, a, b) == 1, "n_fft %d: the borrowing config matches", n);
+            CHECK(stream_framing_matches(&bor, a + 1u, b) == 0 && stream_framing_matches(&bor, a, b - 1u) == 0,
+                  "n_fft %d: either size off by one is a mismatch", n);
+            free(fft_mem);
+        }
+    }
+    ac_stft_config_default(&cfg, 1000);   /* not a supported FFT length: both own sizes are 0 */
+    a = b = 1u;
+    CHECK(stream_framing_sizes(&cfg, 1000, &a, &b) == -1 && (a == 0u || b == 0u), "an unsupported n_fft is refused");
+}
+
 static void test_helpers(void) {
     uint32_t s = 0u, t = 12345u;
     uint32_t want;
@@ -321,6 +386,14 @@ int main(void) {
     CHECK(stream_carve(base, &cur, 8, &q) == 0 && q == (void *)(base + 16) && cur == 24, "aligned carve");
     cur = 24;
     CHECK(stream_carve(NULL, &cur, (size_t)-1, &p) == -1 && cur == 24, "overflow leaves cursor");
+    cur = 5;
+    CHECK(stream_carve_n(NULL, &cur, 3u, sizeof(float), &p) == 0 && p == NULL && cur == 28u, "counted size-only carve");
+    CHECK(stream_carve_n(base, &cur, 2u, sizeof(float), &q) == 0 && q == (void *)(base + 32) && cur == 40u,
+          "counted aligned carve");
+    cur = 7;
+    q = base;
+    CHECK(stream_carve_n(NULL, &cur, (size_t)-1, sizeof(float), &q) == -1 && stream_carve_n(NULL, &cur, 2u, (size_t)-1, &q) == -1 &&
+          stream_carve_n(NULL, &cur, 1u, 0u, NULL) == 0 && cur == 16u && q == base, "a saturating count or element size is refused");
 
     CHECK(clip_s16(0.5f) == 16384 && clip_s16(2.0f) == 32767 &&
           clip_s16(-2.0f) == -32768 && clip_s16(NAN) == 0 &&
@@ -372,8 +445,10 @@ int main(void) {
     test_s16_to_f32();
     test_set_in_out();
     test_borrowed_fft_size();
+    test_framing();
     test_pool_desc();
     test_pool_check();
+    test_pool_fill_accept();
     test_helpers();
     {
         char detail[32];

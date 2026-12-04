@@ -3,10 +3,8 @@
 STREAM_ROOT := ../..
 LIB_NAME := libaiaec_front.a
 SOURCES := aiaec_front.c
-HEADERS := aiaec_front.h aiaec_front_internal.h ../aiaec.h ../aiaec_internal.h \
-	$(STREAM_ROOT)/common/stream_mem.h $(STREAM_ROOT)/common/stream_run.h
 PROFILE ?= 1
-STREAM_INCLUDES = -I.. -I$(STREAM_ROOT)/common -I$(STREAM_ROOT)/common/tests -I$(AEC_DIR)/include -DAEC_STAGE_TIMING=$(PROFILE)
+STREAM_INCLUDES = -I.. -I$(AEC_DIR)/include -DAEC_STAGE_TIMING=$(PROFILE)
 NO_STDIO ?= 0
 DEBUG ?= 0
 TOOLCHAIN_CHECK ?= 1
@@ -31,15 +29,18 @@ endif
 _aec_lib:
 	+$(MAKE) --no-print-directory -C $(AEC_DIR) $(AEC_FWD) lib
 
-# The AIAEC archives, built before a test links them: libaiaec.a and both model streams (aiaec.c references both).
+# The AIAEC archives, built before a test links them: libaiaec.a and both model streams (aiaec.c references both); each
+# path is asked of its directory the first time a recipe uses it.
 PART_DIRS := .. ../deepvqe_s ../ulcnet
-PART_LIBS = $(shell for d in $(PART_DIRS); do $(MAKE) -s --no-print-directory -C $$d $(PARENT_FWD) print-lib-path | tail -1; done)
-TEST_LIBS = "$(LIB)" $(addprefix ",$(addsuffix ",$(PART_LIBS))) "$(AEC_LIB)" "$(COMMON_LIB)"
+$(eval $(call SUB_LIB,AIAEC_LIB,..,PARENT_FWD))
+$(eval $(call SUB_LIB,DEEPVQE_LIB,../deepvqe_s,PARENT_FWD))
+$(eval $(call SUB_LIB,ULCNET_LIB,../ulcnet,PARENT_FWD))
+TEST_LIBS = "$(LIB)" "$(AIAEC_LIB)" "$(DEEPVQE_LIB)" "$(ULCNET_LIB)" "$(AEC_LIB)" "$(COMMON_LIB)"
 
 part-libs:
 	+@for d in $(PART_DIRS); do $(MAKE) --no-print-directory -C $$d $(PARENT_FWD) lib >/dev/null || exit 1; done
 
-TEST_DEPS := $(LIB) part-libs _aec_lib $(STREAM_ROOT)/common/tests/stream_test.h $(wildcard tests/*.h)
+TEST_DEPS += part-libs _aec_lib $(wildcard tests/*.h)
 
 test-front-events: $(TEST_DEPS) tests/test_front_events.c
 	$(call BUILD_RUN,test_front_events)

@@ -76,7 +76,7 @@ static int stream_layout(const DeepVqeStreamConfig *cfg, unsigned char *base, De
     void *ptr;
     AcStftConfig scfg;
     DeepVqePrepostConfig pcfg;
-    size_t pp_bytes, fft_bytes, scratch_bytes;
+    size_t pp_bytes, fft_bytes;
     size_t hop, n_bins, plane;
 
     if (!cfg || !out || !total || !cfg_valid(cfg)) return -1;
@@ -94,10 +94,7 @@ static int stream_layout(const DeepVqeStreamConfig *cfg, unsigned char *base, De
         out->fft_mem = ptr;
 
         stft_config(&scfg, cfg->grid.n_fft, NULL);
-        out->stft_bytes = stream_borrowed_fft_size(ac_stft_get_mem_size(&scfg), cfg->grid.n_fft);
-        out->istft_bytes = stream_borrowed_fft_size(ac_istft_get_mem_size(&scfg), cfg->grid.n_fft);
-        if (out->stft_bytes == 0 || out->istft_bytes == 0) return -1;
-
+        if (stream_framing_sizes(&scfg, cfg->grid.n_fft, &out->stft_bytes, &out->istft_bytes) != 0) return -1;
         if (stream_carve(base, &cursor, out->stft_bytes, &ptr) != 0) return -1;
         out->stft_mic_mem = ptr;
         if (stream_carve(base, &cursor, out->stft_bytes, &ptr) != 0) return -1;
@@ -113,18 +110,14 @@ static int stream_layout(const DeepVqeStreamConfig *cfg, unsigned char *base, De
     out->prepost_bytes = pp_bytes;
 
     /* mic_re, mic_im [N * n_bins] of the call. */
-    scratch_bytes = ck_mul_size(2u, ck_mul_size(plane, sizeof(float)));
-    if (MEM_SIZE_INVALID(scratch_bytes) || stream_carve(base, &cursor, scratch_bytes, &ptr) != 0) return -1;
+    if (stream_carve_n(base, &cursor, ck_mul_size(2u, plane), sizeof(float), &ptr) != 0) return -1;
     out->stage_mem = ptr;
 
     /* The PCM scratch, one slab: only its base is part of the pool ABI. */
     if (!cfg->freq_only) {
-        scratch_bytes = ck_add_size(
-            ck_mul_size(3u, ck_mul_size(hop, sizeof(float))),
-            ck_add_size(ck_mul_size(2u, ck_mul_size(n_bins, sizeof(float))),
-                        ck_mul_size(2u, ck_mul_size(plane, sizeof(float)))));
-        if (MEM_SIZE_INVALID(scratch_bytes) || stream_carve(base, &cursor, scratch_bytes, &ptr) != 0)
-            return -1;
+        const size_t units = ck_add_size(ck_mul_size(3u, hop),
+                                         ck_add_size(ck_mul_size(2u, n_bins), ck_mul_size(2u, plane)));
+        if (stream_carve_n(base, &cursor, units, sizeof(float), &ptr) != 0) return -1;
         out->scratch_mem = ptr;
     }
 
@@ -154,12 +147,8 @@ int deepvqe_stream_get_mem_size(const DeepVqeStreamConfig *cfg, StreamPoolDesc *
     if (!desc || !cfg_valid(cfg)) return -1;
     if (stream_layout(cfg, NULL, &layout, &total) != 0) return -1;
 
-    memset(desc, 0, sizeof(*desc));
-    desc->descriptor_version = STREAM_POOL_DESC_VERSION;
-    desc->layout_version = DEEPVQE_STREAM_LAYOUT_VERSION;
-    desc->build_flags_hash = build_hash(cfg);
-    desc->alignment = DEEPVQE_STREAM_ALIGNMENT;
-    desc->bytes = (uint64_t)total;
+    stream_pool_desc_fill(desc, DEEPVQE_STREAM_LAYOUT_VERSION, build_hash(cfg), DEEPVQE_STREAM_ALIGNMENT,
+                          (uint64_t)total);
     return 0;
 }
 
@@ -178,8 +167,7 @@ static DeepVqeStream *finish_init(const DeepVqeStreamConfig *cfg, const DeepVqeS
         if (!s->fft) return NULL;
 
         stft_config(&scfg, cfg->grid.n_fft, s->fft);
-        if (ac_stft_get_mem_size(&scfg) != layout->stft_bytes || ac_istft_get_mem_size(&scfg) != layout->istft_bytes)
-            return NULL;
+        if (!stream_framing_matches(&scfg, layout->stft_bytes, layout->istft_bytes)) return NULL;
 
         s->stft_mic = ac_stft_init(layout->stft_mic_mem, layout->stft_bytes, &scfg);
         if (!s->stft_mic) return NULL;
@@ -221,9 +209,8 @@ DeepVqeStream *deepvqe_stream_init(const DeepVqeStreamConfig *cfg, void *pool, s
 
     if (!desc || !cfg_valid(cfg)) return NULL;
     if (deepvqe_stream_get_mem_size(cfg, &own) != 0) return NULL;
-    if (!stream_pool_desc_equal(desc, &own) || stream_pool_check(pool, pool_bytes, &own) != 0) return NULL;
+    if (stream_pool_accept(desc, &own, pool, pool_bytes) != 0) return NULL;
 
-    memset(pool, 0, (size_t)own.bytes);
     if (stream_layout(cfg, (unsigned char *)pool, &layout, &total) != 0) return NULL;
     if (total != (size_t)own.bytes) return NULL;   /* sizing/carve agreement */
 

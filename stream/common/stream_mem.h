@@ -1,7 +1,7 @@
 /* Library-internal helpers of the stream/ modules: the pre/post status codes, the aligned pool carve, the
- * int16-to-float conversion, the input range check, the borrowed-FFT size, the tensor-view setters and the pool
- * descriptor, shared by the model streams and products. Header-only; StreamMemReq is in stream_run.h. Not a customer
- * header. */
+ * int16-to-float conversion, the input range check, the borrowed-FFT size, the STFT / ISTFT region sizes, the
+ * tensor-view setters and the pool descriptor, shared by the model streams and products. Header-only; StreamMemReq
+ * is in stream_run.h. Not a customer header. */
 
 #ifndef STREAM_COMMON_MEM_H
 #define STREAM_COMMON_MEM_H
@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "audio_stft.h"
 #include "fft_wrapper.h"
 #include "stream_run.h"
 #include "utility/mem_align.h"
@@ -26,12 +27,17 @@ enum {
     STREAM_ERR_RANGE = -2
 };
 
-/* Reserves `bytes` at *cursor rounded up to a multiple of 16 (*out = base + that offset); base NULL only sizes (out
- * stays NULL). 0, or -1 on size overflow with *cursor and *out untouched. */
-static inline int stream_carve(unsigned char *base, size_t *cursor, size_t bytes, void **out) {
-    if (ck_carve(base, cursor, bytes, 1u, out) != 0) return -1;
+/* Reserves count * elem bytes at *cursor rounded up to a multiple of 16 (*out = base + that offset); base NULL only
+ * sizes (out stays NULL). 0, or -1 on size overflow (count and elem saturate) with *cursor and *out untouched. */
+static inline int stream_carve_n(unsigned char *base, size_t *cursor, size_t count, size_t elem, void **out) {
+    if (ck_carve(base, cursor, count, elem, out) != 0) return -1;
     if (out && !base) *out = NULL;
     return 0;
+}
+
+/* stream_carve_n of `bytes` single bytes. */
+static inline int stream_carve(unsigned char *base, size_t *cursor, size_t bytes, void **out) {
+    return stream_carve_n(base, cursor, bytes, 1u, out);
 }
 
 /* dst[k] = src[k] / 32768 for k < n: int16 PCM to float, full scale 1.0f. */
@@ -68,6 +74,22 @@ static inline size_t stream_borrowed_fft_size(size_t own_size, int n_fft)
     return own_size > fft_field ? own_size - fft_field : 0u;
 }
 
+/* The STFT and ISTFT region sizes of a framing that borrows the stream's FFT handle, from `unborrowed` (the config with
+ * fft NULL). 0, or -1 when either size is 0. */
+static inline int stream_framing_sizes(const AcStftConfig *unborrowed, int n_fft, size_t *stft_bytes,
+                                       size_t *istft_bytes)
+{
+    *stft_bytes = stream_borrowed_fft_size(ac_stft_get_mem_size(unborrowed), n_fft);
+    *istft_bytes = stream_borrowed_fft_size(ac_istft_get_mem_size(unborrowed), n_fft);
+    return (*stft_bytes == 0u || *istft_bytes == 0u) ? -1 : 0;
+}
+
+/* 1 when `borrowed` (the config with the stream's FFT handle) sizes an STFT and an ISTFT at exactly the carved bytes. */
+static inline int stream_framing_matches(const AcStftConfig *borrowed, size_t stft_bytes, size_t istft_bytes)
+{
+    return ac_stft_get_mem_size(borrowed) == stft_bytes && ac_istft_get_mem_size(borrowed) == istft_bytes;
+}
+
 /* Fill a tensor view over `data`; elements = b * c * h * w. */
 static inline void stream_set_in(StreamTensorIn *t, const float *data, unsigned int b, unsigned int c, unsigned int h,
                                  unsigned int w)
@@ -100,6 +122,18 @@ typedef struct StreamPoolDesc {
     uint64_t bytes;
 } StreamPoolDesc;
 
+/* Sets every field of *d: the current descriptor version, reserved0 and reserved1 0. */
+static inline void stream_pool_desc_fill(StreamPoolDesc *d, uint32_t layout_version, uint32_t build_flags_hash,
+                                         uint32_t alignment, uint64_t bytes)
+{
+    memset(d, 0, sizeof *d);
+    d->descriptor_version = STREAM_POOL_DESC_VERSION;
+    d->layout_version = layout_version;
+    d->build_flags_hash = build_flags_hash;
+    d->alignment = alignment;
+    d->bytes = bytes;
+}
+
 /* 1 when all seven fields are equal; 0 when either is NULL. */
 static inline int stream_pool_desc_equal(const StreamPoolDesc *a, const StreamPoolDesc *b)
 {
@@ -117,6 +151,16 @@ static inline int stream_pool_check(const void *pool, size_t pool_bytes, const S
     if ((uint64_t)pool_bytes < desc->bytes) return -1;
     if (desc->alignment == 0u || (desc->alignment & (desc->alignment - 1u)) != 0u) return -1;
     if (((uintptr_t)pool & (uintptr_t)(desc->alignment - 1u)) != 0u) return -1;
+    return 0;
+}
+
+/* The init gate: 0 when `given` equals `own` and the pool can hold it (stream_pool_check), after zeroing own->bytes of
+ * the pool; -1 otherwise, with the pool untouched. */
+static inline int stream_pool_accept(const StreamPoolDesc *given, const StreamPoolDesc *own, void *pool,
+                                     size_t pool_bytes)
+{
+    if (!stream_pool_desc_equal(given, own) || stream_pool_check(pool, pool_bytes, own) != 0) return -1;
+    memset(pool, 0, (size_t)own->bytes);
     return 0;
 }
 

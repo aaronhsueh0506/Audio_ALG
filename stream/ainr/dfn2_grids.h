@@ -30,15 +30,6 @@ static const Dfn2GridEntry DFN2_GRIDS[] = {
 
 #define DFN2_GRIDS_ROWS ((int)(sizeof(DFN2_GRIDS) / sizeof(DFN2_GRIDS[0])))
 
-/* 1 when the table has a grid of model_id (a model of ainr.h), else 0. */
-static inline int dfn2_grids_has_model(int model_id)
-{
-    int i;
-    for (i = 0; i < DFN2_GRIDS_ROWS; ++i)
-        if (DFN2_GRIDS[i].model_id == model_id) return 1;
-    return 0;
-}
-
 /* The grid of model_id at (sample_rate, n_fft), or NULL. */
 static inline const DFN2GridSpec *dfn2_grids_find(int model_id, int sample_rate, int n_fft)
 {

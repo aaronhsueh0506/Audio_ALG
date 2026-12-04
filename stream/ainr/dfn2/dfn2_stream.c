@@ -102,14 +102,12 @@ static int stream_layout(const DFN2StreamConfig *cfg, unsigned char *base, DFN2S
     void *ptr;
     AcStftConfig scfg;
     DFN2PrepostConfig pcfg;
-    size_t pp_bytes, fft_bytes, plane_bytes, hop_bytes;
-    size_t hop, n_bins, plane;
+    size_t pp_bytes, fft_bytes;
+    size_t plane;
 
     if (!cfg || !out || !total || !cfg_valid(cfg)) return -1;
     memset(out, 0, sizeof(*out));
-    hop = (size_t)cfg->grid.hop;
-    n_bins = (size_t)cfg->grid.n_bins;
-    plane = ck_mul_size((size_t)cfg->grid.frames_per_call, n_bins);
+    plane = ck_mul_size((size_t)cfg->grid.frames_per_call, (size_t)cfg->grid.n_bins);
 
     if (stream_carve(base, &cursor, sizeof(DFN2Stream), &ptr) != 0) return -1;
     out->self = (DFN2Stream *)ptr;
@@ -126,10 +124,7 @@ static int stream_layout(const DFN2StreamConfig *cfg, unsigned char *base, DFN2S
         out->fft_mem = ptr;
 
         stft_config(&scfg, cfg->grid.n_fft, NULL);
-        out->stft_bytes = stream_borrowed_fft_size(ac_stft_get_mem_size(&scfg), cfg->grid.n_fft);
-        out->istft_bytes = stream_borrowed_fft_size(ac_istft_get_mem_size(&scfg), cfg->grid.n_fft);
-        if (out->stft_bytes == 0 || out->istft_bytes == 0) return -1;
-
+        if (stream_framing_sizes(&scfg, cfg->grid.n_fft, &out->stft_bytes, &out->istft_bytes) != 0) return -1;
         if (stream_carve(base, &cursor, out->stft_bytes, &ptr) != 0) return -1;
         out->stft_mem = ptr;
         if (stream_carve(base, &cursor, out->istft_bytes, &ptr) != 0) return -1;
@@ -145,19 +140,17 @@ static int stream_layout(const DFN2StreamConfig *cfg, unsigned char *base, DFN2S
     out->prepost_mem = ptr;
     out->prepost_bytes = pp_bytes;
 
-    plane_bytes = ck_mul_size(plane, sizeof(float));
-    if (MEM_SIZE_INVALID(plane_bytes) || stream_carve(base, &cursor, plane_bytes, &ptr) != 0) return -1;
+    if (stream_carve_n(base, &cursor, plane, sizeof(float), &ptr) != 0) return -1;
     out->spec_re_mem = ptr;
-    if (stream_carve(base, &cursor, plane_bytes, &ptr) != 0) return -1;
+    if (stream_carve_n(base, &cursor, plane, sizeof(float), &ptr) != 0) return -1;
     out->spec_im_mem = ptr;
-    if (stream_carve(base, &cursor, plane_bytes, &ptr) != 0) return -1;
+    if (stream_carve_n(base, &cursor, plane, sizeof(float), &ptr) != 0) return -1;
     out->work_re_mem = ptr;
-    if (stream_carve(base, &cursor, plane_bytes, &ptr) != 0) return -1;
+    if (stream_carve_n(base, &cursor, plane, sizeof(float), &ptr) != 0) return -1;
     out->work_im_mem = ptr;
 
     if (!cfg->freq_only) {
-        hop_bytes = ck_mul_size(2u, ck_mul_size(hop, sizeof(float)));
-        if (MEM_SIZE_INVALID(hop_bytes) || stream_carve(base, &cursor, hop_bytes, &ptr) != 0) return -1;
+        if (stream_carve_n(base, &cursor, ck_mul_size(2u, (size_t)cfg->grid.hop), sizeof(float), &ptr) != 0) return -1;
         out->hop_mem = ptr;
     }
 
@@ -203,12 +196,7 @@ int dfn2_stream_get_mem_size(const DFN2StreamConfig *cfg, StreamPoolDesc *desc) 
     if (!desc || !cfg_valid(cfg)) return -1;
     if (stream_layout(cfg, NULL, &layout, &total) != 0) return -1;
 
-    memset(desc, 0, sizeof(*desc));
-    desc->descriptor_version = STREAM_POOL_DESC_VERSION;
-    desc->layout_version = DFN2_STREAM_LAYOUT_VERSION;
-    desc->build_flags_hash = build_hash(cfg);
-    desc->alignment = DFN2_STREAM_ALIGNMENT;
-    desc->bytes = (uint64_t)total;
+    stream_pool_desc_fill(desc, DFN2_STREAM_LAYOUT_VERSION, build_hash(cfg), DFN2_STREAM_ALIGNMENT, (uint64_t)total);
     return 0;
 }
 
@@ -235,8 +223,7 @@ static DFN2Stream *finish_init(const DFN2StreamConfig *cfg, const DFN2StreamLayo
         if (!s->fft) return NULL;
 
         stft_config(&scfg, cfg->grid.n_fft, s->fft);
-        if (ac_stft_get_mem_size(&scfg) != layout->stft_bytes || ac_istft_get_mem_size(&scfg) != layout->istft_bytes)
-            return NULL;
+        if (!stream_framing_matches(&scfg, layout->stft_bytes, layout->istft_bytes)) return NULL;
         s->stft = ac_stft_init(layout->stft_mem, layout->stft_bytes, &scfg);
         if (!s->stft) return NULL;
         s->istft = ac_istft_init(layout->istft_mem, layout->istft_bytes, &scfg);
@@ -267,9 +254,8 @@ DFN2Stream *dfn2_stream_init(const DFN2StreamConfig *cfg, void *pool, size_t poo
 
     if (!desc || !cfg_valid(cfg) || !cfg->erb_fwd || !cfg->erb_inv) return NULL;
     if (dfn2_stream_get_mem_size(cfg, &own) != 0) return NULL;
-    if (!stream_pool_desc_equal(desc, &own) || stream_pool_check(pool, pool_bytes, &own) != 0) return NULL;
+    if (stream_pool_accept(desc, &own, pool, pool_bytes) != 0) return NULL;
 
-    memset(pool, 0, (size_t)own.bytes);
     if (stream_layout(cfg, (unsigned char *)pool, &layout, &total) != 0) return NULL;
     if (total != (size_t)own.bytes) return NULL;   /* sizing/carve agreement */
 
@@ -389,17 +375,15 @@ int dfn2_stream_post_process(DFN2Stream *s, int ai_rc, int16_t *pcm_out) {
 
 int dfn2_stream_pre_process_freq(DFN2Stream *s, const float *est_re, const float *est_im,
                                  const float *app_re, const float *app_im, DFN2HopIO *io) {
-    size_t count, k;
+    size_t count;
 
     if (!s || !est_re || !est_im || !app_re || !app_im || !io || s->pending) return STREAM_ERR_CONTRACT;
     count = (size_t)s->grid.n_bins * (size_t)s->grid.frames_per_call;
     /* model scale: est in the work planes, app in the spec planes for the post_process */
-    for (k = 0; k < count; ++k) {
-        s->work_re[k] = est_re[k] * s->scale;
-        s->work_im[k] = est_im[k] * s->scale;
-        s->spec_re[k] = app_re[k] * s->scale;
-        s->spec_im[k] = app_im[k] * s->scale;
-    }
+    sk_scale_f32(s->work_re, est_re, s->scale, (int)count);
+    sk_scale_f32(s->work_im, est_im, s->scale, (int)count);
+    sk_scale_f32(s->spec_re, app_re, s->scale, (int)count);
+    sk_scale_f32(s->spec_im, app_im, s->scale, (int)count);
     /* a bin that would poison the normaliser until reset is refused before any frame enters */
     if (!stream_planes_within(s->work_re, s->work_im, s->spec_re, s->spec_im, count, BIN_LIMIT_BITS))
         return STREAM_ERR_RANGE;
@@ -407,14 +391,12 @@ int dfn2_stream_pre_process_freq(DFN2Stream *s, const float *est_re, const float
 }
 
 int dfn2_stream_post_process_freq(DFN2Stream *s, int ai_rc, float *re, float *im) {
-    size_t count, k;
+    size_t count;
 
     if (!s || !re || !im || !s->pending) return STREAM_ERR_CONTRACT;
     if (close_call(s, ai_rc, re, im) != 1) return STREAM_ERR_CONTRACT;
     count = (size_t)s->grid.n_bins * (size_t)s->grid.frames_per_call;
-    for (k = 0; k < count; ++k) {
-        re[k] *= s->unscale;
-        im[k] *= s->unscale;
-    }
+    sk_scale_f32(re, re, s->unscale, (int)count);
+    sk_scale_f32(im, im, s->unscale, (int)count);
     return 1;
 }

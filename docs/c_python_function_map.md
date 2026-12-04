@@ -74,15 +74,15 @@
 <!-- map:stats:begin -->
 | 範圍 | C 函式總數 | 已對應 | 其中 mirror | 其中 partial | C-only | 未能判斷 | Python-only 符號 | 已對應中的推論 |
 |---|---|---|---|---|---|---|---|---|
-| `PL` pipelines（mono、DFN、4ch、ULCNet 範例）與其 Python 參考 | 224 | 38 | 20 | 18 | 186 | 0 | 55 | 15 |
+| `PL` pipelines（mono、DFN、4ch、ULCNet 範例）與其 Python 參考 | 222 | 38 | 20 | 18 | 184 | 0 | 55 | 15 |
 | `TP` audiolib (doa/bf/VAD/common/utility) | 61 | 0 | 0 | 0 | 61 | 0 | 0 | 0 |
 | `AC` audiolib | 306 | 39 | 19 | 20 | 267 | 0 | 0 | 12 |
 | `AINR` AINR（DFN2、GTCRN、RNNoise-ERB） | 117 | 37 | 21 | 16 | 80 | 0 | 2 | 12 |
 | `AIAEC` AIAEC（Align-ULCNet、DeepVQE-S、共用 helper） | 62 | 23 | 10 | 13 | 39 | 0 | 0 | 10 |
-| `TOTAL` 合計 | 770 | 137 | 70 | 67 | 633 | 0 | 57 | 49 |
+| `TOTAL` 合計 | 768 | 137 | 70 | 67 | 631 | 0 | 57 | 49 |
 <!-- map:stats:end -->
 
-讀法：770 個 C 函式中，137 個有 Python 對應（mirror 70、partial 67），其中 49 個的配對是推論；633 個是 C-only；未能判斷 0 個。另有 57 個 Python 符號只在 Python。
+讀法：768 個 C 函式中，137 個有 Python 對應（mirror 70、partial 67），其中 49 個的配對是推論；631 個是 C-only；未能判斷 0 個。另有 57 個 Python 符號只在 Python。
 
 「已對應」是**索引**，不是「已驗證一致」。真正量過數值的只有「對拍工具／測試」欄標（C↔Py）的項目，以及備註內註明為一次性量測的數字；其餘靠「已知落差」欄的編號。
 
@@ -124,7 +124,7 @@
 | `pipelines/mono/aec_nr_res/example_board_adapter.c` | all | 12 |
 | `pipelines/mono/aec_nr_res/main.c` | all | 21 |
 | `pipelines/dfn/dfn_example_args.h` | all | 8 |
-| `stream/ainr/bridge/ainr_bridge.c` | all | 26 |
+| `stream/ainr/bridge/ainr_bridge.c` | all | 24 |
 | `pipelines/dfn/dfn_unit_partition.h` | all | 1 |
 | `pipelines/mono/aec_dfn_res/main.c` | all | 9 |
 | `pipelines/4ch/array_sample_beam.c` | all | 22 |
@@ -200,7 +200,7 @@
 | PL-DFN-09 | `stream/ainr/bridge/ainr_bridge.c: ainr_bridge_reset, clear_streams` | `pipelines/dfn/dfn2_rate_adapter.py:Dfn2RateBridge.reset` | mirror | — | — | — |
 | PL-DFN-13 | `stream/ainr/bridge/ainr_bridge.c: ainr_bridge_reset_synthesis` | `pipelines/dfn/dfn2_rate_adapter.py:Dfn2RateBridge.reset_synthesis` | mirror | — | `pipelines/dfn/tests/test_dfn2_rate_bridge_c_parity.py`（C↔Py）；`stream/ainr/bridge/tests/test_ainr_bridge.c`；`pipelines/mono/aec_dfn_res/tests/test_mono_dfn.c`；`pipelines/mono/aec_dfn_res/tests/test_dfn2_pipeline_contract.py` | AEC 硬重置事件（`aec_post_reset_serial` 動了）時只清橋內兩個原生格點合成物件（estimate／apply 兩路）的 overlap-add 尾巴；DFN2、兩個 resampler、48 kHz FIFO／分析歷史／合成、輸出 FIFO 與 prefill 都不動，added delay 不變。合成在 `begin()`／`push()` 開頭，前面沒有 lookahead，所以在該 hop 的 `begin()` 之前呼叫即可，不需要像 48 kHz 路徑那樣延遲 L 個 hop。hop 進行中（`begin()` 之後）C 回 -1 且不清。 |
 | PL-DFN-10 | `stream/ainr/bridge/ainr_bridge.c: grid_dims, resolve, ainr_bridge_added_delay_samples, ainr_bridge_added_delay_exact` | `pipelines/dfn/dfn2_rate_adapter.py:Dfn2RateBridge.__init__` | partial | — | `pipelines/dfn/tests/test_dfn2_rate_bridge_c_parity.py`（C↔Py） | （推論）grid 能力閘與 added delay（取整後 16k/128: 672、16k/256: 629、8k/128: 330；精確值為 `ainr_bridge_added_delay_exact` 回傳的分子除以 6 個原生 sample，例如 pair 0/1 在 16k/128 為 501 1/3）；Python 在建構時計算 `added_delay` 與 `added_delay_exact` 並對拍。 |
-| PL-DFN-19 | `stream/ainr/bridge/ainr_bridge.c: align_up, bins_in_range, borrowed_bytes, fill_descriptor, ainr_bridge_default_config, ainr_bridge_get_mem_size, descriptor_matches, bridge_construct, ainr_bridge_init, ainr_bridge_hop_size, ainr_bridge_n_freqs, ainr_bridge_get_counters, ainr_bridge_get_host_hops` | — | C-only | — | `stream/ainr/bridge/tests/test_ainr_bridge.c`（C 自測） | 不內嵌模型的取樣率橋接器（`stream/ainr/bridge`）的描述子、記憶體池、counters 與診斷 tap；`ainr_bridge_get_host_hops` 是原生格點 E／P 合成 hop 的 tap（Python 孿生以 `Dfn2RateBridge.host_hops` 暴露）。模型格點 48 kHz／1024 為常數，延遲 L（`lookahead_frames`）由呼叫端給。 |
+| PL-DFN-19 | `stream/ainr/bridge/ainr_bridge.c: borrowed_bytes, bridge_layout, fill_descriptor, ainr_bridge_default_config, ainr_bridge_get_mem_size, bridge_construct, ainr_bridge_init, ainr_bridge_hop_size, ainr_bridge_n_freqs, ainr_bridge_get_counters, ainr_bridge_get_host_hops` | — | C-only | — | `stream/ainr/bridge/tests/test_ainr_bridge.c`（C 自測） | 不內嵌模型的取樣率橋接器（`stream/ainr/bridge`）的描述子、記憶體池、counters 與診斷 tap；`ainr_bridge_get_host_hops` 是原生格點 E／P 合成 hop 的 tap（Python 孿生以 `Dfn2RateBridge.host_hops` 暴露）。模型格點 48 kHz／1024 為常數，延遲 L（`lookahead_frames`）由呼叫端給。 |
 | PL-DFN-12 | `pipelines/mono/aec_dfn_res/main.c: rig_process, follow_post_reset`<br>`pipelines/dfn/dfn_hop.h: dfn_hop_begin, dfn_hop_nn_begin, dfn_hop_nn_end, dfn_hop_end, dfn_hop_process` | `pipelines/mono/aec_dfn_res/pipeline.py:run_dfn2_res` | mirror | D-43；T-15 | `pipelines/mono/aec_dfn_res/tests/test_dfn2_pipeline_contract.py`（Py 對 Py，identity 模型） | Python 是這條 C 組合的孿生（`mono/aec_dfn_res/pipeline.py` 檔頭明載）：`Aec` → `aec_get_residual` → `rig_process` 的 `aec_apply_gain(aec, NULL, P)` 與選用的 `aec_apply_cng`（RES 增益加 comfort noise，不跑 NR、不合成）→ DFN2 hop。identity 模型下 Python 吃 C seam 對 C 輸出最大差 1.2e-7（一次性量測）。Python 另有 C 沒有的實驗開關（--dfn-estimate-source、--dfn-compose）。 |
 | PL-DFN-16 | `pipelines/mono/aec_dfn_res/main.c: run_accelerator, derive_lane, make_plan, rig_free, rig_build, rig_reset, main`<br>`pipelines/dfn/dfn_unit_partition.h: dfn_unit_partition`<br>`pipelines/dfn/dfn_example_args.h: dfn_example_rate_known, dfn_example_rates_text, dfn_example_model_rows_text, dfn_example_usage, dfn_example_resolve_model_grid, dfn_example_parse_args, dfn_example_erb_free, dfn_example_load_matrices` | — | C-only | T-13 | — | 板端範例的 CLI、參數解析、記憶體計畫與 ERB 矩陣來源：`--erb` 指向板端的 `fb_<sr>_<n_erb>.bin`（`export_erb_matrix.py --format bin` 寫出），由 `stream/ainr/ainr_erb_file.h` 的 `ainr_erb_file_load` 讀進一塊執行期配置的對齊記憶體（標頭維度、個數或尾端多出的位元組不符回傳失敗），函式庫只借用其中的兩個指標（`dfn_example_load_matrices`；`dfn_example_erb_free` 在借用它們的物件銷毀之後才釋放）；沒給時用單位 ERB 矩陣（`dfn_unit_partition`，只做 fail-open 冒煙測試）。`run_accelerator` 是替換成板端 runtime 的樁。模型 grid 的 spec 取自 `stream/ainr/dfn2_grids.h` 的 `DFN2_GRIDS`（`dfn2_grids_find`，經 `dfn_example_resolve_model_grid`），再交給 `dfn2_grid_make`。 |
 | PL-DFN-17 | `pipelines/dfn/dfn_hop.h: dfn_hop_lookahead_frames, dfn_hop_model_valid, dfn_hop_state_generation, dfn_hop_set_atten_lim, dfn_hop_infer, dfn_hop_init_common, dfn_hop_init_direct, dfn_hop_init_bridge, dfn_hop_reset, dfn_hop_open_frame, dfn_hop_close_frame, dfn_hop_bridge_frame, dfn_hop_bridge_frame_end, dfn_reset_follow_init, dfn_reset_follow_clear, dfn_reset_follow` | — | C-only | — | — | `DfnHop` 的接線與框架膠水：模型串流層（`stream/ainr/dfn2` 的 `dfn2_stream_*_freq`，記憶體模式）加上 `dfn2_stft_scale` / `dfn2_stft_unscale` 的邊界換算（`dfn_hop_open_frame`、`dfn_hop_close_frame`；`valid == 0` 輸出零頻譜）、模型回呼與描述檢查（`dfn_hop_infer`：沒有回呼回 `STREAM_RUN_NOT_STARTED`；`dfn_hop_model_valid`，重置時呼叫 `model.reset`）；未取走的 frame 以 `STREAM_RUN_NOT_STARTED`、取走卻沒關的以 `STREAM_RUN_FAILED` 收尾；延遲 `dfn_hop_lookahead_frames` 即 `dfn2_prepost_latency_frames`，兩個 init 拒絕 NULL 與每次呼叫多於一幀的 grid（回 -1，不寫 hop）；模型網格上的 host 走呼叫端的 `AcIstft`，其餘走 `AinrBridge`（`dfn_hop_bridge_frame`、`dfn_hop_bridge_frame_end`）。`dfn_reset_follow*`：上游硬重置事件的合成清除（直接路徑延後 `dfn_hop_lookahead_frames()` 個 hop 清 `AcIstft`，橋接路徑在事件那個 hop 清），`4ch_aec_bf_dfn_res/main.c` 與它的測試共用；非擁有指標，沒有 Python 對應；與串流層（`dfn2_stream_*_freq` 加手寫的縮放配方）逐位元一致由 `dfn/tests/test_dfn_hop.c`（C↔C）守住。 |

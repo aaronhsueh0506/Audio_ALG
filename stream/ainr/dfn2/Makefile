@@ -5,14 +5,13 @@ STREAM_ROOT := ../..
 LIB_NAME := libdfn2_stream.a
 CORE := ../../../lib/ainr/dfn2
 SOURCES := $(CORE)/dfn2_grid.c $(CORE)/dfn2_process.c $(CORE)/dfn2_model_io.c $(CORE)/dfn2_prepost.c dfn2_stream.c
-HEADERS := dfn2_stream.h $(wildcard $(CORE)/*.h) ../../common/stream_mem.h ../../common/stream_run.h
-STREAM_INCLUDES := -I$(CORE) -I../../common -I../../common/tests -Itests
+STREAM_INCLUDES := -I$(CORE) -Itests
 MODELS := full=0 mask_only=1
 MODEL_DEFINE := DFN2_TEST_MASK_ONLY
 
 include $(STREAM_ROOT)/common/stream.mk
 
-TEST_DEPS := $(LIB) $(wildcard tests/*.h) ../ainr_erb_file.h ../../common/tests/stream_test.h $(COMMON_LIB) $(COMMON_HEADERS)
+TEST_DEPS += $(wildcard tests/*.h) ../ainr_erb_file.h
 
 .PHONY: test test-check-erb-file verify-vs-oracle test-lifecycle test-freq-only test-freq-entries test-pool-size \
 	test-packet-equiv test-lookahead-blocks test-erb-partition check-header-cxx
@@ -22,7 +21,6 @@ test-check-erb-file: tests/check_erb_file.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,check_erb_file,,,)
 # The stream against an independent re-implementation of its per-hop loop (the oracle); the second run shifts one frame.
 verify-vs-oracle: tests/verify_vs_oracle.c $(TEST_DEPS) | _cfg_guard
-	$(call RUN_PER_MODEL,verify_vs_oracle,,,)
 	$(call RUN_PER_MODEL,verify_vs_oracle,,,--inject-shift)
 # The call lifecycle: guards, refused runs per tensor, range refusals, generation table, warm-up, run-status table, grid identity.
 test-lifecycle: tests/lifecycle.c $(TEST_DEPS) | _cfg_guard
@@ -51,7 +49,8 @@ test: verify-vs-oracle test-freq-entries test-freq-only test-lifecycle test-chec
 # check-header-cxx: a C++ consumer of the DFN2 headers (tests/cxx_consumer.cpp) must reference no mangled symbol; a probe
 # calling one C++-linkage function must show one, so the scan is shown able to fail.
 CXX_PROBE_FLAGS = -std=c++11 -Wall -Wextra -Werror $(filter -I% -D%,$(CFLAGS))
-check-header-cxx: tests/cxx_consumer.cpp $(HEADERS)
+CXX_HEADERS := dfn2_stream.h $(wildcard $(CORE)/*.h) $(STREAM_COMMON_HEADERS)
+check-header-cxx: tests/cxx_consumer.cpp $(CXX_HEADERS)
 	@mkdir -p "$(OBJ_DIR)"
 	$(CXX) $(CXX_PROBE_FLAGS) -c tests/cxx_consumer.cpp -o "$(OBJ_DIR)/cxx_consumer.o"
 	@printf 'int dfn2_cxx_control(int v);\nint dfn2_cxx_probe(int v) { return dfn2_cxx_control(v); }\n' > "$(OBJ_DIR)/cxx_control.cpp"

@@ -1,6 +1,6 @@
 # Shared stream/ helpers: the header-only run contract stream_run.h (StreamMemReq, StreamWiring, StreamWork, STREAM_RUN_*
 # statuses), stream_mem.h (carve, input range check, pool descriptor, tensor-view setters), graph_io.h (graph row lookup
-# and expansion), the Makefile machinery stream.mk, and the SDK-free debug checker stream_check.{h,c} (opened ports,
+# and expansion), the Makefile machinery stream.mk and stream_config.mk, and the SDK-free debug checker stream_check.{h,c} (opened ports,
 # block work) in its own archive libstream_check.a, never part of a product library; the release samples
 # do not link it.
 # `make -C stream/common` builds libstream_check.a (`print-lib-path` prints it); `make -C stream/common test` runs the
@@ -8,7 +8,6 @@
 STREAM_ROOT := ..
 LIB_NAME := libstream_check.a
 SOURCES := stream_check.c
-HEADERS := stream_check.h stream_run.h
 WERROR ?= 1
 
 include $(STREAM_ROOT)/common/stream.mk
@@ -17,41 +16,38 @@ include $(STREAM_ROOT)/common/stream.mk
 
 TEST_WIRINGS = tests/stream_test.h tests/stream_test_work.h stream_check.h stream_run.h
 
-$(BUILD_DIR):
-	@mkdir -p "$(BUILD_DIR)"
-
-$(BUILD_DIR)/test_stream_check: tests/test_stream_check.c stream_check.c $(TEST_WIRINGS) | $(BUILD_DIR)
+$(OBJ_DIR)/test_stream_check: tests/test_stream_check.c stream_check.c $(TEST_WIRINGS) | _cfg_guard
 	$(CC) $(CFLAGS) tests/test_stream_check.c stream_check.c -lm -o "$@"
 
-test-stream-check: $(BUILD_DIR)/test_stream_check
-	"$(BUILD_DIR)/test_stream_check"
+test-stream-check: $(OBJ_DIR)/test_stream_check
+	"$(OBJ_DIR)/test_stream_check"
 
 # stream_mem.h needs the shared common headers and the audiolib archive (fft_get_mem_size); stream_check.* is built
 # without them.
-$(BUILD_DIR)/test_stream_mem: tests/test_stream_mem.c stream_mem.h stream_run.h tests/stream_test.h $(COMMON_HEADERS) $(COMMON_LIB) | $(BUILD_DIR)
+$(OBJ_DIR)/test_stream_mem: tests/test_stream_mem.c stream_mem.h stream_run.h tests/stream_test.h $(COMMON_HEADERS) $(COMMON_LIB) | _cfg_guard
 	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) tests/test_stream_mem.c "$(COMMON_LIB)" -lm -o "$@"
 
-test-stream-mem: $(BUILD_DIR)/test_stream_mem
-	"$(BUILD_DIR)/test_stream_mem"
+test-stream-mem: $(OBJ_DIR)/test_stream_mem
+	"$(OBJ_DIR)/test_stream_mem"
 
-$(BUILD_DIR)/test_graph_io: tests/test_graph_io.c tests/stream_test.h tests/stream_test_work.h graph_io.h stream_run.h stream_check.c stream_check.h | $(BUILD_DIR)
+$(OBJ_DIR)/test_graph_io: tests/test_graph_io.c tests/stream_test.h tests/stream_test_work.h graph_io.h stream_run.h stream_check.c stream_check.h | _cfg_guard
 	$(CC) $(CFLAGS) tests/test_graph_io.c stream_check.c -o "$@"
 
-test-graph-io: $(BUILD_DIR)/test_graph_io
-	"$(BUILD_DIR)/test_graph_io"
+test-graph-io: $(OBJ_DIR)/test_graph_io
+	"$(OBJ_DIR)/test_graph_io"
 
 # stream_run.h: constants and layout of the run contract, built as C99 -Wpedantic (-Werror under WERROR=1): the
 # test includes stream_run.h first and twice, so the header stands alone and its guard holds.
-$(BUILD_DIR)/test_stream_run: tests/test_stream_run.c tests/stream_test.h stream_run.h graph_io.h | $(BUILD_DIR)
+$(OBJ_DIR)/test_stream_run: tests/test_stream_run.c tests/stream_test.h stream_run.h graph_io.h | _cfg_guard
 	$(CC) $(CFLAGS) -std=c99 -Wpedantic tests/test_stream_run.c -o "$@"
 
-test-stream-run: $(BUILD_DIR)/test_stream_run
-	"$(BUILD_DIR)/test_stream_run"
+test-stream-run: $(OBJ_DIR)/test_stream_run
+	"$(OBJ_DIR)/test_stream_run"
 
 # stream_run.h as the only include: a C++11 program that is compiled and run.
-check-stream-run: stream_run.h tests/stream_run_cxx_probe.cpp | $(BUILD_DIR)
-	$(CXX) -std=c++11 -Wall -Wextra -Wpedantic -Werror -I. tests/stream_run_cxx_probe.cpp -o "$(BUILD_DIR)/stream_run_cxx_probe"
-	"$(BUILD_DIR)/stream_run_cxx_probe"
+check-stream-run: stream_run.h tests/stream_run_cxx_probe.cpp | _cfg_guard
+	$(CXX) -std=c++11 -Wall -Wextra -Wpedantic -Werror -I. tests/stream_run_cxx_probe.cpp -o "$(OBJ_DIR)/stream_run_cxx_probe"
+	"$(OBJ_DIR)/stream_run_cxx_probe"
 	@echo "check-stream-run: PASS"
 
 # Each product's customer headers compile as C99 -Wpedantic and as C++11 with that product's root alone (audiolib

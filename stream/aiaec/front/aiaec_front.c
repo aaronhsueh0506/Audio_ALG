@@ -20,15 +20,24 @@ struct AiaecFront {
     int              hop_in;
 };
 
-typedef struct Layout {
-    size_t aec_bytes;
-    size_t aec_off, mic_off, far_off, formed_off, events_off, total;
-} Layout;
+typedef struct FrontLayout {
+    size_t aec_bytes, total;
+    void *self, *aec, *mic_f, *far_f, *formed, *events;
+} FrontLayout;
 
-static size_t take(size_t *cur, size_t bytes) {
-    size_t off = ck_align16_size(*cur);
-    *cur = ck_add_size(off, bytes);
-    return off;
+/* One carve walk: sizing (base == NULL, the pointers stay NULL) or placing; AIAEC_ERR_POOL on overflow. */
+static int front_layout(unsigned char *base, size_t aec_bytes, int hop_in, int hop, FrontLayout *l) {
+    size_t cursor = 0;
+    const size_t n = (size_t)hop_in;
+    if (stream_carve(base, &cursor, sizeof(AiaecFront), &l->self) != 0 ||
+        stream_carve(base, &cursor, aec_bytes, &l->aec) != 0 ||
+        stream_carve_n(base, &cursor, n, sizeof(float), &l->mic_f) != 0 ||
+        stream_carve_n(base, &cursor, n, sizeof(float), &l->far_f) != 0 ||
+        stream_carve_n(base, &cursor, n, sizeof(float), &l->formed) != 0 ||
+        stream_carve_n(base, &cursor, n / (size_t)hop, sizeof(AiaecAlignEvent), &l->events) != 0)
+        return AIAEC_ERR_POOL;
+    l->total = ck_align16_size(cursor);
+    return MEM_SIZE_INVALID(l->total) ? AIAEC_ERR_POOL : AIAEC_OK;
 }
 
 /* The delay policy: BALANCED level, the online matched-filter estimate over 5 filters, the residual state of the AEC. */
@@ -53,27 +62,18 @@ static int validate(const AiaecConfig *cfg, int *hop) {
     return AIAEC_OK;
 }
 
-static int plan(const AiaecConfig *cfg, int *hop, Layout *l) {
+static int plan(const AiaecConfig *cfg, int *hop, FrontLayout *l) {
     AecConfig ac;
-    size_t cur = 0, n;
     int rc = validate(cfg, hop);
     if (rc != AIAEC_OK) return rc;
     build_aec_config(cfg, &ac);
     l->aec_bytes = aec_get_mem_size(&ac);
     if (l->aec_bytes == 0) return AIAEC_FRONT_ERR_AEC;
-    n = (size_t)cfg->hop_in;
-    take(&cur, sizeof(AiaecFront));
-    l->aec_off = take(&cur, l->aec_bytes);
-    l->mic_off = take(&cur, n * sizeof(float));
-    l->far_off = take(&cur, n * sizeof(float));
-    l->formed_off = take(&cur, n * sizeof(float));
-    l->events_off = take(&cur, (n / (size_t)*hop) * sizeof(AiaecAlignEvent));
-    l->total = ck_align16_size(cur);
-    return MEM_SIZE_INVALID(l->total) ? AIAEC_ERR_POOL : AIAEC_OK;
+    return front_layout(NULL, l->aec_bytes, cfg->hop_in, *hop, l);
 }
 
 int aiaec_front_get_mem_size(const AiaecConfig *cfg, StreamMemReq *req) {
-    Layout l;
+    FrontLayout l;
     int hop, rc;
     if (!req) return AIAEC_ERR_NULL;
     rc = plan(cfg, &hop, &l);
@@ -84,10 +84,9 @@ int aiaec_front_get_mem_size(const AiaecConfig *cfg, StreamMemReq *req) {
 }
 
 int aiaec_front_init(const AiaecConfig *cfg, void *pool, size_t pool_bytes, AiaecFront **out) {
-    Layout l;
+    FrontLayout l;
     AecConfig ac;
     AiaecFront *f;
-    unsigned char *base = (unsigned char *)pool;
     int hop = 0, rc;
 
     if (!out) return AIAEC_ERR_NULL;
@@ -96,15 +95,17 @@ int aiaec_front_init(const AiaecConfig *cfg, void *pool, size_t pool_bytes, Aiae
     if (rc != AIAEC_OK) return rc;
     if (!pool) return AIAEC_ERR_NULL;
     if (((uintptr_t)pool % AIAEC_FRONT_ALIGNMENT) != 0 || pool_bytes < l.total) return AIAEC_ERR_POOL;
-    memset(base, 0, l.total);
-    f = (AiaecFront *)base;
+    memset(pool, 0, l.total);
+    rc = front_layout((unsigned char *)pool, l.aec_bytes, cfg->hop_in, hop, &l);
+    if (rc != AIAEC_OK) return rc;
+    f = (AiaecFront *)l.self;
     build_aec_config(cfg, &ac);
-    f->aec = aec_init(base + l.aec_off, l.aec_bytes, &ac);
+    f->aec = aec_init(l.aec, l.aec_bytes, &ac);
     if (!f->aec) return AIAEC_FRONT_ERR_AEC;
-    f->mic_f = (float *)(base + l.mic_off);
-    f->far_f = (float *)(base + l.far_off);
-    f->formed = (float *)(base + l.formed_off);
-    f->events = (AiaecAlignEvent *)(base + l.events_off);
+    f->mic_f = (float *)l.mic_f;
+    f->far_f = (float *)l.far_f;
+    f->formed = (float *)l.formed;
+    f->events = (AiaecAlignEvent *)l.events;
     f->hop = hop;
     f->hop_in = cfg->hop_in;
     f->frames = cfg->hop_in / hop;
@@ -145,15 +146,12 @@ static int run(AiaecFront *f, const float *mic, const float *far, AiaecFrontOut 
 }
 
 int aiaec_front_process_i16(AiaecFront *f, const int16_t *mic, const int16_t *far, int samples, AiaecFrontOut *out) {
-    int rc = AIAEC_OK;
     if (out) memset(out, 0, sizeof(*out));
     if (!f || !mic || !far || !out) return AIAEC_ERR_NULL;
     if (samples != f->hop_in) return AIAEC_ERR_INPUT_SIZE;
     stream_s16_to_f32(f->mic_f, mic, (size_t)samples);
     stream_s16_to_f32(f->far_f, far, (size_t)samples);
-    rc = run(f, f->mic_f, f->far_f, out);
-    if (rc != AIAEC_OK) memset(out, 0, sizeof(*out));
-    return rc;
+    return run(f, f->mic_f, f->far_f, out);
 }
 
 void aiaec_front_fill_align_input(const AiaecFrontOut *out, AiaecInput *in) {
