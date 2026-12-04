@@ -40,7 +40,7 @@ TEST_LIBS = "$(LIB)" "$(AIAEC_LIB)" "$(DEEPVQE_LIB)" "$(ULCNET_LIB)" "$(AEC_LIB)
 part-libs:
 	+@for d in $(PART_DIRS); do $(MAKE) --no-print-directory -C $$d $(PARENT_FWD) lib >/dev/null || exit 1; done
 
-TEST_DEPS += part-libs _aec_lib $(wildcard tests/*.h)
+TEST_DEPS += part-libs _aec_lib $(wildcard tests/*.h) ../tests/align_edge.h
 
 test-front-events: $(TEST_DEPS) tests/test_front_events.c
 	$(call BUILD_RUN,test_front_events)

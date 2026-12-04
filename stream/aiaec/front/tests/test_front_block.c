@@ -12,6 +12,8 @@
 
 #include "aiaec.h"
 #include "aiaec_front_internal.h"
+#include "tests/align_edge.h"
+#include "front_test_fixture.h"
 #include "scene.h"
 #include "stream_test.h"
 
@@ -50,25 +52,15 @@ static void identity_mask(const StreamWork *w, int n) {
 
 static void run_pass(const Scene *sc, int n, Pass *p) {
     const int hop_in = HOP * n, packets = BLOCKS / n;
-    AiaecConfig cfg;
-    StreamMemReq req;
-    AiaecCtx *ctx = NULL;
+    FrontPair fp;
+    AiaecCtx *ctx;
     AiaecFront *front;
-    void *bpool = NULL, *fpool = NULL;
-    StreamMemReq freq;
-    int err = 0, b, k, had_hop = 0, prev_solid = 0;
+    EdgeRule rule = { 0, 0 };
+    int b, k;
 
     memset(p, 0, sizeof(*p));
-    cfg.sr = BLK_SR; cfg.fft = BLK_FFT; cfg.hop_in = hop_in; cfg.model_id = AIAEC_MODEL_ID_HYBRID;
-    CHECK(aiaec_get_mem_size(&cfg, &req) == AIAEC_OK, "N=%d block mem size", n);
-    if (posix_memalign(&bpool, req.alignment, (size_t)req.bytes) != 0) abort();
-    err = aiaec_init(&cfg, bpool, (size_t)req.bytes, &ctx);
-    CHECK(err == AIAEC_OK && ctx != NULL, "N=%d block init err=%d", n, err);
-
-    CHECK(aiaec_front_get_mem_size(&cfg, &freq) == AIAEC_OK, "N=%d front size", n);
-    if (posix_memalign(&fpool, AIAEC_FRONT_ALIGNMENT, (size_t)freq.bytes) != 0) abort();
-    err = aiaec_front_init(&cfg, fpool, (size_t)freq.bytes, &front);
-    CHECK(front != NULL, "N=%d front init err=%d", n, err);
+    front_pair_make(&fp, BLK_SR, BLK_FFT, n);
+    ctx = fp.ctx; front = fp.front;
     if (!ctx || !front) return;
 
     for (b = 0; b < packets && !g_fail; ++b) {
@@ -82,9 +74,7 @@ static void run_pass(const Scene *sc, int n, Pass *p) {
 
         for (k = 0; k < n; ++k) {
             const AiaecAlignEvent *e = &fo.events[k];
-            p->edge[b * n + k] = e->changed || (had_hop && !prev_solid && e->solid);
-            had_hop = 1;
-            prev_solid = e->solid;
+            p->edge[b * n + k] = edge_step(&rule, e);
             p->changed += e->changed;
         }
 
@@ -114,8 +104,7 @@ static void run_pass(const Scene *sc, int n, Pass *p) {
         rc = aiaec_postprocess(ctx, 0, p->pcm + (size_t)b * hop_in);
         CHECK(rc == AIAEC_OK, "N=%d postprocess rc=%d", n, rc);
     }
-    free(bpool);
-    free(fpool);
+    front_pair_free(&fp);
 }
 
 /* The one section: both passes over the scene, then the comparisons; `detail` is the summary text of a pass. */
@@ -156,9 +145,7 @@ static void test_block(char *detail, size_t cap) {
     CHECK(discriminating > 1000, "residual never differs from the mic (%d samples): the test cannot tell them apart", discriminating);
     CHECK(memcmp(p1.pcm, pp.pcm, sizeof(p1.pcm)) == 0, "PCM at N=%d differs from N=1", BLK_PN);
     CHECK(memcmp(p1.resid, pp.resid, sizeof(p1.resid)) == 0, "front residual at N=%d differs from N=1", BLK_PN);
-    for (i = 0; i < BLOCKS * HOP; ++i) {
-        if (!isfinite(p1.resid[i]) || !isfinite(pp.resid[i])) { CHECK(0, "residual sample %d is not finite", i); break; }
-    }
+    CHECK(stream_test_all_finite(p1.resid, BLOCKS * HOP) && stream_test_all_finite(pp.resid, BLOCKS * HOP), "a residual sample is not finite");
 
     {
         const int codes[] = { AIAEC_OK, AIAEC_ERR_GRID, AIAEC_ERR_INPUT_SIZE, AIAEC_FRONT_ERR_AEC, -999 };

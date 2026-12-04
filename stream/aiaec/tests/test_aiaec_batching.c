@@ -29,10 +29,7 @@ static int test_batching_vs_n1(int sr, int fft, int n) {
     for (b = 0; b < blocks; ++b) {
         AiaecInput input;
         StreamWork work;
-        for (k = 0; k < hop * n; ++k) {
-            mic_in[k] = (int16_t)((((long long)k * 5 + ghop * 3) % 97 - 48) * 8);
-            far_in[k] = (int16_t)((((long long)k * 11 + ghop * 7) % 89 - 44) * 8);
-        }
+        fill_mic_far_pattern(mic_in, far_in, hop * n, ghop);
         dv_input(&input, mic_in, far_in, hop * n);
         CHECK(aiaec_preprocess(ctx, &input, &work) == AIAEC_OK, "batching block %d: preprocess", b);
         content_taps(&work, n, work.outputs[0].data);

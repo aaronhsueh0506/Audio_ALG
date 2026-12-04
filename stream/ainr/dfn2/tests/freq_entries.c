@@ -37,20 +37,8 @@ typedef struct Ctx {
 } Ctx;
 
 static DFN2Grid make_grid(const GridRow *g, int mask_lookahead, int df_lookahead) {
-    DFN2GridSpec spec;
     DFN2Grid grid;
-    memset(&spec, 0, sizeof spec);
-    spec.sample_rate = g->sr;
-    spec.n_fft = g->fft;
-    spec.n_erb = g->n_erb;
-    spec.df_bins = 96;
-    spec.mask_lookahead = mask_lookahead;
-    dfn2_test_spec_model(&spec, df_lookahead);
-    spec.frames_per_call = 1;
-    if (dfn2_grid_make(&spec, &grid) != DFN2_GRID_OK) {
-        fprintf(stderr, "grid_make: %d Hz / %d, pair %d/%d refused\n", g->sr, g->fft, mask_lookahead, df_lookahead);
-        exit(2);
-    }
+    dfn2_test_grid(&grid, g->sr, g->fft, g->n_erb, mask_lookahead, df_lookahead, 1);
     return grid;
 }
 
@@ -69,7 +57,7 @@ static int ctx_init(Ctx *c, const DFN2Grid *grid, int freq_only, int open) {
     c->cfg.erb_inv = c->inv;
     c->cfg.freq_only = freq_only;
     if (dfn2_stream_get_mem_size(&c->cfg, &c->req) != 0) return -1;
-    if (posix_memalign(&c->pool, (size_t)c->req.alignment, (size_t)c->req.bytes + 64u) != 0) exit(2);
+    c->pool = stream_test_alloc((size_t)c->req.bytes + 64u, (size_t)c->req.alignment, -1);
     if (!open) return 0;
     c->s = dfn2_stream_init(&c->cfg, c->pool, (size_t)c->req.bytes, &c->req);
     return c->s ? 0 : -1;
@@ -81,8 +69,7 @@ static void ctx_free(Ctx *c) {
 }
 
 static float lcg_unit(uint32_t *state) {
-    *state = *state * 1664525u + 1013904223u;
-    return (float)(int32_t)(*state >> 8) / (float)(1 << 23) - 1.0f;   /* [-1, 1) */
+    return (float)(int32_t)(stream_test_lcg_next(state) >> 8) / (float)(1 << 23) - 1.0f;   /* [-1, 1) */
 }
 
 typedef struct Spec { float *est_re, *est_im, *app_re, *app_im; int n; } Spec;
@@ -188,8 +175,8 @@ static void row_latency(const GridRow *g, int m, int d, int mode, StreamPoolDesc
             if (o.valid) ++bad;
         } else {
             if (!o.valid) ++bad;
-            if (memcmp(o.re, hist_re + (size_t)(h - lat) * (size_t)nb, (size_t)nb * sizeof(float)) != 0 ||
-                memcmp(o.im, hist_im + (size_t)(h - lat) * (size_t)nb, (size_t)nb * sizeof(float)) != 0) ++bad;
+            if (!stream_test_same_floats(o.re, hist_re + (size_t)(h - lat) * (size_t)nb, (size_t)nb) ||
+                !stream_test_same_floats(o.im, hist_im + (size_t)(h - lat) * (size_t)nb, (size_t)nb)) ++bad;
         }
     }
     CHECK(bad == 0, "%d Hz / %d pair %d/%d %s: %d hops differ from the application spectrum delayed %d hops", g->sr, g->fft,
@@ -308,10 +295,10 @@ static void row_refusal(void) {
                 if (ia.action == STREAM_WORK_SUBMIT &&
                     (ia.inputs.erb_elements != ib.inputs.erb_elements ||
                      ia.inputs.spec_elements != ib.inputs.spec_elements ||
-                     memcmp(ia.inputs.erb, ib.inputs.erb, ia.inputs.erb_elements * sizeof(float)) != 0 ||
-                     memcmp(ia.inputs.spec, ib.inputs.spec, ia.inputs.spec_elements * sizeof(float)) != 0))
+                     !stream_test_same_floats(ia.inputs.erb, ib.inputs.erb, ia.inputs.erb_elements) ||
+                     !stream_test_same_floats(ia.inputs.spec, ib.inputs.spec, ia.inputs.spec_elements)))
                     ++bad;
-                if (memcmp(oa.re, ob.re, (size_t)nb * sizeof(float)) != 0 || memcmp(oa.im, ob.im, (size_t)nb * sizeof(float)) != 0) ++bad;
+                if (!stream_test_same_floats(oa.re, ob.re, (size_t)nb) || !stream_test_same_floats(oa.im, ob.im, (size_t)nb)) ++bad;
             }
             CHECK(bad == 0, "refusal %s %d: %d differences from a stream that never saw it",
                   which < 4 ? "bad bin in array" : "second begin at hop index", which < 4 ? which : at, bad);
@@ -408,7 +395,7 @@ static void row_warmup(int m, int d) {
         CHECK(dfn2_stream_state_generation(c.s) == 1u, "warm-up mask %d, device %d: generation %u", m, v, dfn2_stream_state_generation(c.s));
         ctx_free(&c);
     }
-    CHECK(memcmp(r[0], r[1], cells * sizeof(float)) == 0 && memcmp(r[0], r[2], cells * sizeof(float)) == 0,
+    CHECK(stream_test_same_floats(r[0], r[1], cells) && stream_test_same_floats(r[0], r[2], cells),
           "warm-up mask %d: the three devices give different audio", m);
 
     /* a failed first job advances the generation once; the device that follows the generation then restarts from zero */
@@ -432,8 +419,8 @@ static void row_warmup(int m, int d) {
         bad = drive(&c, &dv, 2 * hops, 0, hops, two, two_im, &moves);
         CHECK(bad == 0 && moves == 1 && dfn2_stream_state_generation(c.s) == 2u && dv.calls == 2 * (hops - m),
               "warm-up mask %d, reset: %d violations, %lld generation moves, %d model runs", m, bad, moves, dv.calls);
-        CHECK(memcmp(two + (size_t)hops * (size_t)nb, r[0], (size_t)hops * (size_t)nb * sizeof(float)) == 0 &&
-              memcmp(two_im + (size_t)hops * (size_t)nb, im[0], (size_t)hops * (size_t)nb * sizeof(float)) == 0,
+        CHECK(stream_test_same_floats(two + (size_t)hops * (size_t)nb, r[0], (size_t)hops * (size_t)nb) &&
+              stream_test_same_floats(two_im + (size_t)hops * (size_t)nb, im[0], (size_t)hops * (size_t)nb),
               "warm-up mask %d: the run after a reset differs from a fresh stream's", m);
         free(two);
     }

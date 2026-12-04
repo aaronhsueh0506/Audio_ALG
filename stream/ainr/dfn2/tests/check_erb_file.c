@@ -16,17 +16,8 @@
 #include "stream_test.h"
 
 static DFN2Grid make_grid(void) {
-    DFN2GridSpec spec;
     DFN2Grid grid;
-    memset(&spec, 0, sizeof(spec));
-    spec.sample_rate = 48000;
-    spec.n_fft = 1024;
-    spec.n_erb = 32;
-    spec.df_bins = 96;
-    dfn2_test_spec_model(&spec, 1);
-    spec.mask_lookahead = 1;
-    spec.frames_per_call = 1;
-    if (dfn2_grid_make(&spec, &grid) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(1); }
+    dfn2_test_grid(&grid, 48000, 1024, 32, 1, 1, 1);
     return grid;
 }
 
@@ -98,10 +89,11 @@ static int check_defects(const DFN2Grid *g, const float *fwd, const float *inv_b
         memset(&cfg, 0, sizeof(cfg));
         cfg.grid = *g;
         cfg.freq_only = kind;
-        if (dfn2_stream_get_mem_size(&cfg, &req) != 0 || posix_memalign(&pool, req.alignment, (size_t)req.bytes) != 0) {
+        if (dfn2_stream_get_mem_size(&cfg, &req) != 0) {
             fprintf(stderr, "defects: sizing fail\n");
             return 1;
         }
+        pool = stream_test_alloc((size_t)req.bytes, req.alignment, -1);
         for (c = 0; c < sizeof(CASES) / sizeof(CASES[0]); ++c) {
             int got;
             write_erb_file(path, g->n_bins, g->n_erb, fwd, inv_bin, elems, CASES[c].trailing, CASES[c].at,
@@ -161,17 +153,16 @@ int main(void) {
     if (!fwd || !inv_bin_major || !inv_band_major || !lfwd || !linv) { fprintf(stderr, "malloc fail\n"); return 1; }
     erb_fixture_scratch_path(path, sizeof(path), "dfn2_stream_scratch_erb");
 
-    for (i = 0; i < elems; ++i) { fwd[i] = (float)(i % 17) * 0.01f; }
-    erb_fixture_split_inv(inv_bin_major, (int)n_bins, (int)n_erb, 0);
+    erb_fixture_pattern(fwd, inv_band_major, (int)n_bins, (int)n_erb);
     for (bin = 0; bin < n_bins; ++bin)
         for (band = 0; band < n_erb; ++band)
-            inv_band_major[band * n_bins + bin] = inv_bin_major[bin * n_erb + band];
+            inv_bin_major[bin * n_erb + band] = inv_band_major[band * n_bins + bin];
 
     /* The loaded tables are the written ones: forward as is, inverse transposed to band-major. */
     write_erb_file(path, grid.n_bins, grid.n_erb, fwd, inv_bin_major, elems, 0, (size_t)-1, 0.0f, elems);
     REQUIRE(ainr_erb_file_load(path, grid.n_bins, grid.n_erb, lfwd, linv) == 0, "loader refused the good file");
-    REQUIRE(memcmp(lfwd, fwd, elems * sizeof(float)) == 0, "forward table differs from the file");
-    REQUIRE(memcmp(linv, inv_band_major, elems * sizeof(float)) == 0, "inverse is not the band-major transpose");
+    REQUIRE(stream_test_same_floats(lfwd, fwd, elems), "forward table differs from the file");
+    REQUIRE(stream_test_same_floats(linv, inv_band_major, elems), "inverse is not the band-major transpose");
     printf("loader: tables match (forward as is, inverse transposed)\n");
 
     /* A stream over the loaded tables runs byte-identically to one over tables built in memory. */
@@ -180,7 +171,7 @@ int main(void) {
     cfg_mem.erb_fwd = fwd;
     cfg_mem.erb_inv = inv_band_major;
     REQUIRE(dfn2_stream_get_mem_size(&cfg_mem, &req_mem) == 0, "get_mem_size mem");
-    REQUIRE(posix_memalign(&pool_mem, req_mem.alignment, req_mem.bytes) == 0, "alloc");
+    pool_mem = stream_test_alloc(req_mem.bytes, req_mem.alignment, -1);
     s_mem = dfn2_stream_init(&cfg_mem, pool_mem, req_mem.bytes, &req_mem);
     REQUIRE(s_mem != NULL, "init_ex over memory tables");
 
@@ -189,7 +180,7 @@ int main(void) {
     cfg_file.erb_fwd = lfwd;
     cfg_file.erb_inv = linv;
     REQUIRE(dfn2_stream_get_mem_size(&cfg_file, &req_file) == 0, "get_mem_size file");
-    REQUIRE(posix_memalign(&pool_file, req_file.alignment, req_file.bytes) == 0, "alloc");
+    pool_file = stream_test_alloc(req_file.bytes, req_file.alignment, -1);
     s_file = dfn2_stream_init(&cfg_file, pool_file, req_file.bytes, &req_file);
     REQUIRE(s_file != NULL, "init_ex over loaded tables");
 
@@ -243,7 +234,7 @@ int main(void) {
         memset(&cfg, 0, sizeof(cfg));
         cfg.grid = grid;
         REQUIRE(dfn2_stream_get_mem_size(&cfg, &req) == 0, "get_mem_size");
-        REQUIRE(posix_memalign(&pool, req.alignment, req.bytes) == 0, "alloc");
+        pool = stream_test_alloc(req.bytes, req.alignment, -1);
         REQUIRE(load_and_init(&grid, 0, path, pool, (size_t)req.bytes, lfwd, linv) == 0,
               "non-partition inverse: expected loaded then refused by init");
         remove(path);

@@ -9,6 +9,7 @@
 
 #include "aec.h"
 #include "aiaec_front_internal.h"
+#include "tests/align_edge.h"
 #include "scene.h"
 #include "stream_test.h"
 
@@ -18,12 +19,6 @@ typedef struct Case {
 } Case;
 
 typedef struct Counts { int changed, solid, hops, edges; } Counts;
-
-static void *alloc16(size_t n) {
-    void *p = NULL;
-    if (posix_memalign(&p, 16, n) != 0) abort();
-    return p;
-}
 
 /* The reference: the AEC API driven directly, config written out field by field. */
 static Aec *ref_aec(const Case *c, void **pool) {
@@ -36,7 +31,7 @@ static Aec *ref_aec(const Case *c, void **pool) {
     a.fixed_delay_samples = -1;
     a.residual = AEC_RESIDUAL_STATE;
     bytes = aec_get_mem_size(&a);
-    *pool = alloc16(bytes);
+    *pool = stream_test_alloc(bytes, 16u, -1);
     return aec_init(*pool, bytes, &a);
 }
 
@@ -47,7 +42,7 @@ static AiaecFront *make_front(const Case *c, void **pool) {
     AiaecFront *f = NULL;
     g.sr = c->sr; g.fft = c->fft; g.hop_in = c->fft / 2 * c->n_frames; g.model_id = AIAEC_MODEL_ID_HYBRID;
     CHECK(aiaec_front_get_mem_size(&g, &freq) == AIAEC_OK && freq.bytes > 0, "%s: mem size 0", c->name);
-    *pool = alloc16((size_t)freq.bytes);
+    *pool = stream_test_alloc((size_t)freq.bytes, 16u, -1);
     err = aiaec_front_init(&g, *pool, (size_t)freq.bytes, &f);
     CHECK(f != NULL && err == AIAEC_OK, "%s: init err=%d", c->name, err);
     return f;
@@ -65,9 +60,10 @@ static void run_case(const Case *c, const Scene *sc, Counts *cnt, float *keep_bu
     Aec *r = ref_aec(c, &rpool);
     const int hop = c->fft / 2, hop_in = hop * c->n_frames;
     const int blocks = sc->n / hop_in;
-    float *mic_f = (float *)alloc16((size_t)sc->n * sizeof(float));
-    float *far_f = (float *)alloc16((size_t)sc->n * sizeof(float));
-    int b, h, i, had_hop = 0, prev_solid = 0;
+    float *mic_f = (float *)stream_test_alloc((size_t)sc->n * sizeof(float), 16u, -1);
+    float *far_f = (float *)stream_test_alloc((size_t)sc->n * sizeof(float), 16u, -1);
+    EdgeRule rule = { 0, 0 };
+    int b, h, i;
 
     if (!f || !r) { g_fail++; return; }
     for (i = 0; i < sc->n; ++i) {
@@ -103,9 +99,7 @@ static void run_case(const Case *c, const Scene *sc, Counts *cnt, float *keep_bu
             CHECK(events_equal(&fo.events[h], &want), "%s: event differs at block %d hop %d (%d/%d vs %d/%d)",
                   c->name, b, h, fo.events[h].changed, fo.events[h].solid, want.changed, want.solid);
             /* the consumers' edge rule: one edge per delay change, never a second one on the LOCKED hop after it */
-            cnt->edges += fo.events[h].changed || (had_hop && !prev_solid && fo.events[h].solid);
-            had_hop = 1;
-            prev_solid = fo.events[h].solid;
+            cnt->edges += edge_step(&rule, &fo.events[h]);
             cnt->changed += want.changed;
             cnt->solid += want.solid;
             cnt->hops++;

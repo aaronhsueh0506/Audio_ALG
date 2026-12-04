@@ -17,6 +17,7 @@
 #include "audio_stft.h"
 #include "hpf.h"
 #include "erb_fixture.h"
+#include "stream_test.h"
 #include "tests/s16_oracle.h"
 
 /* ---- shared deterministic fake accelerator: pure function of (global hop, fail_status) ---- */
@@ -71,12 +72,14 @@ static int oracle_init(OracleDriver *d, const DFN2Grid *grid, const float *erb_f
     scfg.fft = d->fft;
 
     sb = ac_stft_get_mem_size(&scfg);
-    if (sb == 0 || posix_memalign(&d->stft_pool, 16, sb) != 0) return -1;
+    if (sb == 0) return -1;
+    d->stft_pool = stream_test_alloc(sb, 16u, -1);
     d->stft = ac_stft_init(d->stft_pool, sb, &scfg);
     if (!d->stft) return -1;
 
     ib = ac_istft_get_mem_size(&scfg);
-    if (ib == 0 || posix_memalign(&d->istft_pool, 16, ib) != 0) return -1;
+    if (ib == 0) return -1;
+    d->istft_pool = stream_test_alloc(ib, 16u, -1);
     d->istft = ac_istft_init(d->istft_pool, ib, &scfg);
     if (!d->istft) return -1;
 
@@ -85,7 +88,7 @@ static int oracle_init(OracleDriver *d, const DFN2Grid *grid, const float *erb_f
     pcfg.erb_inv = erb_inv;
     pbytes = dfn2_prepost_get_mem_size(&pcfg);
     if (pbytes == 0u) return -1;
-    if (posix_memalign(&d->prepost_pool, DFN2_PREPOST_ALIGNMENT, pbytes) != 0) return -1;
+    d->prepost_pool = stream_test_alloc(pbytes, DFN2_PREPOST_ALIGNMENT, -1);
     d->prepost = dfn2_prepost_init(&pcfg, d->prepost_pool, pbytes);
     if (!d->prepost) return -1;
 
@@ -152,15 +155,11 @@ typedef struct Stats {
     long long first_valid_a, first_valid_b;
 } Stats;
 
-static int cmp_floats_exact(const float *a, const float *b, size_t n) {
-    return memcmp(a, b, n * sizeof(float)) == 0;
-}
-
 /* inject_shift: 0 compares correctly; 1 compares driver B's PCM against the previous hop's buffer (a one-hop delay) to show
  * the harness detects it. */
-static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_shift,
+static int run_matrix(const DFN2Grid *grid_in, const char *label, int inject_shift,
                       int hpf_enable, float hpf_cutoff_hz) {
-    DFN2Grid grid;
+    const DFN2Grid grid = *grid_in;
     OracleDriver A;
     DFN2StreamConfig cfg;
     StreamPoolDesc req;
@@ -181,10 +180,6 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
     memset(&st, 0, sizeof(st));
     st.first_valid_a = st.first_valid_b = -1;
 
-    if (dfn2_grid_make(spec, &grid) != DFN2_GRID_OK) {
-        fprintf(stderr, "[%s] dfn2_grid_make failed\n", label);
-        return -1;
-    }
     n_bins = (size_t)grid.n_bins;
     n_erb = (size_t)grid.n_erb;
     hop = grid.hop;
@@ -214,7 +209,7 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
         fprintf(stderr, "[%s] dfn2_stream_get_mem_size failed\n", label);
         return -1;
     }
-    if (posix_memalign(&pool_b, (size_t)req.alignment, (size_t)req.bytes) != 0) return -1;
+    pool_b = stream_test_alloc((size_t)req.bytes, (size_t)req.alignment, -1);
     B = dfn2_stream_init(&cfg, pool_b, (size_t)req.bytes, &req);
     if (!B) {
         fprintf(stderr, "[%s] dfn2_stream_init failed\n", label);
@@ -269,7 +264,7 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
                 }
                 if (job_a && job_b) {
                     if (in_a.erb_elements != io_b.inputs.erb_elements ||
-                        !cmp_floats_exact(in_a.erb, io_b.inputs.erb, in_a.erb_elements)) {
+                        !stream_test_same_floats(in_a.erb, io_b.inputs.erb, in_a.erb_elements)) {
                         fprintf(stderr, "[%s] hop %lld: feature window (erb_window) mismatch A vs B\n", label, ghop);
                         st.feat_mismatches++;
                     }
@@ -333,28 +328,21 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
 }
 
 int main(int argc, char **argv) {
-    DFN2GridSpec row16k, row48k;
+    DFN2Grid row16k, row48k;
     int inject_shift = (argc > 1 && strcmp(argv[1], "--inject-shift") == 0);
-    int failures = 0;
+    int differing = 0;
 
-    memset(&row16k, 0, sizeof(row16k));
-    row16k.sample_rate = 16000; row16k.n_fft = 256; row16k.n_erb = 24; row16k.df_bins = 96;
-    row16k.mask_lookahead = 0; row16k.frames_per_call = 1;
-    dfn2_test_spec_model(&row16k, 0);
+    dfn2_test_grid(&row16k, 16000, 256, 24, 0, 0, 1);
+    dfn2_test_grid(&row48k, 48000, 1024, 32, 1, 1, 1);
 
-    memset(&row48k, 0, sizeof(row48k));
-    row48k.sample_rate = 48000; row48k.n_fft = 1024; row48k.n_erb = 32; row48k.df_bins = 96;
-    row48k.mask_lookahead = 1; row48k.frames_per_call = 1;
-    dfn2_test_spec_model(&row48k, 1);
-
-    failures += (run_matrix(&row16k, "16k/256 L0D0", inject_shift, 0, 0.0f) != 0);
-    failures += (run_matrix(&row48k, "48k/1024 L1D(0or1)", inject_shift, 0, 0.0f) != 0);
+    differing += (run_matrix(&row16k, "16k/256 L0D0", inject_shift, 0, 0.0f) != 0);
+    differing += (run_matrix(&row48k, "48k/1024 L1D(0or1)", inject_shift, 0, 0.0f) != 0);
     /* HPF-enabled coverage of the carve, hpf_init, hpf_process and hpf_reset path (80 Hz cutoff). */
-    failures += (run_matrix(&row48k, "48k/1024 L1D(0or1) hpf80", inject_shift, 1, 80.0f) != 0);
+    differing += (run_matrix(&row48k, "48k/1024 L1D(0or1) hpf80", inject_shift, 1, 80.0f) != 0);
 
     if (inject_shift) {
         /* This run is expected to fail: it shows the comparator can detect a shift. */
-        if (failures == 0) {
+        if (differing == 0) {
             fprintf(stderr, "INJECT-SHIFT CHECK FAILED: harness stayed green under a deliberately "
                             "injected one-hop comparison shift -- the comparison has no teeth\n");
             return 1;
@@ -363,5 +351,6 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    return failures ? 1 : 0;
+    CHECK(differing == 0, "%d of 3 grids differ from the oracle", differing);
+    return stream_test_summary("verify_vs_oracle", DFN2_TEST_MASK_ONLY ? "mask_only" : "full", "3 grids");
 }

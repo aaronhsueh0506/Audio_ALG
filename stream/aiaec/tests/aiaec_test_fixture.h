@@ -1,5 +1,5 @@
-/* Host test fixture of the aiaec suites: the configs, pools and contexts they build, the fake accelerator heads, the
- * external framing a _freq caller owns and the reference-stream constructors. Header-only; not part of the library. */
+/* Host test fixture of the aiaec suites: the configs, pools and contexts they build, the input builders, the fake accelerator
+ * heads, the external framing a _freq caller owns and the reference-stream constructors. Header-only; not part of the library. */
 
 #ifndef AIAEC_TEST_FIXTURE_H
 #define AIAEC_TEST_FIXTURE_H
@@ -41,10 +41,7 @@ static inline AiaecConfig make_cfg_sr(int sr, int fft, int n) {
 }
 
 static inline AiaecConfig make_cfg(int fft, int n) {
-    AiaecConfig cfg;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.sr = fft == 1024 ? 48000 : 16000; cfg.fft = fft; cfg.hop_in = (fft / 2) * n; cfg.model_id = AIAEC_TEST_MODEL_ID;
-    return cfg;
+    return make_cfg_sr(fft == 1024 ? 48000 : 16000, fft, n);
 }
 
 static inline AiaecCtx *make_ctx(const AiaecConfig *cfg, void **pool_out, const char *who) {
@@ -77,21 +74,98 @@ static inline int pcm16_close(const int16_t *a, const int16_t *b, size_t n) {
 
 /* Deterministic fakes keyed by a global hop/call counter, for same-N A/B comparisons (equal inputs and outputs in the same
  * order must agree bit for bit). */
-#if MODEL_E2E
 static inline void fake_taps(long long ghop, float *dst, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i)
         dst[i] = 0.05f * (float)(((ghop + (long long)i) % 37) - 18);
 }
-#endif
 
-#if MODEL_HYBRID
 static inline void fake_mask(long long ghop, float *dst, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i)
         dst[i] = 0.1f * (float)(((ghop + (long long)i) % 23) - 11);
 }
-#endif
+
+/* The PCM mic / far input of DeepVQE-S and the residual / far input with events of Align-ULCNet, and their _freq twins
+ * over spectrum planes of `frames` frames. */
+static inline void dv_input(AiaecInput *in, const int16_t *mic, const int16_t *far, int samples) {
+    memset(in, 0, sizeof(*in));
+    in->kind = AIAEC_INPUT_MIC_FAR;
+    in->samples = samples;
+    in->u.mic_far.mic_in = mic;
+    in->u.mic_far.far_in = far;
+}
+
+static inline void dv_freq_input(AiaecFreqInput *in, const float *mic_re, const float *mic_im, const float *far_re,
+                                 const float *far_im, int frames) {
+    memset(in, 0, sizeof(*in));
+    in->kind = AIAEC_INPUT_MIC_FAR;
+    in->frames = frames;
+    in->u.mic_far.mic_re = mic_re; in->u.mic_far.mic_im = mic_im;
+    in->u.mic_far.far_re = far_re; in->u.mic_far.far_im = far_im;
+}
+
+static inline void al_input(AiaecInput *in, const float *residual, const float *far, const AiaecAlignEvent *ev, int samples, int n_events) {
+    memset(in, 0, sizeof(*in));
+    in->kind = AIAEC_INPUT_RESIDUAL_FAR;
+    in->samples = samples;
+    in->u.residual_far.residual_in = residual;
+    in->u.residual_far.far_in = far;
+    in->u.residual_far.events = ev;
+    in->u.residual_far.event_count = n_events;
+}
+
+static inline void al_freq_input(AiaecFreqInput *in, const float *err_re, const float *err_im, const float *far_re,
+                                 const float *far_im, const AiaecAlignEvent *ev, int frames, int n_events) {
+    memset(in, 0, sizeof(*in));
+    in->kind = AIAEC_INPUT_RESIDUAL_FAR;
+    in->frames = frames;
+    in->u.residual_far.err_re = err_re; in->u.residual_far.err_im = err_im;
+    in->u.residual_far.far_re = far_re; in->u.residual_far.far_im = far_im;
+    in->u.residual_far.events = ev;
+    in->u.residual_far.event_count = n_events;
+}
+
+/* The stimulus of the block tests: mic[k] = ((k * 5 + ghop * 3) % 97 - 48) * 8 and far[k] = ((k * 11 + ghop * 7) % 89 - 44) * 8
+ * as int16 (the 8x keeps a compare above the int16 rounding), or `gain` * 0.001 of the same sums as floats. */
+static inline void fill_mic_far_pattern(int16_t *mic, int16_t *far, int count, long long ghop) {
+    int k;
+    for (k = 0; k < count; ++k) {
+        mic[k] = (int16_t)((((long long)k * 5 + ghop * 3) % 97 - 48) * 8);
+        far[k] = (int16_t)((((long long)k * 11 + ghop * 7) % 89 - 44) * 8);
+    }
+}
+
+static inline void fill_mic_far_pattern_f(float *mic, float *far, int count, long long ghop, int gain) {
+    int k;
+    for (k = 0; k < count; ++k) {
+        mic[k] = 0.001f * (float)((((long long)k * 5 + ghop * 3) % 97 - 48) * gain);
+        far[k] = 0.001f * (float)((((long long)k * 11 + ghop * 7) % 89 - 44) * gain);
+    }
+}
+
+/* mic[k] = (((k * 977) % 20001) - 10000) / div as int16. */
+static inline void fill_mic_ramp(int16_t *mic, int count, int div) {
+    int k;
+    for (k = 0; k < count; ++k) mic[k] = (int16_t)((((k * 977) % 20001) - 10000) / div);
+}
+
+/* What a failed run does to a block, shared by the PCM and the _freq fail-closed tests. FAIL_STATUS: a dirty status (1)
+ * over valid finite taps; FAIL_NONFINITE: status OK over taps that are not finite (the library refuses the commit);
+ * FAIL_BOTH: both, one generation step; FAIL_NOT_STARTED: STREAM_RUN_NOT_STARTED over valid taps. */
+typedef enum FailKind { FAIL_STATUS = 0, FAIL_NONFINITE = 1, FAIL_BOTH = 2, FAIL_NOT_STARTED = 3 } FailKind;
+
+/* The run status that closes a block: OK unless it is the failed one, whose status is the kind's. */
+static inline int fail_status(FailKind kind, int failed) {
+    return !failed ? STREAM_RUN_OK : kind == FAIL_NOT_STARTED ? STREAM_RUN_NOT_STARTED : kind == FAIL_NONFINITE ? STREAM_RUN_OK : 1;
+}
+
+/* 1 when the failed block's taps are made non-finite. */
+static inline int fail_poisons(FailKind kind) { return kind == FAIL_NONFINITE || kind == FAIL_BOTH; }
+
+/* The generation step the failed block causes: none for a run that never started, else one (a status and a refused commit
+ * together count once). */
+static inline unsigned int expected_generation_step(FailKind kind) { return kind == FAIL_NOT_STARTED ? 0u : 1u; }
 
 #if MODEL_E2E
 /* A pure function of the mic/far spectra, frame by frame, so drivers of different frames_per_call give the same taps for
@@ -108,14 +182,6 @@ static inline void content_taps(const StreamWork *w, int n, float *taps) {
             float v = 0.01f * (mic_re[f * bins + b] + mic_im[f * bins + b] + far_re[f * bins + b] + far_im[f * bins + b]);
             for (t = 0; t < tapw; ++t) taps[(f * bins + b) * (size_t)tapw + (size_t)t] = v + 0.001f * (float)t;
         }
-}
-
-static inline void dv_input(AiaecInput *in, const int16_t *mic, const int16_t *far, int samples) {
-    memset(in, 0, sizeof(*in));
-    in->kind = AIAEC_INPUT_MIC_FAR;
-    in->samples = samples;
-    in->u.mic_far.mic_in = mic;
-    in->u.mic_far.far_in = far;
 }
 
 static inline int dv_grid(int sr, int fft, int n, DeepVqeGrid *grid) {
@@ -149,38 +215,21 @@ static inline void fill_identity_taps(float *taps, size_t elements, int n) {
         for (b = 0; b < bins; ++b) taps[(f * bins + b) * tapn * 2u + 1u * 2u] = 1.0f;
 }
 
-#if MODEL_HYBRID
-static inline void al_input(AiaecInput *in, const float *residual, const float *far, const AiaecAlignEvent *ev, int samples, int n_events) {
-    memset(in, 0, sizeof(*in));
-    in->kind = AIAEC_INPUT_RESIDUAL_FAR;
-    in->samples = samples;
-    in->u.residual_far.residual_in = residual;
-    in->u.residual_far.far_in = far;
-    in->u.residual_far.events = ev;
-    in->u.residual_far.event_count = n_events;
-}
-#endif
-
-/* One context per family on its own pool of exactly its size, followed by PAIR_CANARY bytes of 0xC3. */
-enum { PAIR_CANARY = 64 };
+/* One context per family on its own pool of exactly its size, between STREAM_TEST_GUARD canary bytes on each side (raw_* is
+ * what to free). */
 typedef struct Pair {
     AiaecCtx *blk;
     AiaecFreqCtx *freq;
     void *p_blk, *p_freq;
+    unsigned char *raw_blk, *raw_freq;
     size_t b_blk, b_freq;
 } Pair;
 
-static inline void *pair_pool(size_t bytes) {
-    unsigned char *p = (unsigned char *)alloc_aligned(bytes + PAIR_CANARY);
-    memset(p + bytes, 0xC3, PAIR_CANARY);
+/* A guarded pool of `bytes` filled with 0xA5, so a pool the library fails to initialise shows up. */
+static inline void *pair_pool(size_t bytes, unsigned char **raw) {
+    unsigned char *p = stream_test_guarded_pool(bytes, raw);
+    memset(p, 0xA5, bytes);
     return p;
-}
-
-static inline int canary_intact(const void *pool, size_t bytes) {
-    const unsigned char *p = (const unsigned char *)pool + bytes;
-    size_t k;
-    for (k = 0; k < PAIR_CANARY; ++k) if (p[k] != 0xC3) return 0;
-    return 1;
 }
 
 static inline int pair_make(Pair *t, const AiaecConfig *cfg) {
@@ -192,7 +241,7 @@ static inline int pair_make(Pair *t, const AiaecConfig *cfg) {
         return -1;
     }
     t->b_blk = (size_t)rb.bytes; t->b_freq = (size_t)rf.bytes;
-    t->p_blk = pair_pool(t->b_blk); t->p_freq = pair_pool(t->b_freq);
+    t->p_blk = pair_pool(t->b_blk, &t->raw_blk); t->p_freq = pair_pool(t->b_freq, &t->raw_freq);
     e = aiaec_init(cfg, t->p_blk, (size_t)rb.bytes, &t->blk);
     CHECK(e == AIAEC_OK && t->blk != NULL, "pair: init err=%d", e);
     e = aiaec_init_freq(cfg, t->p_freq, (size_t)rf.bytes, &t->freq);
@@ -201,10 +250,9 @@ static inline int pair_make(Pair *t, const AiaecConfig *cfg) {
 }
 
 static inline void pair_free(Pair *t) {
-    CHECK(canary_intact(t->p_blk, t->b_blk) && canary_intact(t->p_freq, t->b_freq),
-          "pair: a context wrote past its pool (block/freq canary %d/%d)", canary_intact(t->p_blk, t->b_blk),
-          canary_intact(t->p_freq, t->b_freq));
-    free(t->p_blk); free(t->p_freq);
+    const int blk_ok = stream_test_guards_intact(t->raw_blk, t->b_blk), freq_ok = stream_test_guards_intact(t->raw_freq, t->b_freq);
+    CHECK(blk_ok && freq_ok, "pair: a context wrote outside its pool (block/freq guards %d/%d)", blk_ok, freq_ok);
+    free(t->raw_blk); free(t->raw_freq);
 }
 
 /* An external framing object of the customer's: default config, accumulate OLA, scale 1. */
@@ -240,13 +288,9 @@ static inline void synth_frames(Frame *f, int n, int hop, int n_bins, const floa
 
 /* Deterministic accelerator heads keyed by a block counter. */
 static inline void fake_head(StreamWork *w, long long ghop) {
-    size_t i;
-    float *d;
     if (w->action != STREAM_WORK_SUBMIT) return;
-    d = w->outputs[0].data;
-    for (i = 0; i < w->outputs[0].elements; ++i)
-        d[i] = MODEL_E2E ? 0.05f * (float)(((ghop + (long long)i) % 37) - 18)
-                          : 0.1f * (float)(((ghop + (long long)i) % 23) - 11);
+    if (MODEL_E2E) fake_taps(ghop, w->outputs[0].data, w->outputs[0].elements);
+    else fake_mask(ghop, w->outputs[0].data, w->outputs[0].elements);
 }
 
 static inline void identity_head(StreamWork *w, int n) {

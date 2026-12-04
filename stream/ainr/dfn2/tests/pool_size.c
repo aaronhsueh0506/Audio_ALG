@@ -57,18 +57,9 @@ static void fake_heads(DFN2PrepostOutputs *out, int hop_idx) {
 }
 
 static DFN2StreamConfig make_cfg(const Row *r, const float *fwd, const float *inv) {
-    DFN2GridSpec spec;
     DFN2Grid grid;
     DFN2StreamConfig cfg;
-    memset(&spec, 0, sizeof(spec));
-    spec.sample_rate = r->sr;
-    spec.n_fft = r->fft;
-    spec.n_erb = r->n_erb;
-    spec.df_bins = 96;
-    dfn2_test_spec_model(&spec, r->df_lookahead);
-    spec.mask_lookahead = r->mask_lookahead;
-    spec.frames_per_call = r->n;
-    if (dfn2_grid_make(&spec, &grid) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(1); }
+    dfn2_test_grid(&grid, r->sr, r->fft, r->n_erb, r->mask_lookahead, r->df_lookahead, r->n);
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = grid;
     cfg.erb_fwd = fwd;
@@ -124,7 +115,7 @@ static void run_row(const Row *r, int idx) {
 
     /* exact size initialises; one aligned unit less is refused */
     pool = NULL;
-    if (posix_memalign(&pool, 16, (size_t)req_mem.bytes) != 0) exit(1);
+    pool = stream_test_alloc((size_t)req_mem.bytes, 16u, -1);
     CHECK(dfn2_stream_init(&cfg_mem, pool, (size_t)req_mem.bytes - 16u, &req_mem) == NULL, "row %d: undersized pool accepted", idx);
     {   /* a descriptor of the previous layout is refused */
         StreamPoolDesc stale = req_mem;

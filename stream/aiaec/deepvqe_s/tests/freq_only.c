@@ -66,10 +66,10 @@ static void fill_spectra(uint32_t *seed, int h, float *mr, float *mi, float *fr,
     const float level = h % 31 == 7 ? 0.0f : h % 29 == 3 ? 4.0f : 0.2f;
     size_t k;
     for (k = 0; k < bins; ++k) {
-        mr[k] = level * ((float)(stream_test_lcg_next(seed) >> 9) / 4194304.0f - 1.0f);
-        mi[k] = level * ((float)(stream_test_lcg_next(seed) >> 9) / 4194304.0f - 1.0f);
-        fr[k] = 0.3f * ((float)(stream_test_lcg_next(seed) >> 9) / 4194304.0f - 1.0f);
-        fi[k] = 0.3f * ((float)(stream_test_lcg_next(seed) >> 9) / 4194304.0f - 1.0f);
+        mr[k] = level * stream_test_lcg_unit(seed);
+        mi[k] = level * stream_test_lcg_unit(seed);
+        fr[k] = 0.3f * stream_test_lcg_unit(seed);
+        fi[k] = 0.3f * stream_test_lcg_unit(seed);
     }
     if (h % 97 == 40) mr[3] = (float)NAN;
     if (h % 89 == 17) mr[3] = 3.0e38f;   /* finite, in range: the enhanced bin overflows under the taps of job kind 6 */

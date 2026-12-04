@@ -13,37 +13,13 @@
 
 #include "aiaec.h"
 #include "aiaec_front_internal.h"
+#include "front_test_fixture.h"
 #include "scene.h"
 #include "stream_test.h"
 
 #define SAMPLES (504 * 128)   /* the scene: a whole number of 16k/512 N = 4 blocks */
 
-typedef struct Pair {
-    AiaecConfig cfg;
-    AiaecCtx *ctx;
-    AiaecFront *front;
-    void *bpool, *fpool;
-} Pair;
-
-static void pair_init(Pair *p, int fft, int n) {
-    StreamMemReq req;
-    StreamMemReq freq;
-    int err = 0;
-    memset(p, 0, sizeof(*p));
-    p->cfg.sr = 16000; p->cfg.fft = fft; p->cfg.hop_in = fft / 2 * n; p->cfg.model_id = AIAEC_MODEL_ID_HYBRID;
-    CHECK(aiaec_get_mem_size(&p->cfg, &req) == AIAEC_OK, "N=%d block mem size", n);
-    if (posix_memalign(&p->bpool, req.alignment, (size_t)req.bytes) != 0) abort();
-    err = aiaec_init(&p->cfg, p->bpool, (size_t)req.bytes, &p->ctx);
-    CHECK(err == AIAEC_OK && p->ctx != NULL, "N=%d block init err=%d", n, err);
-    CHECK(aiaec_front_get_mem_size(&p->cfg, &freq) == AIAEC_OK, "N=%d front size", n);
-    if (posix_memalign(&p->fpool, AIAEC_FRONT_ALIGNMENT, (size_t)freq.bytes) != 0) abort();
-    err = aiaec_front_init(&p->cfg, p->fpool, (size_t)freq.bytes, &p->front);
-    CHECK(p->front != NULL, "N=%d front init err=%d", n, err);
-}
-
-static void pair_free(Pair *p) { free(p->bpool); free(p->fpool); }
-
-static int pre_three(Pair *p, const int16_t *mic, const int16_t *far, StreamWork *w) {
+static int pre_three(FrontPair *p, const int16_t *mic, const int16_t *far, StreamWork *w) {
     AiaecFrontOut fo;
     AiaecInput in;
     int rc = aiaec_front_process_i16(p->front, mic, far, p->cfg.hop_in, &fo);
@@ -93,11 +69,11 @@ static void fill_mask(const StreamWork *w, int n, int blk) {
 static void run_equiv(const Scene *sc, int fft, int n, int *events, int *discriminating) {
     static int16_t pa[SAMPLES], pb[SAMPLES];
     const int hop = fft / 2, hop_in = hop * n, packets = SAMPLES / hop_in;
-    Pair A, B;
+    FrontPair A, B;
     int b;
 
-    pair_init(&A, fft, n);
-    pair_init(&B, fft, n);
+    front_pair_make(&A, 16000, fft, n);
+    front_pair_make(&B, 16000, fft, n);
     if (!A.ctx || !A.front || !B.ctx || !B.front) return;
     *events = 0;
     for (b = 0; b < packets && !g_fail; ++b) {
@@ -126,14 +102,14 @@ static void run_equiv(const Scene *sc, int fft, int n, int *events, int *discrim
         for (i = 4 * hop; i < SAMPLES; ++i)
             if (abs((int)pa[i] - (int)sc->mic[i - hop]) > 500) ++*discriminating;
     }
-    pair_free(&A);
-    pair_free(&B);
+    front_pair_free(&A);
+    front_pair_free(&B);
 }
 
 static void run_gates(const Scene *sc) {
     enum { HOP = 128 };   /* 16k/256 N = 1 */
     static int16_t pa[HOP], pb[HOP];
-    Pair A, B, C;
+    FrontPair A, B, C;
     StreamWork wa, wb, wz;
     AiaecConfig cfg512 = { 16000, 512, 256, AIAEC_MODEL_ID_HYBRID };   /* same N = 1, another grid: only the sample count differs */
     StreamMemReq req512;
@@ -141,12 +117,12 @@ static void run_gates(const Scene *sc) {
     void *pool512 = NULL;
     int b, rc;
 
-    pair_init(&A, 256, 1);
-    pair_init(&B, 256, 1);
-    pair_init(&C, 512, 4);   /* a context of another grid */
+    front_pair_make(&A, 16000, 256, 1);
+    front_pair_make(&B, 16000, 256, 1);
+    front_pair_make(&C, 16000, 512, 4);   /* a context of another grid */
     if (!A.ctx || !A.front || !B.ctx || !B.front || !C.ctx) return;
     CHECK(aiaec_get_mem_size(&cfg512, &req512) == AIAEC_OK, "16k/512 block mem size");
-    if (posix_memalign(&pool512, req512.alignment, (size_t)req512.bytes) != 0) abort();
+    pool512 = stream_test_alloc((size_t)req512.bytes, req512.alignment, -1);
     CHECK(aiaec_init(&cfg512, pool512, (size_t)req512.bytes, &ctx512) == AIAEC_OK && ctx512 != NULL, "16k/512 block init");
 
     memset(&wz, 0, sizeof(wz));
@@ -184,9 +160,9 @@ static void run_gates(const Scene *sc) {
         CHECK(aiaec_postprocess(A.ctx, 0, pa) == AIAEC_OK && aiaec_postprocess(B.ctx, 0, pb) == AIAEC_OK, "post %d", b);
         CHECK(memcmp(pa, pb, sizeof(pa)) == 0, "block %d after the gates: PCM differs", b);
     }
-    pair_free(&A);
-    pair_free(&B);
-    pair_free(&C);
+    front_pair_free(&A);
+    front_pair_free(&B);
+    front_pair_free(&C);
     free(pool512);
 }
 
@@ -195,11 +171,11 @@ static void run_gates(const Scene *sc) {
 static void run_duplicate(const Scene *sc, int fft, int n) {
     static int16_t pa[SAMPLES], pb[SAMPLES];
     const int hop_in = fft / 2 * n, packets = SAMPLES / hop_in, dup_at = 20 < packets ? 20 : packets / 2;
-    Pair A, B;
+    FrontPair A, B;
     int b;
 
-    pair_init(&A, fft, n);
-    pair_init(&B, fft, n);
+    front_pair_make(&A, 16000, fft, n);
+    front_pair_make(&B, 16000, fft, n);
     if (!A.ctx || !A.front || !B.ctx || !B.front) return;
     for (b = 0; b < packets && !g_fail; ++b) {
         const int16_t *mic = sc->mic + (size_t)b * hop_in, *far = sc->far + (size_t)b * hop_in;
@@ -221,8 +197,8 @@ static void run_duplicate(const Scene *sc, int fft, int n) {
               aiaec_postprocess(B.ctx, 0, pb + (size_t)b * hop_in) == AIAEC_OK, "dup N=%d block %d: post", n, b);
     }
     CHECK(memcmp(pa, pb, sizeof(pa)) == 0, "dup N=%d: PCM differs from the control after the refused call", n);
-    pair_free(&A);
-    pair_free(&B);
+    front_pair_free(&A);
+    front_pair_free(&B);
 }
 
 static void test_oneshot(char *detail, size_t cap) {

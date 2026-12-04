@@ -131,7 +131,8 @@ static AinrBridge *make(int sr, int fft, int lookahead) {
     AinrBridge *b;
     void *mem = NULL;
     cfg.fft_size = fft;
-    if (ainr_bridge_get_mem_size(&cfg, &req) != 0 || posix_memalign(&mem, req.alignment, (size_t)req.bytes) != 0) return NULL;
+    if (ainr_bridge_get_mem_size(&cfg, &req) != 0) return NULL;
+    mem = stream_test_alloc((size_t)req.bytes, req.alignment, -1);
     if (ainr_bridge_init(&cfg, mem, (size_t)req.bytes, &req, &b) != 0) { free(mem); return NULL; }
     return b;
 }
@@ -187,7 +188,7 @@ static int test_config(void) {
     REQUIRE(ainr_bridge_get_mem_size(&cfg, &other) == 0 && other.build_flags_hash != req.build_flags_hash, "config row %d", 23);
 
     cfg = ainr_bridge_default_config(16000, 1);
-    REQUIRE(posix_memalign(&mem, req.alignment, (size_t)req.bytes + 16u) == 0, "config row %d", 30);
+    mem = stream_test_alloc((size_t)req.bytes + 16u, req.alignment, -1);
     snapshot = (unsigned char *)malloc((size_t)req.bytes);
     REQUIRE(snapshot != NULL, "config row %d", 31);
     REQUIRE(ainr_bridge_init(&cfg, mem, (size_t)req.bytes, &req, &b) == 0 && b != NULL, "config row %d", 32);
@@ -317,7 +318,7 @@ static int test_grid(const Grid *g, int lookahead, int verbose) {
      * bit for bit as the tolerance run above (tones in the apply lane, apply-lane model) */
     ainr_bridge_reset(b); analyzer_reset(&ae); analyzer_reset(&ap); model_reset(&m, LANE_ESTIMATE, lookahead);
     REQUIRE(run_stream(b, &m, &ae, &ap, g_signal, g_other, HOPS, g_out_b, NULL, 0) >= 0, "%d/%d L=%d row %d", g->sr, g->fft, lookahead, 18);
-    REQUIRE(memcmp(g_out, g_out_b, (size_t)n * sizeof(float)) == 0, "%d/%d L=%d row %d", g->sr, g->fft, lookahead, 19);
+    REQUIRE(stream_test_same_floats(g_out, g_out_b, (size_t)n), "%d/%d L=%d row %d", g->sr, g->fft, lookahead, 19);
     ainr_bridge_reset(b); analyzer_reset(&ae); analyzer_reset(&ap); model_reset(&m, LANE_NONE, lookahead);
     REQUIRE(run_stream(b, &m, &ae, &ap, g_other, g_signal, HOPS, g_out_b, NULL, 0) >= 0, "%d/%d L=%d row %d", g->sr, g->fft, lookahead, 20);
     for (k = 0; k < n; ++k) REQUIRE(g_out_b[k] == 0.0f, "%d/%d L=%d row %d", g->sr, g->fft, lookahead, 21);
@@ -327,7 +328,7 @@ static int test_grid(const Grid *g, int lookahead, int verbose) {
     REQUIRE(run_stream(b, &m, &ae, &ap, g_other, g_signal, 40, g_out, NULL, 0) >= 0, "%d/%d L=%d row %d", g->sr, g->fft, lookahead, 22);
     ainr_bridge_reset(b); analyzer_reset(&ae); analyzer_reset(&ap); model_reset(&m, LANE_APPLY, lookahead);
     REQUIRE(run_stream(b, &m, &ae, &ap, g_other, g_signal, 40, g_out + 40 * hop, NULL, 0) >= 0, "%d/%d L=%d row %d", g->sr, g->fft, lookahead, 23);
-    REQUIRE(memcmp(g_out, g_out + 40 * hop, (size_t)40 * hop * sizeof(float)) == 0, "%d/%d L=%d row %d", g->sr, g->fft, lookahead, 24);
+    REQUIRE(stream_test_same_floats(g_out, g_out + 40 * hop, (size_t)40 * hop), "%d/%d L=%d row %d", g->sr, g->fft, lookahead, 24);
     {
         long long f; int lh;
         ainr_bridge_get_counters(b, &f, &lh);
@@ -559,7 +560,7 @@ static int rs_drive(const Grid *g, int mode, RsRun *run) {
         memcpy(run->tap_p + t * hop, tp, (size_t)hop * sizeof(float));
         if (t == RS_AT && mode == RS_CLEARED) {
             REQUIRE(ainr_bridge_reset_synthesis(b) == -1, "%d/%d reset_synthesis drive row %d", g->sr, g->fft, 5);   /* a hop in progress: nothing cleared */
-            REQUIRE(memcmp(te, run->tap_e + t * hop, (size_t)hop * sizeof(float)) == 0, "%d/%d reset_synthesis drive row %d", g->sr, g->fft, 6);
+            REQUIRE(stream_test_same_floats(te, run->tap_e + t * hop, (size_t)hop), "%d/%d reset_synthesis drive row %d", g->sr, g->fft, 6);
         }
         while ((r = ainr_bridge_model_begin(b, &f)) == 1) {
             model_run(&m, &f);
@@ -583,7 +584,8 @@ static int rs_oracle(int fft, const Complex (*spec)[MAX_BINS], int clear_at, flo
     size_t bytes;
     ac_stft_config_default(&sc, fft);
     bytes = ac_istft_get_mem_size(&sc);
-    if (!bytes || posix_memalign(&mem, 16, bytes) != 0) return 1;
+    if (!bytes) return 1;
+    mem = stream_test_alloc(bytes, 16u, -1);
     s = ac_istft_init(mem, bytes, &sc);
     if (!s) { free(mem); return 2; }
     for (t = 0; t < RS_HOPS; ++t) {
@@ -627,16 +629,14 @@ static int test_reset_synthesis(const Grid *g, int verbose) {
         REQUIRE(rc == 0, "%d/%d: drive %d failed: %d", g->sr, g->fft, k, rc);
     }
     /* tap: cleared == oracle that clears on the hop; never == oracle that never clears */
-    REQUIRE(memcmp(rs_run[RS_CLEARED].tap_p, rs_orc_cleared_p, (size_t)RS_HOPS * hop * sizeof(float)) == 0 &&
-          memcmp(rs_run[RS_CLEARED].tap_e, rs_orc_cleared_e, (size_t)RS_HOPS * hop * sizeof(float)) == 0, "%d/%d reset_synthesis row %d", g->sr, g->fft, 4);
-    REQUIRE(memcmp(rs_run[RS_NEVER].tap_p, rs_orc_never_p, (size_t)RS_HOPS * hop * sizeof(float)) == 0 &&
-          memcmp(rs_run[RS_NEVER].tap_e, rs_orc_never_e, (size_t)RS_HOPS * hop * sizeof(float)) == 0, "%d/%d reset_synthesis row %d", g->sr, g->fft, 5);
+    REQUIRE(stream_test_same_floats(rs_run[RS_CLEARED].tap_p, rs_orc_cleared_p, (size_t)RS_HOPS * hop) &&
+          stream_test_same_floats(rs_run[RS_CLEARED].tap_e, rs_orc_cleared_e, (size_t)RS_HOPS * hop), "%d/%d reset_synthesis row %d", g->sr, g->fft, 4);
+    REQUIRE(stream_test_same_floats(rs_run[RS_NEVER].tap_p, rs_orc_never_p, (size_t)RS_HOPS * hop) &&
+          stream_test_same_floats(rs_run[RS_NEVER].tap_e, rs_orc_never_e, (size_t)RS_HOPS * hop), "%d/%d reset_synthesis row %d", g->sr, g->fft, 5);
     /* the two runs differ on the reset hop and on no other hop */
     for (t = 0; t < RS_HOPS; ++t) {
-        int same = memcmp(rs_run[RS_CLEARED].tap_p + t * hop, rs_run[RS_NEVER].tap_p + t * hop,
-                          (size_t)hop * sizeof(float)) == 0 &&
-                   memcmp(rs_run[RS_CLEARED].tap_e + t * hop, rs_run[RS_NEVER].tap_e + t * hop,
-                          (size_t)hop * sizeof(float)) == 0;
+        int same = stream_test_same_floats(rs_run[RS_CLEARED].tap_p + t * hop, rs_run[RS_NEVER].tap_p + t * hop, (size_t)hop) &&
+                   stream_test_same_floats(rs_run[RS_CLEARED].tap_e + t * hop, rs_run[RS_NEVER].tap_e + t * hop, (size_t)hop);
         if (!same) {
             ++tap_diff_hops;
             REQUIRE(t == RS_AT, "%d/%d reset_synthesis row %d", g->sr, g->fft, 6);
@@ -648,9 +648,9 @@ static int test_reset_synthesis(const Grid *g, int verbose) {
     }
     REQUIRE(tap_diff_hops == 1 && tap_delta > 0.01f, "%d/%d reset_synthesis row %d", g->sr, g->fft, 7);   /* the stimulus must carry a real tail */
     /* timing: one hop late the reset hop is not cleared, and the following hop is wrong too */
-    REQUIRE(memcmp(rs_run[RS_LATE].tap_p + RS_AT * hop, rs_orc_cleared_p + RS_AT * hop, (size_t)hop * sizeof(float)) != 0, "%d/%d reset_synthesis row %d", g->sr, g->fft, 8);
-    REQUIRE(memcmp(rs_run[RS_LATE].tap_p + (RS_AT + 1) * hop, rs_orc_cleared_p + (RS_AT + 1) * hop,
-                 (size_t)hop * sizeof(float)) != 0, "%d/%d reset_synthesis row %d", g->sr, g->fft, 9);
+    REQUIRE(!stream_test_same_floats(rs_run[RS_LATE].tap_p + RS_AT * hop, rs_orc_cleared_p + RS_AT * hop, (size_t)hop), "%d/%d reset_synthesis row %d", g->sr, g->fft, 8);
+    REQUIRE(!stream_test_same_floats(rs_run[RS_LATE].tap_p + (RS_AT + 1) * hop, rs_orc_cleared_p + (RS_AT + 1) * hop,
+                                     (size_t)hop), "%d/%d reset_synthesis row %d", g->sr, g->fft, 9);
     /* kept: the counters, and the output of the cleared run against the uncleared one */
     REQUIRE(rs_run[RS_CLEARED].frames == rs_run[RS_NEVER].frames, "%d/%d reset_synthesis row %d", g->sr, g->fft, 10);
     REQUIRE(rs_run[RS_FULL_RESET].frames != rs_run[RS_NEVER].frames, "%d/%d reset_synthesis row %d", g->sr, g->fft, 11);   /* the counter would see a full reset */

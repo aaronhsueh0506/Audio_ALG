@@ -34,26 +34,16 @@ static int tail_accel(StreamWork *w, int n) {
 static void tail_input(AiaecInput *in, AiaecFreqInput *fin, const int16_t *pcm, float *resid, int hop_in,
                        AiaecAlignEvent *ev, const float *a_re, const float *a_im, const float *b_re, const float *b_im, int n) {
     int k;
-    memset(in, 0, sizeof(*in)); memset(fin, 0, sizeof(*fin));
-    in->samples = hop_in; fin->frames = n;
     ev->changed = 0; ev->solid = 0;
 #if MODEL_E2E
-    (void)resid; (void)ev; (void)k;
-    in->kind = AIAEC_INPUT_MIC_FAR;
-    in->u.mic_far.mic_in = pcm; in->u.mic_far.far_in = pcm;   /* far == mic is fine: the identity head ignores it */
-    fin->kind = AIAEC_INPUT_MIC_FAR;
-    fin->u.mic_far.mic_re = a_re; fin->u.mic_far.mic_im = a_im;
-    fin->u.mic_far.far_re = b_re; fin->u.mic_far.far_im = b_im;
+    (void)resid; (void)k;
+    dv_input(in, pcm, pcm, hop_in);   /* far == mic is fine: the identity head ignores it */
+    dv_freq_input(fin, a_re, a_im, b_re, b_im, n);
 #else
     for (k = 0; k < hop_in; ++k) resid[k] = (float)pcm[k] / 32768.0f;
-    in->kind = AIAEC_INPUT_RESIDUAL_FAR;
-    in->u.residual_far.residual_in = resid; in->u.residual_far.far_in = resid;
     for (k = 0; k < n && k < 8; ++k) ev[k] = ev[0];
-    in->u.residual_far.events = ev; in->u.residual_far.event_count = n;
-    fin->kind = AIAEC_INPUT_RESIDUAL_FAR;
-    fin->u.residual_far.err_re = a_re; fin->u.residual_far.err_im = a_im;
-    fin->u.residual_far.far_re = b_re; fin->u.residual_far.far_im = b_im;
-    fin->u.residual_far.events = ev; fin->u.residual_far.event_count = n;
+    al_input(in, resid, resid, ev, hop_in, n);
+    al_freq_input(fin, a_re, a_im, b_re, b_im, ev, n, n);
 #endif
 }
 
@@ -137,13 +127,13 @@ static int test_trim(int sr, int n, int fft) {
     AiaecCtx *ctx = make_ctx(&cfg, &pool, "delay");
     const int hop = fft / 2, blocks = 5, bs = hop * n;
     int16_t *mic_in, *far_zero, *pcm_out;
-    int k, bidx;
+    int bidx;
 
     if (!ctx) return 1;
     mic_in = calloc((size_t)bs * blocks, sizeof(int16_t));
     far_zero = calloc((size_t)bs, sizeof(int16_t));
     pcm_out = calloc((size_t)bs, sizeof(int16_t));
-    for (k = 0; k < bs * blocks; ++k) mic_in[k] = (int16_t)(((k * 977) % 20001) - 10000);
+    fill_mic_ramp(mic_in, bs * blocks, 1);
     for (bidx = 0; bidx < blocks; ++bidx) {
         AiaecInput input;
         StreamWork work;

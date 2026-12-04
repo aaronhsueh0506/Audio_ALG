@@ -15,6 +15,7 @@
 
 #include "aiaec.h"
 #include "aiaec_test_fixture.h"
+#include "align_edge.h"
 #include "s16_oracle.h"
 #include "stream_test.h"
 #include "audio_stft.h"
@@ -31,39 +32,11 @@
 #define MAX_PACKETS 14
 #define MAX_HOPS (MAX_PACKETS * NF)
 
-static AiaecConfig cfg_n(int n) {
-    AiaecConfig cfg;
-    cfg.sr = 16000; cfg.fft = FFT; cfg.hop_in = HOP * n; cfg.model_id = AIAEC_MODEL_ID_HYBRID;
-    return cfg;
+/* Both families at N = n, each on a pool of exactly its size. */
+static int pair_n(Pair *c, int n) {
+    AiaecConfig cfg = make_cfg(FFT, n);
+    return pair_make(c, &cfg);
 }
-
-typedef struct Ctxs {
-    AiaecCtx *blk;
-    AiaecFreqCtx *freq;
-    void *pb, *pf;
-} Ctxs;
-
-static int ctxs_make(Ctxs *c, int n, int want_blk, int want_freq) {
-    AiaecConfig cfg = cfg_n(n);
-    StreamMemReq rq;
-    int e = 0;
-    memset(c, 0, sizeof(*c));
-    if (want_blk) {
-        if (aiaec_get_mem_size(&cfg, &rq) != AIAEC_OK) { CHECK(0, "block mem size n=%d", n); return -1; }
-        c->pb = alloc_aligned((size_t)rq.bytes);
-        e = aiaec_init(&cfg, c->pb, (size_t)rq.bytes, &c->blk);
-        CHECK(e == AIAEC_OK && c->blk != NULL, "init n=%d err=%d", n, e);
-    }
-    if (want_freq) {
-        if (aiaec_get_mem_size_freq(&cfg, &rq) != AIAEC_OK) { CHECK(0, "freq mem size n=%d", n); return -1; }
-        c->pf = alloc_aligned((size_t)rq.bytes);
-        e = aiaec_init_freq(&cfg, c->pf, (size_t)rq.bytes, &c->freq);
-        CHECK(e == AIAEC_OK && c->freq != NULL, "init_freq n=%d err=%d", n, e);
-    }
-    return 0;
-}
-
-static void ctxs_free(Ctxs *c) { free(c->pb); free(c->pf); }
 
 /* ---- the accelerator stand-in ------------------------------------------------------------------------------- */
 
@@ -123,39 +96,19 @@ static float rnd(void) { g_rng = g_rng * 1664525u + 1013904223u; return (float)(
 static float g_resid[MAX_HOPS * HOP], g_far[MAX_HOPS * HOP];
 static float g_ere[MAX_HOPS * BINS], g_eim[MAX_HOPS * BINS], g_fre[MAX_HOPS * BINS], g_fim[MAX_HOPS * BINS];
 
-typedef struct Ext { AcStft *stft; AcIstft *istft; void *ms, *mi; } Ext;
-
-static void ext_make(Ext *x, int want_stft, int want_istft) {
-    AcStftConfig sc;
-    memset(x, 0, sizeof(*x));
-    ac_stft_config_default(&sc, FFT);
-    sc.ola = AC_OLA_ACCUMULATE;
-    if (want_stft) {
-        x->ms = alloc_aligned(ac_stft_get_mem_size(&sc));
-        x->stft = ac_stft_init(x->ms, ac_stft_get_mem_size(&sc), &sc);
-    }
-    if (want_istft) {
-        x->mi = alloc_aligned(ac_istft_get_mem_size(&sc));
-        x->istft = ac_istft_init(x->mi, ac_istft_get_mem_size(&sc), &sc);
-    }
-    if ((want_stft && !x->stft) || (want_istft && !x->istft)) { fprintf(stderr, "framing init fail\n"); exit(1); }
-}
-
-static void ext_free(Ext *x) { free(x->ms); free(x->mi); }
-
 static void make_signal(int hops) {
-    Ext ae, af;
+    Frame ae, af;
     int i, h;
     for (i = 0; i < hops * HOP; ++i) {
         g_far[i] = 0.2f * rnd();
         g_resid[i] = 0.05f * rnd() + 0.3f * ((i > 40) ? g_far[i - 40] : 0.0f);
     }
-    ext_make(&ae, 1, 0); ext_make(&af, 1, 0);
+    frame_make(&ae, FFT, 1, 0); frame_make(&af, FFT, 1, 0);
     for (h = 0; h < hops; ++h) {
         ac_stft_push_planar(ae.stft, g_resid + (size_t)h * HOP, g_ere + (size_t)h * BINS, g_eim + (size_t)h * BINS);
         ac_stft_push_planar(af.stft, g_far + (size_t)h * HOP, g_fre + (size_t)h * BINS, g_fim + (size_t)h * BINS);
     }
-    ext_free(&ae); ext_free(&af);
+    frame_free(&ae); frame_free(&af);
 }
 
 /* ---- event schedules ------------------------------------------------------------------------------------------ */
@@ -175,23 +128,16 @@ static void sched_clear(Sched *s, const char *name, int hops) {
 
 /* what the edge rule says, with the previous hop's solid carried across packets */
 static void expected_edges(const Sched *s, int *edge) {
-    int had = 0, prev = 0, h;
-    for (h = 0; h < s->packets * NF; ++h) {
-        edge[h] = s->ev[h].changed || (had && !prev && s->ev[h].solid);
-        had = 1; prev = s->ev[h].solid;
-    }
+    EdgeRule rule = { 0, 0 };
+    int h;
+    for (h = 0; h < s->packets * NF; ++h) edge[h] = edge_step(&rule, &s->ev[h]);
 }
 
 /* ---- drivers ------------------------------------------------------------------------------------------------- */
 
 static void freq_input(AiaecFreqInput *fin, int hop0, int frames, const AiaecAlignEvent *ev) {
-    memset(fin, 0, sizeof(*fin));
-    fin->kind = AIAEC_INPUT_RESIDUAL_FAR;
-    fin->frames = frames;
-    fin->u.residual_far.err_re = g_ere + (size_t)hop0 * BINS; fin->u.residual_far.err_im = g_eim + (size_t)hop0 * BINS;
-    fin->u.residual_far.far_re = g_fre + (size_t)hop0 * BINS; fin->u.residual_far.far_im = g_fim + (size_t)hop0 * BINS;
-    fin->u.residual_far.events = ev + hop0;
-    fin->u.residual_far.event_count = frames;
+    al_freq_input(fin, g_ere + (size_t)hop0 * BINS, g_eim + (size_t)hop0 * BINS, g_fre + (size_t)hop0 * BINS,
+                  g_fim + (size_t)hop0 * BINS, ev + hop0, frames, frames);
 }
 
 typedef struct Run {
@@ -205,11 +151,11 @@ typedef struct Run {
 } Run;
 
 static void run_freq_n1(const Sched *s, Run *r) {
-    Ctxs c;
+    Pair c;
     Accel acc;
     int h;
     memset(r, 0, sizeof(*r));
-    if (ctxs_make(&c, 1, 0, 1) != 0) return;
+    if (pair_n(&c, 1) != 0) return;
     accel_init(&acc, aiaec_state_generation_freq(c.freq), ACC_MODEL);
     for (h = 0; h < s->packets * NF; ++h) {
         AiaecFreqInput fin;
@@ -223,18 +169,18 @@ static void run_freq_n1(const Sched *s, Run *r) {
         CHECK(rc == AIAEC_OK, "n1 %s: postprocess hop %d rc=%d", s->name, h, rc);
     }
     r->calls = acc.calls; r->gen_changes = acc.gen_changes;
-    ctxs_free(&c);
+    pair_free(&c);
 }
 
 static void run_freq_packet(const Sched *s, Run *r, AccMode mode) {
-    Ctxs c;
+    Pair c;
     Accel acc;
     int edge[MAX_HOPS];
     int p, k;
     memset(r, 0, sizeof(*r));
     r->reset_pattern_ok = 1;
     expected_edges(s, edge);
-    if (ctxs_make(&c, NF, 0, 1) != 0) return;
+    if (pair_n(&c, NF) != 0) return;
     accel_init(&acc, aiaec_state_generation_freq(c.freq), mode);
     r->first_gen = acc.gen;
     for (p = 0; p < s->packets; ++p) {
@@ -257,7 +203,7 @@ static void run_freq_packet(const Sched *s, Run *r, AccMode mode) {
         CHECK(rc == AIAEC_OK, "packet %s: postprocess packet %d rc=%d", s->name, p, rc);
     }
     r->calls = acc.calls; r->gen_changes = acc.gen_changes;
-    ctxs_free(&c);
+    pair_free(&c);
 }
 
 /* the frames that are events must carry the error spectrum unchanged, the others must not */
@@ -320,55 +266,16 @@ static int test_spectra(void) {
 /* ---- the two families --------------------------------------------------------------------------------------- */
 
 static void block_input(AiaecInput *in, int block, const AiaecAlignEvent *ev) {
-    memset(in, 0, sizeof(*in));
-    in->kind = AIAEC_INPUT_RESIDUAL_FAR;
-    in->samples = HOP_IN;
-    in->u.residual_far.residual_in = g_resid + (size_t)block * HOP_IN;
-    in->u.residual_far.far_in = g_far + (size_t)block * HOP_IN;
-    in->u.residual_far.events = ev + (size_t)block * NF;
-    in->u.residual_far.event_count = NF;
-}
-
-/* _freq at N=4 fed by an analyser that is never restarted: what the PCM family must equal through an external ISTFT */
-static void run_freq_continuous_analyser(const Sched *s, Run *r) {
-    static float ere[MAX_HOPS * BINS], eim[MAX_HOPS * BINS], fre[MAX_HOPS * BINS], fim[MAX_HOPS * BINS];
-    int h;
-    Ext ae, af;
-    Ctxs c;
-    Accel acc;
-    int p;
-
-    ext_make(&ae, 1, 0); ext_make(&af, 1, 0);
-    for (h = 0; h < s->packets * NF; ++h) {
-        ac_stft_push_planar(ae.stft, g_resid + (size_t)h * HOP, ere + (size_t)h * BINS, eim + (size_t)h * BINS);
-        ac_stft_push_planar(af.stft, g_far + (size_t)h * HOP, fre + (size_t)h * BINS, fim + (size_t)h * BINS);
-    }
-    ext_free(&ae); ext_free(&af);
-    memset(r, 0, sizeof(*r));
-    if (ctxs_make(&c, NF, 0, 1) != 0) return;
-    accel_init(&acc, aiaec_state_generation_freq(c.freq), ACC_MODEL);
-    for (p = 0; p < s->packets; ++p) {
-        AiaecFreqInput fin;
-        StreamWork w;
-        memset(&fin, 0, sizeof(fin));
-        fin.kind = AIAEC_INPUT_RESIDUAL_FAR; fin.frames = NF;
-        fin.u.residual_far.err_re = ere + (size_t)p * NF * BINS; fin.u.residual_far.err_im = eim + (size_t)p * NF * BINS;
-        fin.u.residual_far.far_re = fre + (size_t)p * NF * BINS; fin.u.residual_far.far_im = fim + (size_t)p * NF * BINS;
-        fin.u.residual_far.events = s->ev + (size_t)p * NF; fin.u.residual_far.event_count = NF;
-        CHECK(aiaec_preprocess_freq(c.freq, &fin, &w) == AIAEC_OK, "freq with a continuous analyser: packet %d", p);
-        accel_run(&acc, &w, NF);
-        CHECK(aiaec_postprocess_freq(c.freq, 0, r->re + (size_t)p * NF * BINS, r->im + (size_t)p * NF * BINS) == AIAEC_OK, "freq post %d", p);
-    }
-    ctxs_free(&c);
+    al_input(in, g_resid + (size_t)block * HOP_IN, g_far + (size_t)block * HOP_IN, ev + (size_t)block * NF, HOP_IN, NF);
 }
 
 static int test_families(void) {
     static Sched s;
     static Run rf;
     static int16_t pcm[MAX_HOPS * HOP], want_pcm[MAX_HOPS * HOP];
-    Ctxs c;
+    Pair c;
     Accel a_blk;
-    Ext syn;
+    Frame syn;
     float hopbuf[HOP];
     int p, i, h;
 
@@ -376,10 +283,10 @@ static int test_families(void) {
     s.ev[2].changed = 1; s.ev[3].changed = 1; s.ev[9].changed = 1; s.ev[16].changed = 1;
     for (h = 12; h < 32; ++h) s.ev[h].solid = 1;   /* solid edge at hop 12 */
 
-    run_freq_continuous_analyser(&s, &rf);
-    if (ctxs_make(&c, NF, 1, 0) != 0) return 1;
+    run_freq_packet(&s, &rf, ACC_MODEL);   /* _freq at N=4 over the continuous analysis of the whole signal */
+    if (pair_n(&c, NF) != 0) return 1;
     accel_init(&a_blk, aiaec_state_generation(c.blk), ACC_MODEL);
-    ext_make(&syn, 0, 1);
+    frame_make(&syn, FFT, 0, 1);
 
     for (p = 0; p < s.packets; ++p) {
         AiaecInput in;
@@ -405,7 +312,7 @@ static int test_families(void) {
         for (i = 0; i < s.packets * HOP_IN; ++i) energy += (long long)pcm[i] * pcm[i];
         CHECK(energy > 100000, "PCM output is (nearly) silent: energy %lld", energy);
     }
-    ext_free(&syn); ctxs_free(&c);
+    frame_free(&syn); pair_free(&c);
     printf("test_families: PCM == _freq(continuous analyser) + ISTFT, through %d events at N=4\n", 5);
     return 0;
 }
@@ -428,18 +335,18 @@ static void effective_state(const Accel *a, unsigned gen_now, float *out) {
 /* n = 1 or NF; PCM block family when !freq, else the _freq family behind an external AcStft pair and an external ISTFT */
 static void run_pcm(const Sched *s, int n, int freq, PcmRun *r) {
     static float ere[NF * BINS], eim[NF * BINS], fre[NF * BINS], fim[NF * BINS];
-    Ctxs c;
+    Pair c;
     Accel acc;
-    Ext syn, ae, af;
+    Frame syn, ae, af;
     float hopbuf[HOP];
     const int hops = s->packets * NF;
     int b, k, i;
 
     memset(r, 0, sizeof(*r));
-    if (ctxs_make(&c, n, !freq, freq) != 0) return;
+    if (pair_n(&c, n) != 0) return;
     accel_init(&acc, freq ? aiaec_state_generation_freq(c.freq) : aiaec_state_generation(c.blk), ACC_MODEL);
-    ext_make(&syn, 0, freq);
-    ext_make(&ae, freq, 0); ext_make(&af, freq, 0);
+    frame_make(&syn, FFT, 0, freq);
+    frame_make(&ae, FFT, freq, 0); frame_make(&af, FFT, freq, 0);
     for (b = 0; b < hops / n; ++b) {
         AiaecInput in;
         StreamWork w;
@@ -456,17 +363,10 @@ static void run_pcm(const Sched *s, int n, int freq, PcmRun *r) {
                 ac_stft_push_planar(ae.stft, g_resid + (size_t)(h0 + k) * HOP, ere + (size_t)k * BINS, eim + (size_t)k * BINS);
                 ac_stft_push_planar(af.stft, g_far + (size_t)(h0 + k) * HOP, fre + (size_t)k * BINS, fim + (size_t)k * BINS);
             }
-            memset(&fin, 0, sizeof(fin));
-            fin.kind = AIAEC_INPUT_RESIDUAL_FAR; fin.frames = n;
-            fin.u.residual_far.err_re = ere; fin.u.residual_far.err_im = eim;
-            fin.u.residual_far.far_re = fre; fin.u.residual_far.far_im = fim;
-            fin.u.residual_far.events = s->ev + h0; fin.u.residual_far.event_count = n;
+            al_freq_input(&fin, ere, eim, fre, fim, s->ev + h0, n, n);
             rc = aiaec_preprocess_freq(c.freq, &fin, &w);
         } else {
-            memset(&in, 0, sizeof(in));
-            in.kind = AIAEC_INPUT_RESIDUAL_FAR; in.samples = HOP * n;
-            in.u.residual_far.residual_in = g_resid + (size_t)h0 * HOP; in.u.residual_far.far_in = g_far + (size_t)h0 * HOP;
-            in.u.residual_far.events = s->ev + h0; in.u.residual_far.event_count = n;
+            al_input(&in, g_resid + (size_t)h0 * HOP, g_far + (size_t)h0 * HOP, s->ev + h0, HOP * n, n);
             rc = aiaec_preprocess(c.blk, &in, &w);
         }
         CHECK(rc == AIAEC_OK, "%s n=%d: preprocess block %d rc=%d", s->name, n, b, rc);
@@ -490,7 +390,7 @@ static void run_pcm(const Sched *s, int n, int freq, PcmRun *r) {
                             r->st_end[(h0 + n) / NF - 1]);
     }
     r->calls = acc.calls; r->gen_changes = acc.gen_changes;
-    ext_free(&syn); ext_free(&ae); ext_free(&af); ctxs_free(&c);
+    frame_free(&syn); frame_free(&ae); frame_free(&af); pair_free(&c);
 }
 
 static int first_diff(const int16_t *a, const int16_t *b, int n, int *maxd, int *count) {
@@ -657,7 +557,7 @@ static int test_frame_reset_inputs(void) {
     static Sched s;
     static int16_t pcm[HOP_IN];
     static float ore[NF * BINS], oim[NF * BINS];
-    Ctxs c, c1;
+    Pair c, c1;
     Accel acc[2];
     int edge[MAX_HOPS], p, k, fam, h;
 
@@ -665,7 +565,7 @@ static int test_frame_reset_inputs(void) {
     s.ev[2].changed = 1; s.ev[8].changed = 1; s.ev[15].changed = 1; s.ev[16].changed = 1;
     for (h = 20; h < 24; ++h) s.ev[h].solid = 1;   /* a solid false -> true edge at hop 20 */
     expected_edges(&s, edge);
-    if (ctxs_make(&c, NF, 1, 1) != 0) return 1;
+    if (pair_n(&c, NF) != 0) return 1;
     accel_init(&acc[0], aiaec_state_generation(c.blk), ACC_MODEL);
     accel_init(&acc[1], aiaec_state_generation_freq(c.freq), ACC_MODEL);
     for (p = 0; p < s.packets; ++p) {
@@ -691,10 +591,10 @@ static int test_frame_reset_inputs(void) {
         CHECK(aiaec_postprocess(c.blk, 0, pcm) == AIAEC_OK && aiaec_postprocess_freq(c.freq, 0, ore, oim) == AIAEC_OK,
               "packet %d: postprocess", p);
     }
-    ctxs_free(&c);
+    pair_free(&c);
 
     /* N = 1: four signals, no frame_reset, nothing at inputs[4] */
-    if (ctxs_make(&c1, 1, 1, 1) != 0) return 1;
+    if (pair_n(&c1, 1) != 0) return 1;
     {
         AiaecAlignEvent none[1] = { { 0, 0 } };
         AiaecInput in;
@@ -712,7 +612,7 @@ static int test_frame_reset_inputs(void) {
         CHECK(aiaec_postprocess(c1.blk, 0, pcm) == AIAEC_OK && aiaec_postprocess_freq(c1.freq, 0, ore, oim) == AIAEC_OK,
               "N=1: postprocess");
     }
-    ctxs_free(&c1);
+    pair_free(&c1);
     printf("test_frame_reset_inputs: work views equal the exporter's shapes in both families, frame_reset is the last signal at N=4 and carries the %d edges\n",
            edge[2] + edge[8] + edge[15] + edge[16] + edge[20]);
     return 0;
@@ -724,22 +624,19 @@ static int test_tail(void) {
     static float resid[4 * HOP_IN], farz[4 * HOP_IN];
     static int16_t out[4 * HOP_IN];
     static AiaecAlignEvent ev[NF];
-    Ctxs c;
+    Pair c;
     Accel acc;
     int blocks, b, i, peak = 0;
     const int last_real = 3 * HOP_IN - 1, tail = (HOP + HOP_IN - 1) / HOP_IN;
 
-    if (ctxs_make(&c, NF, 1, 0) != 0) return 1;
+    if (pair_n(&c, NF) != 0) return 1;
     resid[last_real] = 0.5f;   /* 16384 counts after the int16 conversion */
     blocks = 3 + tail;
     accel_init(&acc, aiaec_state_generation(c.blk), ACC_IDENTITY);
     for (b = 0; b < blocks; ++b) {
         AiaecInput in;
         StreamWork w;
-        memset(&in, 0, sizeof(in));
-        in.kind = AIAEC_INPUT_RESIDUAL_FAR; in.samples = HOP_IN;
-        in.u.residual_far.residual_in = resid + (size_t)b * HOP_IN; in.u.residual_far.far_in = farz + (size_t)b * HOP_IN;
-        in.u.residual_far.events = ev; in.u.residual_far.event_count = NF;
+        al_input(&in, resid + (size_t)b * HOP_IN, farz + (size_t)b * HOP_IN, ev, HOP_IN, NF);
         CHECK(aiaec_preprocess(c.blk, &in, &w) == AIAEC_OK, "tail preprocess %d", b);
         accel_run(&acc, &w, NF);
         CHECK(aiaec_postprocess(c.blk, 0, out + (size_t)b * HOP_IN) == AIAEC_OK, "tail postprocess %d", b);
@@ -752,7 +649,7 @@ static int test_tail(void) {
         for (i = 0; i < 3 * HOP_IN; ++i) if (abs(out[i]) > lost) lost = abs(out[i]);
         CHECK(lost < 1000, "the pulse shows up before the tail block (%d)", lost);
     }
-    ctxs_free(&c);
+    pair_free(&c);
     printf("test_tail: pulse at %d -> %d (delay %d), drain blocks %d\n", last_real, peak, HOP, tail);
     return 0;
 }
@@ -762,7 +659,7 @@ static int test_tail(void) {
 static int test_failure(void) {
     static Sched s;
     static Run r;
-    Ctxs c;
+    Pair c;
     Accel acc;
     int p, h, m;
     unsigned gen_before, gen_after;
@@ -803,16 +700,16 @@ static int test_failure(void) {
         s.ev[4 * NF + 1].changed = 1;
         for (f = 0; f < 2; ++f) {
             const int fp = f ? 6 : 3;
-            if (ctxs_make(&c, NF, 0, 1) != 0) return 1;
+            if (pair_n(&c, NF) != 0) return 1;
             accel_init(&acc, aiaec_state_generation_freq(c.freq), ACC_MODEL);
             freq_input(&fin, fp * NF, NF, s.ev);
             CHECK(aiaec_preprocess_freq(c.freq, &fin, &w) == AIAEC_OK, "failure: fresh preprocess");
             accel_run(&acc, &w, NF);
             CHECK(aiaec_postprocess_freq(c.freq, 0, fresh_re[f], fresh_im[f]) == AIAEC_OK, "failure: fresh postprocess");
-            ctxs_free(&c);
+            pair_free(&c);
         }
 
-        if (ctxs_make(&c, NF, 0, 1) != 0) return 1;
+        if (pair_n(&c, NF) != 0) return 1;
         accel_init(&acc, aiaec_state_generation_freq(c.freq), ACC_MODEL);
         gen_before = aiaec_state_generation_freq(c.freq);
         want = gen_before;
@@ -840,7 +737,7 @@ static int test_failure(void) {
               acc.calls, acc.gen_changes);
         CHECK(memcmp(re, fresh_re[1], sizeof(re)) == 0 && memcmp(im, fresh_im[1], sizeof(im)) == 0,
               "packet 6 after the NOT_STARTED packets did not start from a zero state");
-        ctxs_free(&c);
+        pair_free(&c);
     }
     printf("test_failure: failed, non-finite and overflowing packets pass all %d error spectra through\n", NF);
     return 0;
@@ -851,16 +748,16 @@ static int test_failure(void) {
 static int test_gates(void) {
     static Sched s;
     static int16_t pcm[HOP_IN];
-    Ctxs c;
+    Pair c;
     AiaecInput in;
     StreamWork w;
     AiaecAlignEvent one[1] = { { 0, 0 } };
-    AiaecConfig n1 = cfg_n(1), n2 = cfg_n(2), n16 = cfg_n(16), n65 = cfg_n(65), bad = cfg_n(NF);
+    AiaecConfig n1 = make_cfg(FFT, 1), n2 = make_cfg(FFT, 2), n16 = make_cfg(FFT, 16), n65 = make_cfg(FFT, 65), bad = make_cfg(FFT, NF);
     StreamMemReq rq;
     unsigned int gen0;
 
     sched_clear(&s, "gates", NF);
-    if (ctxs_make(&c, NF, 1, 0) != 0) return 1;
+    if (pair_n(&c, NF) != 0) return 1;
     gen0 = aiaec_state_generation(c.blk);
 
     block_input(&in, 0, s.ev);
@@ -905,7 +802,7 @@ static int test_gates(void) {
         CHECK(rc == AIAEC_ERR_POOL && ctx == NULL, "an N=1 sized pool for N=4, rc=%d", rc);
         free(pool);
     }
-    ctxs_free(&c);
+    pair_free(&c);
     printf("test_gates: done\n");
     return 0;
 }
@@ -997,13 +894,6 @@ static int test_model_io_pin(void) {
 
 /* ---- the enhanced-spectrum check at the packet boundary --------------------------------------------------- */
 
-static int packet_frame_finite(const float *re, const float *im, int frame) {
-    int b;
-    for (b = 0; b < BINS; ++b)
-        if (!isfinite(re[(size_t)frame * BINS + b]) || !isfinite(im[(size_t)frame * BINS + b])) return 0;
-    return 1;
-}
-
 /* The stream's closing sequence over the prepost calls: validate_run, then post_frame for every frame that is not an
  * event (an event frame is the error spectrum, supplied by the caller), one restart on a non-finite enhanced frame. */
 static int close_packet(UlcnetPrepost *io, const int *ev, float *re, float *im) {
@@ -1082,7 +972,8 @@ static int test_model_io_enhanced_check(void) {
                   "enhanced check: pass %d, a packet with an unwritten event frame was refused", pass);
             for (i = 0; i < 32u; ++i) CHECK(st[i / 8u][i % 8u] == 0.25f, "enhanced check: an accepted packet changed the state");
             for (k = 0; k < NF; ++k)
-                CHECK(packet_frame_finite(re, im, k) == (k != EVENT_FRAME), "enhanced check: frame %d %s", k,
+                CHECK((stream_test_all_finite(re + (size_t)k * BINS, BINS) && stream_test_all_finite(im + (size_t)k * BINS, BINS)) ==
+                          (k != EVENT_FRAME), "enhanced check: frame %d %s", k,
                       k == EVENT_FRAME ? "was written although it is an event" : "is not finite");
             for (i = 0; i < (size_t)BINS; ++i)
                 CHECK(isnan(re[(size_t)EVENT_FRAME * BINS + i]) && isnan(im[(size_t)EVENT_FRAME * BINS + i]),
@@ -1107,26 +998,23 @@ static int test_model_io_enhanced_check(void) {
         }
         pool = alloc_aligned(b1);
         io = ulcnet_prepost_init(&c1, pool, b1);
-        CHECK(io != NULL && ulcnet_prepost_pre_frame(io, 0, g_ere, g_eim, g_fre, g_fim, 0) == 0 &&
-              ulcnet_prepost_views(io, &in, &out) == 0, "enhanced check: one-frame prepare");
+        CHECK(io != NULL, "enhanced check: one-frame init");
         if (io) {
-            for (i = 0; i < out.spectrum_ri_elements; ++i) out.output[i] = i < (size_t)BINS ? 0.7f : 0.1f;
-            out.output[0] = HUGE_MASK;
-            gen = ulcnet_prepost_state_generation(io);
-            CHECK(ulcnet_prepost_validate_run(io) == 0 && ulcnet_prepost_post_frame(io, 0, re, im) == ULCNET_PREPOST_ERR_NONFINITE &&
-                  ulcnet_prepost_state_generation(io) == gen,
-                  "enhanced check: an overflowing one-frame spectrum was accepted, or post_frame touched the generation");
-            ulcnet_prepost_zero_state(io);
-            CHECK(ulcnet_prepost_state_generation(io) == gen + 1u, "enhanced check: the restart did not advance by one");
-            /* the overflow alone in the last bin */
-            CHECK(ulcnet_prepost_pre_frame(io, 0, g_ere, g_eim, g_fre, g_fim, 0) == 0 &&
-                  ulcnet_prepost_views(io, &in, &out) == 0, "enhanced check: one-frame re-prepare");
-            for (i = 0; i < out.spectrum_ri_elements; ++i) out.output[i] = i < (size_t)BINS ? 0.7f : 0.1f;
-            out.output[BINS - 1] = HUGE_MASK;
-            gen = ulcnet_prepost_state_generation(io);
-            CHECK(ulcnet_prepost_validate_run(io) == 0 && ulcnet_prepost_post_frame(io, 0, re, im) == ULCNET_PREPOST_ERR_NONFINITE &&
-                  ulcnet_prepost_state_generation(io) == gen,
-                  "enhanced check: a one-frame overflow in the last bin was accepted, or post_frame touched the generation");
+            static const size_t plant[2] = { 0, BINS - 1 };   /* the overflow in bin 0, then alone in the last bin */
+            static const char *const what[2] = { "an overflowing one-frame spectrum was accepted, or post_frame touched the generation",
+                                                 "a one-frame overflow in the last bin was accepted, or post_frame touched the generation" };
+            int j;
+            for (j = 0; j < 2; ++j) {
+                CHECK(ulcnet_prepost_pre_frame(io, 0, g_ere, g_eim, g_fre, g_fim, 0) == 0 &&
+                      ulcnet_prepost_views(io, &in, &out) == 0, "enhanced check: one-frame prepare %d", j);
+                for (i = 0; i < out.spectrum_ri_elements; ++i) out.output[i] = i < (size_t)BINS ? 0.7f : 0.1f;
+                out.output[plant[j]] = HUGE_MASK;
+                gen = ulcnet_prepost_state_generation(io);
+                CHECK(ulcnet_prepost_validate_run(io) == 0 && ulcnet_prepost_post_frame(io, 0, re, im) == ULCNET_PREPOST_ERR_NONFINITE &&
+                      ulcnet_prepost_state_generation(io) == gen, "enhanced check: %s", what[j]);
+                ulcnet_prepost_zero_state(io);
+                CHECK(ulcnet_prepost_state_generation(io) == gen + 1u, "enhanced check: the restart did not advance by one");
+            }
         }
         free(pool);
     }

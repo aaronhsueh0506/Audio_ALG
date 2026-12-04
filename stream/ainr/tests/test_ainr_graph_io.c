@@ -64,14 +64,6 @@ static void compare_work(const char *tag, const StreamWiring *w, const StreamWor
     CHECK(rc == STREAM_PORT_OK, "%s stream_check_work rc %d", tag, rc);
 }
 
-static void fill_heads(StreamWork *w)
-{
-    int i;
-    size_t k;
-    for (i = 0; i < w->output_count; ++i)
-        for (k = 0; k < w->outputs[i].elements; ++k) w->outputs[i].data[k] = i == 0 ? 0.5f : 0.0f;
-}
-
 /* Every refusal of the sizing call comes back from the two init families (*ctx NULL) and the graph info (zeroed). */
 static void test_refusals(const ErbTables *erb)
 {
@@ -111,29 +103,30 @@ static void test_refusals(const ErbTables *erb)
     }
 }
 
-/* One pre call of `family` (0 PCM, 1 _freq) on a fresh init: the blocks without a job (the first mask_lookahead after
+/* One pre call of `family` on a fresh init: the blocks without a job (the first mask_lookahead after
  * init at N = 1) must be all-zero BYPASS works that the row refuses; the first block with a job is compared with the row,
  * then the block is closed and the next one compared. */
-static void test_family(const AinrConfig *cfg, int family, int n, const StreamWiring *gw, int mask_lookahead,
+static void test_family(const AinrConfig *cfg, AinrFamily family, int n, const StreamWiring *gw, int mask_lookahead,
                         const char *tag)
 {
     StreamWork work;
     StreamMemReq req;
     AinrCtx *pcm = NULL;
     AinrFreqCtx *freq = NULL;
-    void *pool = NULL;
+    void *pool = NULL, *ctx = NULL;
     int16_t *pcm_in;
     float *zeros, *out_re, *out_im;
     ErbTables erb;
     int rc, bins = cfg->fft / 2 + 1;
 
-    rc = family == 0 ? ainr_get_mem_size(cfg, &req) : ainr_get_mem_size_freq(cfg, &req);
+    rc = ainr_family_get_size(family, cfg, &req);
     CHECK(rc == AINR_OK, "%s mem size %d", tag, rc);
     if (rc != AINR_OK) return;
     erb = erb_tables(bins, (int)gw->outputs[0].w, ERB_BAND0);
-    if (posix_memalign(&pool, req.alignment, (size_t)req.bytes) != 0) exit(2);
-    rc = family == 0 ? ainr_init_t(cfg, &erb, pool, (size_t)req.bytes, &pcm)
-                     : ainr_init_freq_t(cfg, &erb, pool, (size_t)req.bytes, &freq);
+    pool = stream_test_alloc((size_t)req.bytes, req.alignment, -1);
+    rc = ainr_family_init(family, cfg, &erb, pool, (size_t)req.bytes, &ctx);
+    pcm = family == FAM_PCM ? (AinrCtx *)ctx : NULL;
+    freq = family == FAM_FREQ ? (AinrFreqCtx *)ctx : NULL;
     CHECK(rc == AINR_OK, "%s init %d", tag, rc);
     pcm_in = (int16_t *)calloc((size_t)cfg->hop_in, sizeof(int16_t));
     zeros = (float *)calloc((size_t)n * (size_t)bins, sizeof(float));
@@ -144,7 +137,7 @@ static void test_family(const AinrConfig *cfg, int family, int n, const StreamWi
     if (rc == AINR_OK) {
         int bypassed = 0, want_bypassed = n == 1 ? mask_lookahead : 0;
         for (;;) {
-            rc = family == 0 ? ainr_preprocess(pcm, pcm_in, &work)
+            rc = family == FAM_PCM ? ainr_preprocess(pcm, pcm_in, &work)
                              : ainr_preprocess_freq(freq, zeros, zeros, zeros, zeros, &work);
             CHECK(rc == AINR_OK, "%s preprocess %d", tag, rc);
             if (rc != AINR_OK || work.action == STREAM_WORK_SUBMIT || bypassed > want_bypassed) break;
@@ -152,7 +145,7 @@ static void test_family(const AinrConfig *cfg, int family, int n, const StreamWi
                   "%s BYPASS work is not all zero (%d inputs, %d outputs, generation %u)", tag, work.input_count,
                   work.output_count, work.state_generation);
             CHECK(stream_check_work(gw, &work) == STREAM_PORT_OK, "%s the boundary check refused an empty BYPASS work", tag);
-            rc = family == 0 ? ainr_postprocess(pcm, STREAM_RUN_NOT_STARTED, pcm_in)
+            rc = family == FAM_PCM ? ainr_postprocess(pcm, STREAM_RUN_NOT_STARTED, pcm_in)
                              : ainr_postprocess_freq(freq, STREAM_RUN_NOT_STARTED, out_re, out_im);
             CHECK(rc == AINR_OK, "%s postprocess of a BYPASS block %d", tag, rc);
             ++bypassed;
@@ -165,11 +158,11 @@ static void test_family(const AinrConfig *cfg, int family, int n, const StreamWi
             /* the other model's row of the same grid must refuse this model's work */
             if (other && graph_io_expand(other, &ow) == GRAPH_IO_OK)
                 CHECK(stream_check_work(&ow, &work) != STREAM_PORT_OK, "%s the other model's row accepted this work", tag);
-            fill_heads(&work);
-            rc = family == 0 ? ainr_postprocess(pcm, 0, pcm_in) : ainr_postprocess_freq(freq, 0, out_re, out_im);
+            stream_test_fill_heads(&work, 0.5f, 0.0f);
+            rc = family == FAM_PCM ? ainr_postprocess(pcm, 0, pcm_in) : ainr_postprocess_freq(freq, 0, out_re, out_im);
             CHECK(rc == AINR_OK, "%s postprocess %d", tag, rc);
             memset(&work, 0, sizeof work);
-            rc = family == 0 ? ainr_preprocess(pcm, pcm_in, &work)
+            rc = family == FAM_PCM ? ainr_preprocess(pcm, pcm_in, &work)
                              : ainr_preprocess_freq(freq, zeros, zeros, zeros, zeros, &work);
             CHECK(rc == AINR_OK, "%s second preprocess %d", tag, rc);
             if (rc == AINR_OK) compare_work(tag, gw, &work);
@@ -230,7 +223,8 @@ static void test_grid_sweep(int *grid_configs_out, int *no_row_out, int *compare
         StreamMemReq req;
         const DFN2GridSpec *grid;
         const GraphIoRow *row;
-        int lib_rc, info_rc, lib_ok, family;
+        int lib_rc, info_rc, lib_ok;
+        AinrFamily family;
 
         cfg.sr = srs[si]; cfg.fft = ffts[fi]; cfg.hop_in = n * (ffts[fi] / 2);
         grid = dfn2_grids_find(AINR_TEST_MODEL_ID, cfg.sr, cfg.fft);
@@ -269,9 +263,9 @@ static void test_grid_sweep(int *grid_configs_out, int *no_row_out, int *compare
                   "sr %d fft %d N %d: row has %d states, the library %d", cfg.sr, cfg.fft, n,
                   gw.input_count - gw.signal_in_count, desc.state_tensor_count);
         }
-        for (family = 0; family < 2; ++family) {
+        for (family = FAM_PCM; family <= FAM_FREQ; family = (AinrFamily)(family + 1)) {
             char tag[96];
-            snprintf(tag, sizeof tag, "sr %d fft %d N %d family %d", cfg.sr, cfg.fft, n, family);
+            snprintf(tag, sizeof tag, "sr %d fft %d N %d family %d", cfg.sr, cfg.fft, n, (int)family);
             test_family(&cfg, family, n, &gw, grid->mask_lookahead, tag);
         }
         ++compared;

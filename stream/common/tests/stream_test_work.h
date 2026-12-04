@@ -1,4 +1,5 @@
-/* Test helpers over a StreamWiring: a SUBMIT block shaped like its signals and heads, and port-by-port equality. */
+/* Test helpers over a StreamWiring: a SUBMIT block shaped like its signals and heads, a fill of its heads, and port-by-port
+ * equality. */
 
 #ifndef STREAM_TEST_WORK_H
 #define STREAM_TEST_WORK_H
@@ -25,6 +26,15 @@ static inline void stream_test_fill_work(const StreamWiring *w, const float *in,
         work->outputs[i].data = out; work->outputs[i].elements = p->elements;
         work->outputs[i].b = p->b; work->outputs[i].c = p->c; work->outputs[i].h = p->h; work->outputs[i].w = p->w;
     }
+}
+
+/* Every head output of work filled with `other`, output 0 (the mask) with `mask`. */
+static inline void stream_test_fill_heads(StreamWork *work, float mask, float other)
+{
+    int o;
+    size_t k;
+    for (o = 0; o < work->output_count; ++o)
+        for (k = 0; k < work->outputs[o].elements; ++k) work->outputs[o].data[k] = o == 0 ? mask : other;
 }
 
 static inline int stream_test_same_port(const StreamPortShape *a, const StreamPortShape *b)

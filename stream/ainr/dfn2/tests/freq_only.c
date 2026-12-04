@@ -38,17 +38,8 @@ static const Row ROWS[] = {
 #define HOPS 420
 
 static DFN2Grid make_grid(const Row *r) {
-    DFN2GridSpec spec;
     DFN2Grid grid;
-    memset(&spec, 0, sizeof(spec));
-    spec.sample_rate = r->sr;
-    spec.n_fft = r->fft;
-    spec.n_erb = r->n_erb;
-    spec.df_bins = 96;
-    spec.mask_lookahead = r->mask_lookahead;
-    dfn2_test_spec_model(&spec, r->df_lookahead);
-    spec.frames_per_call = r->n;
-    if (dfn2_grid_make(&spec, &grid) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(2); }
+    dfn2_test_grid(&grid, r->sr, r->fft, r->n_erb, r->mask_lookahead, r->df_lookahead, r->n);
     return grid;
 }
 
@@ -73,8 +64,8 @@ static int same_job(const DFN2HopIO *a, const DFN2HopIO *b) {
     if (a->action != STREAM_WORK_SUBMIT) return 1;
     return a->inputs.erb_elements == b->inputs.erb_elements &&
            a->inputs.spec_elements == b->inputs.spec_elements &&
-           memcmp(a->inputs.erb, b->inputs.erb, a->inputs.erb_elements * sizeof(float)) == 0 &&
-           memcmp(a->inputs.spec, b->inputs.spec, a->inputs.spec_elements * sizeof(float)) == 0;
+           stream_test_same_floats(a->inputs.erb, b->inputs.erb, a->inputs.erb_elements) &&
+           stream_test_same_floats(a->inputs.spec, b->inputs.spec, a->inputs.spec_elements);
 }
 
 /* `slim` (freq_only) against `full`, hop for hop. Returns the number of differing hops. */
@@ -97,7 +88,7 @@ static int run_pair(DFN2Stream *slim, DFN2Stream *full, const DFN2Grid *g, const
             int j;
             dst[0] = er; dst[1] = ei; dst[2] = pr; dst[3] = pi_;
             for (j = 0; j < 4; ++j) {
-                lcg = lcg * 1664525u + 1013904223u;
+                stream_test_lcg_next(&lcg);
                 dst[j][k] = ((float)((lcg >> 8) & 0xFFFFu) / 32768.0f - 1.0f) * ((t % 29) == 20 ? 0.0f : 2.5f);
             }
         }
@@ -131,7 +122,7 @@ static int run_pair(DFN2Stream *slim, DFN2Stream *full, const DFN2Grid *g, const
         fv = dfn2_stream_valid_frames(full);
         if (src != 1 || frc != 1 || sv != fv || srm != frm ||
             dfn2_stream_state_generation(slim) != dfn2_stream_state_generation(full) ||
-            memcmp(sre, fre, (size_t)nb * sizeof(float)) != 0 || memcmp(sim, fim, (size_t)nb * sizeof(float)) != 0)
+            !stream_test_same_floats(sre, fre, (size_t)nb) || !stream_test_same_floats(sim, fim, (size_t)nb))
             ++bad;
     }
     free(x);
@@ -172,12 +163,10 @@ static void run_row(const Row *r) {
     void *fpool = NULL;
     DFN2Stream *slim, *full;
     char label[64];
-    size_t i;
 
     if (!fwd || !inv) exit(2);
     snprintf(label, sizeof(label), "%d/%d n_erb %d N=%d", r->sr, r->fft, r->n_erb, r->n);
-    for (i = 0; i < elems; ++i) fwd[i] = (float)(i % 17) * 0.01f;
-    erb_fixture_split_inv(inv, g.n_bins, g.n_erb, 1);
+    erb_fixture_pattern(fwd, inv, g.n_bins, g.n_erb);
 
     memset(&cfull, 0, sizeof(cfull));
     cfull.grid = g;
@@ -197,7 +186,7 @@ static void run_row(const Row *r) {
         CHECK(dfn2_stream_get_mem_size(&chpf, &rhpf) == -1, "%s: freq_only with hpf_enable sized", label);
     }
 
-    if (posix_memalign(&fpool, 16, (size_t)rfull.bytes) != 0) exit(2);
+    fpool = stream_test_alloc((size_t)rfull.bytes, 16u, -1);
     pool = stream_test_guarded_pool((size_t)rslim.bytes, &raw);
     /* a descriptor of the other kind is refused, whatever the pool size */
     CHECK(dfn2_stream_init(&cslim, fpool, (size_t)rfull.bytes, &rfull) == NULL, "%s: freq_only init took a full descriptor", label);

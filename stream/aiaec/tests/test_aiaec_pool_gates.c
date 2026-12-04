@@ -5,51 +5,15 @@
 
 #include "aiaec_test_fixture.h"
 
-/* init recomputes the size: a pool smaller than get_mem_size()'s or a misaligned one is refused (AIAEC_ERR_POOL) with ctx
- * NULL; the exact size and a larger pool construct, and a larger pool is zeroed only up to the size needed. */
-static int test_pool(void) {
-    AiaecConfig cfg = make_cfg(256, 1);
-    StreamMemReq req;
-    AiaecCtx *ctx = NULL;
-    unsigned char *pool = NULL;
-    int rc;
-
-    if (aiaec_get_mem_size(&cfg, &req) != AIAEC_OK) { CHECK(0, "pool: get_mem_size"); return 1; }
-    if (posix_memalign((void **)&pool, 16, (size_t)req.bytes + 64) != 0) { CHECK(0, "pool alloc"); return 1; }
-    ctx = (AiaecCtx *)pool;
-    rc = aiaec_init(&cfg, pool, 32u, &ctx);
-    CHECK(rc == AIAEC_ERR_POOL && ctx == NULL, "pool: tiny pool rc=%d", rc);
-    ctx = (AiaecCtx *)pool;
-    rc = aiaec_init(&cfg, pool, (size_t)req.bytes - 1u, &ctx);
-    CHECK(rc == AIAEC_ERR_POOL && ctx == NULL, "pool: one byte short rc=%d", rc);
-    ctx = (AiaecCtx *)pool;
-    rc = aiaec_init(&cfg, pool + 1, (size_t)req.bytes, &ctx);
-    CHECK(rc == AIAEC_ERR_POOL && ctx == NULL, "pool: misaligned rc=%d", rc);
-    CHECK(aiaec_init(&cfg, pool, (size_t)req.bytes, &ctx) == AIAEC_OK && ctx != NULL, "pool: the exact size must construct");
-
-    memset(pool, 0x5A, (size_t)req.bytes + 64);
-    rc = aiaec_init(&cfg, pool, (size_t)req.bytes + 64, &ctx);
-    CHECK(rc == AIAEC_OK && ctx != NULL, "pool: a larger pool must construct, rc=%d", rc);
-    {
-        size_t t;
-        int untouched = 1;
-        for (t = (size_t)req.bytes; t < (size_t)req.bytes + 64; ++t) if (pool[t] != 0x5A) untouched = 0;
-        CHECK(untouched, "pool: bytes beyond get_mem_size() were written");
-    }
-    printf("test_pool: short and misaligned pools refused; exact and larger pools construct\n");
-    free(pool);
-    return 0;
-}
-
 /* ---- delays, pools, gates ---- */
-static int test_bind_and_pool(int fft, int n) {
+static void test_bind_and_pool(int fft, int n) {
     const int hop = fft / 2;
     AiaecConfig cfg = make_cfg(fft, n);
     StreamMemReq rb, rf;
     Pair t;
-    unsigned char *pool;
-    int rc, bad = 0;
-    unsigned int gen_f;
+    unsigned char *pool, *raw;
+    size_t span;
+    int rc;
 
     {
         AiaecConfig bad_cfg = make_cfg(fft, n);
@@ -61,27 +25,42 @@ static int test_bind_and_pool(int fft, int n) {
               "bind: a bad hop_in must propagate AIAEC_ERR_IN_HOP through every family");
     }
 
-    if (pair_make(&t, &cfg) != 0) return 1;
-    gen_f = aiaec_state_generation_freq(t.freq);
-    CHECK(aiaec_state_generation_freq(NULL) == 0u, "bind: NULL ctx");
-    aiaec_reset_freq(t.freq);
-    CHECK(aiaec_state_generation_freq(t.freq) != gen_f, "bind: reset must advance the generation");
+    /* both families on pools of exactly their size construct and write nothing outside them */
+    if (pair_make(&t, &cfg) != 0) return;
     pair_free(&t);
 
     /* pools: short and misaligned are refused per family, the exact size and a larger pool construct */
     aiaec_get_mem_size(&cfg, &rb); aiaec_get_mem_size_freq(&cfg, &rf);
-    pool = alloc_aligned((size_t)(rb.bytes > rf.bytes ? rb.bytes : rf.bytes) + 64);
+    span = (size_t)(rb.bytes > rf.bytes ? rb.bytes : rf.bytes) + 64u;
+    pool = stream_test_guarded_pool(span, &raw);
+    memset(pool, 0xA5, span);
     {
         AiaecCtx *cb = NULL;
         AiaecFreqCtx *cf = NULL;
+        cb = (AiaecCtx *)pool;   /* a refusal must clear it */
+        rc = aiaec_init(&cfg, pool, 32u, &cb);
+        CHECK(rc == AIAEC_ERR_POOL && cb == NULL, "pool: tiny pool rc=%d", rc);
+        cb = (AiaecCtx *)pool;
         rc = aiaec_init(&cfg, pool, (size_t)rb.bytes - 1u, &cb);
         CHECK(rc == AIAEC_ERR_POOL && cb == NULL, "pool: undersized block rc=%d", rc);
         rc = aiaec_init_freq(&cfg, pool, (size_t)rf.bytes - 1u, &cf);
         CHECK(rc == AIAEC_ERR_POOL && cf == NULL, "pool: undersized freq rc=%d", rc);
+        cb = (AiaecCtx *)pool;
+        rc = aiaec_init(&cfg, pool + 1, (size_t)rb.bytes, &cb);
+        CHECK(rc == AIAEC_ERR_POOL && cb == NULL, "pool: misaligned block rc=%d", rc);
         rc = aiaec_init_freq(&cfg, pool + 1, (size_t)rf.bytes, &cf);
         CHECK(rc == AIAEC_ERR_POOL && cf == NULL, "pool: misaligned freq rc=%d", rc);
         CHECK(aiaec_init(&cfg, pool, (size_t)rb.bytes, &cb) == AIAEC_OK && cb != NULL, "pool: the exact block size must construct");
         CHECK(aiaec_init_freq(&cfg, pool, (size_t)rf.bytes + 64u, &cf) == AIAEC_OK && cf != NULL, "pool: a larger freq pool must construct");
+        memset(pool, 0x5A, (size_t)rb.bytes + 64u);
+        rc = aiaec_init(&cfg, pool, (size_t)rb.bytes + 64u, &cb);
+        CHECK(rc == AIAEC_OK && cb != NULL, "pool: a larger block pool must construct, rc=%d", rc);
+        {
+            size_t t_off;
+            int untouched = 1;
+            for (t_off = (size_t)rb.bytes; t_off < (size_t)rb.bytes + 64u; ++t_off) if (pool[t_off] != 0x5A) untouched = 0;
+            CHECK(untouched, "pool: bytes beyond get_mem_size() were written");
+        }
     }
     {   /* the _freq pool carries no framing: pinned (host, both models compiled); the PCM pool adds it */
         AcStftConfig sc;
@@ -112,18 +91,17 @@ static int test_bind_and_pool(int fft, int n) {
         CHECK((size_t)rf.bytes == pinned, "pool(fft=%d N=%d): _freq pool %llu bytes, pinned %zu", fft, n,
               (unsigned long long)rf.bytes, pinned);
     }
+    CHECK(stream_test_guards_intact(raw, span), "pool(fft=%d N=%d): an init wrote outside the pool", fft, n);
     printf("test_bind_and_pool(fft=%d N=%d): pool sizes enforced (block/freq %llu/%llu)\n",
            fft, n, (unsigned long long)rb.bytes, (unsigned long long)rf.bytes);
-    free(pool);
-    return bad;
+    free(raw);
 }
 
 int main(void) {
-    g_fail += test_pool();
-    g_fail += test_bind_and_pool(256, 1);
-    g_fail += test_bind_and_pool(512, 1);
-    g_fail += test_bind_and_pool(512, 4);
-    g_fail += test_bind_and_pool(1024, 1);
-    g_fail += test_bind_and_pool(1024, 2);
+    test_bind_and_pool(256, 1);
+    test_bind_and_pool(512, 1);
+    test_bind_and_pool(512, 4);
+    test_bind_and_pool(1024, 1);
+    test_bind_and_pool(1024, 2);
     return stream_test_summary("test_aiaec_pool_gates", MODEL_E2E ? "deepvqe_s" : "align_ulcnet", NULL);
 }

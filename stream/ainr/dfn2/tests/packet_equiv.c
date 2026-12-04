@@ -138,15 +138,10 @@ static int run(const DFN2Grid *g, const float *fwd, const float *inv, int block,
     cfg.hpf_cutoff_hz = 80.0f;
     if (!block) cfg.grid.frames_per_call = 1;
     if (cfg.grid.frames_per_call == 1) {   /* the one-frame grid of the same signal grid */
-        DFN2GridSpec spec;
-        memset(&spec, 0, sizeof spec);
-        spec.sample_rate = g->sample_rate; spec.n_fft = g->n_fft; spec.n_erb = g->n_erb; spec.df_bins = g->df_bins;
-        spec.mask_lookahead = g->mask_lookahead;
-        spec.frames_per_call = 1;
-        dfn2_test_spec_model(&spec, g->df_lookahead);
-        if (dfn2_grid_make(&spec, &cfg.grid) != DFN2_GRID_OK) { fprintf(stderr, "grid\n"); exit(2); }
+        dfn2_test_grid(&cfg.grid, g->sample_rate, g->n_fft, g->n_erb, g->mask_lookahead, g->df_lookahead, 1);
     }
-    if (dfn2_stream_get_mem_size(&cfg, &req) != 0 || posix_memalign(&pool, req.alignment, (size_t)req.bytes) != 0) exit(2);
+    if (dfn2_stream_get_mem_size(&cfg, &req) != 0) exit(2);
+    pool = stream_test_alloc((size_t)req.bytes, req.alignment, -1);
     s = dfn2_stream_init(&cfg, pool, (size_t)req.bytes, &req);
     if (!s) { fprintf(stderr, "init\n"); exit(2); }
 
@@ -215,7 +210,6 @@ static int run(const DFN2Grid *g, const float *fwd, const float *inv, int block,
 }
 
 static void run_row(const Row *r) {
-    DFN2GridSpec spec;
     DFN2Grid g;
     float *fwd, *inv;
     Out one, blk, bad;
@@ -223,23 +217,15 @@ static void run_row(const Row *r) {
     size_t total;
     char label[64];
 
-    memset(&spec, 0, sizeof spec);
-    spec.sample_rate = r->sr; spec.n_fft = r->fft; spec.n_erb = r->n_erb; spec.df_bins = 96;
 #if DFN2_TEST_MASK_ONLY
     if (r->df_lookahead != 0) return;
 #endif
-    dfn2_test_spec_model(&spec, r->df_lookahead);
-    spec.frames_per_call = N;
-    if (dfn2_grid_make(&spec, &g) != DFN2_GRID_OK) { fprintf(stderr, "grid_make\n"); exit(2); }
+    dfn2_test_grid(&g, r->sr, r->fft, r->n_erb, 0, r->df_lookahead, N);
     snprintf(label, sizeof label, "%d/%d D=%d N=%d", r->sr, r->fft, r->df_lookahead, N);
     nb = g.n_bins;
     fwd = (float *)malloc((size_t)nb * (size_t)g.n_erb * sizeof(float));
     inv = (float *)malloc((size_t)nb * (size_t)g.n_erb * sizeof(float));
-    {
-        size_t i;
-        for (i = 0; i < (size_t)nb * (size_t)g.n_erb; ++i) fwd[i] = (float)(i % 17) * 0.01f;
-    }
-    erb_fixture_split_inv(inv, nb, g.n_erb, 1);
+    erb_fixture_pattern(fwd, inv, nb, g.n_erb);
     CHECK(dfn2_prepost_latency_frames(&g) == r->df_lookahead, "%s: latency %d", label, dfn2_prepost_latency_frames(&g));
 
     for (kind = 0; kind < 3; ++kind) {   /* PCM, spectrum, PCM with the input high-pass */

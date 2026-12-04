@@ -135,7 +135,8 @@ static void run_stream(const DFN2Grid *g, const float *fwd, const float *inv, in
     memset(&dev, 0, sizeof dev);
     memset(&cfg, 0, sizeof cfg);
     cfg.grid = *g; cfg.erb_fwd = fwd; cfg.erb_inv = inv; cfg.freq_only = freq;
-    if (dfn2_stream_get_mem_size(&cfg, &req) != 0 || posix_memalign(&pool, req.alignment, (size_t)req.bytes) != 0) exit(2);
+    if (dfn2_stream_get_mem_size(&cfg, &req) != 0) exit(2);
+    pool = stream_test_alloc((size_t)req.bytes, req.alignment, -1);
     s = dfn2_stream_init(&cfg, pool, (size_t)req.bytes, &req);
     if (!s) { fprintf(stderr, "init\n"); exit(2); }
     out->spec = freq ? (float *)calloc((size_t)BLOCKS * N * 2u * nb, sizeof(float)) : NULL;
@@ -173,7 +174,6 @@ static void run_stream(const DFN2Grid *g, const float *fwd, const float *inv, in
 /* The reference: one lib instance of the N == 1 grid of the same signal grid, one frame at a time. */
 static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv, int freq, int N, Out *out) {
     const int nb = g->n_bins, hop = g->hop, ne = g->n_erb, db = g->df_bins;
-    DFN2GridSpec spec;
     DFN2Grid g1;
     DFN2PrepostConfig pcfg;
     size_t pbytes;
@@ -196,11 +196,7 @@ static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv,
     size_t per = 0;
     int b, i, k;
 
-    memset(&spec, 0, sizeof spec);
-    spec.sample_rate = g->sample_rate; spec.n_fft = g->n_fft; spec.n_erb = g->n_erb; spec.df_bins = g->df_bins;
-    dfn2_test_spec_model(&spec, g->df_lookahead);
-    spec.mask_lookahead = g->mask_lookahead; spec.frames_per_call = 1;
-    if (dfn2_grid_make(&spec, &g1) != DFN2_GRID_OK) { fprintf(stderr, "grid\n"); exit(2); }
+    dfn2_test_grid(&g1, g->sample_rate, g->n_fft, g->n_erb, g->mask_lookahead, g->df_lookahead, 1);
 #if !DFN2_TEST_MASK_ONLY
     per = (size_t)g->df_bins * (size_t)g->df_order * 2u;
 #endif
@@ -210,7 +206,8 @@ static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv,
     if (dfn2_prepost_config_defaults(&pcfg, &g1) != 0) exit(2);
     pcfg.erb_fwd = fwd; pcfg.erb_inv = inv;
     pbytes = dfn2_prepost_get_mem_size(&pcfg);
-    if (pbytes == 0u || posix_memalign(&pool, DFN2_PREPOST_ALIGNMENT, pbytes) != 0) exit(2);
+    if (pbytes == 0u) exit(2);
+    pool = stream_test_alloc(pbytes, DFN2_PREPOST_ALIGNMENT, -1);
     p = dfn2_prepost_init(&pcfg, pool, pbytes);
     if (!p) { fprintf(stderr, "prepost init\n"); exit(2); }
     if (!freq) {
@@ -220,7 +217,9 @@ static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv,
         ac_stft_config_default(&scfg, g->n_fft);
         scfg.spec_scale = dfn2_stft_scale(g->n_fft); scfg.ispec_scale = dfn2_stft_unscale(g->n_fft); scfg.fft = fft;
         sb = ac_stft_get_mem_size(&scfg); ib = ac_istft_get_mem_size(&scfg);
-        if (!fft || posix_memalign(&stft_mem, 16, sb) != 0 || posix_memalign(&istft_mem, 16, ib) != 0) exit(2);
+        if (!fft) exit(2);
+        stft_mem = stream_test_alloc(sb, 16u, -1);
+        istft_mem = stream_test_alloc(ib, 16u, -1);
         stft = ac_stft_init(stft_mem, sb, &scfg);
         istft = ac_istft_init(istft_mem, ib, &scfg);
         if (!stft || !istft) exit(2);
@@ -304,34 +303,25 @@ static void run_reference(const DFN2Grid *g, const float *fwd, const float *inv,
 static int same(const Out *a, const Out *b, const DFN2Grid *g, int freq) {
     const size_t n = (size_t)BLOCKS * (size_t)g->frames_per_call;
     return memcmp(a->valid, b->valid, sizeof a->valid) == 0 && memcmp(a->gen, b->gen, sizeof a->gen) == 0 &&
-           (freq ? memcmp(a->spec, b->spec, n * 2u * (size_t)g->n_bins * sizeof(float)) == 0
+           (freq ? stream_test_same_floats(a->spec, b->spec, n * 2u * (size_t)g->n_bins)
                  : memcmp(a->pcm, b->pcm, n * (size_t)g->hop * sizeof(int16_t)) == 0);
 }
 
 static void run_row(const Row *r) {
-    DFN2GridSpec spec;
     DFN2Grid g;
     float *fwd, *inv;
     int freq, nb;
     char label[64];
 
-    memset(&spec, 0, sizeof spec);
-    spec.sample_rate = 16000; spec.n_fft = 256; spec.n_erb = 24; spec.df_bins = 96;
-    dfn2_test_spec_model(&spec, r->D);
 #if DFN2_TEST_MASK_ONLY
     if (r->D != 0) return;
 #endif
-    spec.mask_lookahead = r->L; spec.frames_per_call = r->N;
-    if (dfn2_grid_make(&spec, &g) != DFN2_GRID_OK) { fprintf(stderr, "grid_make\n"); exit(2); }
+    dfn2_test_grid(&g, 16000, 256, 24, r->L, r->D, r->N);
     snprintf(label, sizeof label, "L=%d D=%d N=%d", r->L, r->D, r->N);
     nb = g.n_bins;
     fwd = (float *)malloc((size_t)nb * (size_t)g.n_erb * sizeof(float));
     inv = (float *)malloc((size_t)nb * (size_t)g.n_erb * sizeof(float));
-    {
-        size_t i;
-        for (i = 0; i < (size_t)nb * (size_t)g.n_erb; ++i) fwd[i] = (float)(i % 17) * 0.01f;
-    }
-    erb_fixture_split_inv(inv, nb, g.n_erb, 1);
+    erb_fixture_pattern(fwd, inv, nb, g.n_erb);
     for (freq = 0; freq < 2; ++freq) {
         Out st, ref, bad;
         size_t i, n = (size_t)BLOCKS * (size_t)r->N * (freq ? 2u * (size_t)nb : (size_t)g.hop), nz = 0;

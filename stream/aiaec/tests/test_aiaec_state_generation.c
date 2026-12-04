@@ -12,13 +12,6 @@ static float g_poison_value = NAN;
 
 static int g_poison_at = 1;   /* 0 first element, 1 a third of the way in, 2 last element */
 
-typedef enum FailKind {
-    FAIL_STATUS = 0,       /* the run reports a dirty status (1) and its taps are valid and finite: generation +1 */
-    FAIL_NONFINITE = 1,    /* status OK, the taps are not finite (the library refuses the commit): generation +1 */
-    FAIL_BOTH = 2,         /* both: generation +1, once */
-    FAIL_NOT_STARTED = 3   /* STREAM_RUN_NOT_STARTED, valid taps: bypassed, generation unchanged */
-} FailKind;
-
 static int all_zero16(const int16_t *x, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i) if (x[i] != 0) return 0;
@@ -45,13 +38,13 @@ static int test_fail_closed_one(FailKind kind) {
     AiaecCtx *ctx = make_ctx(&cfg, &pool, "fail_closed");
     int16_t *mic_in, *far_zero, *pcm_out;
     unsigned int gen_seen[BLOCKS];
-    int b, k, h, bad = g_fail;
+    int b, h, bad = g_fail;
 
     if (!ctx) return 1;
     mic_in = calloc((size_t)BS * BLOCKS, sizeof(int16_t));
     far_zero = calloc((size_t)BS, sizeof(int16_t));
     pcm_out = calloc((size_t)BS * BLOCKS, sizeof(int16_t));
-    for (k = 0; k < BS * BLOCKS; ++k) mic_in[k] = (int16_t)(((k * 977) % 20001) - 10000);
+    fill_mic_ramp(mic_in, BS * BLOCKS, 1);
     for (b = 0; b < BLOCKS; ++b) {
         AiaecInput input;
         StreamWork work;
@@ -62,15 +55,11 @@ static int test_fail_closed_one(FailKind kind) {
         CHECK(work.state_generation == aiaec_state_generation(ctx), "fail_closed block %d: work generation %u, live %u", b,
               work.state_generation, aiaec_state_generation(ctx));
         fill_identity_taps((float *)work.outputs[0].data, work.outputs[0].elements, N);
-        if (fail && kind != FAIL_STATUS && kind != FAIL_NOT_STARTED) {
+        if (fail && fail_poisons(kind)) {
             const size_t n_el = work.outputs[0].elements;
             ((float *)work.outputs[0].data)[g_poison_at == 0 ? 0u : g_poison_at == 2 ? n_el - 1u : n_el / 3u] = g_poison_value;
         }
-        {
-            const int status = !fail ? STREAM_RUN_OK : kind == FAIL_NOT_STARTED ? STREAM_RUN_NOT_STARTED
-                             : kind == FAIL_NONFINITE ? STREAM_RUN_OK : 1;
-            CHECK(aiaec_postprocess(ctx, status, pcm_out + (size_t)b * BS) == AIAEC_OK, "fail_closed block %d: postprocess", b);
-        }
+        CHECK(aiaec_postprocess(ctx, fail_status(kind, fail), pcm_out + (size_t)b * BS) == AIAEC_OK, "fail_closed block %d: postprocess", b);
     }
     for (b = 1; b < BLOCKS; ++b) {
         const int16_t *out = pcm_out + (size_t)b * BS, *want = mic_in + (size_t)b * BS - HOP;
@@ -91,7 +80,7 @@ static int test_fail_closed_one(FailKind kind) {
     }
     /* a dirty status or a refused commit advances the generation by one (a status and a refused commit together count
      * once), and the next block carries the new value; a run that never started leaves it alone */
-    CHECK(gen_seen[FAILED + 1] == gen_seen[FAILED] + (kind == FAIL_NOT_STARTED ? 0u : 1u) && gen_seen[FAILED + 2] == gen_seen[FAILED + 1] &&
+    CHECK(gen_seen[FAILED + 1] == gen_seen[FAILED] + expected_generation_step(kind) && gen_seen[FAILED + 2] == gen_seen[FAILED + 1] &&
           gen_seen[FAILED] == gen_seen[FAILED - 1],
           "fail_closed(%d): generation %u -> %u -> %u around the failed job", (int)kind, gen_seen[FAILED], gen_seen[FAILED + 1], gen_seen[FAILED + 2]);
     {   /* a reset advances the generation and the next SUBMIT block carries it */
@@ -139,10 +128,7 @@ static int test_bypass_ignores_run_status(void) {
     const struct { int changed, solid; } hops[2] = { { 0, 0 }, { 1, 0 } };
 
     if (!ctx_a || !ctx_b) return 1;
-    for (i = 0; i < hop; ++i) {
-        residual[i] = 0.001f * (float)((i * 5) % 97 - 48);
-        far[i]      = 0.001f * (float)((i * 11) % 89 - 44);
-    }
+    fill_mic_far_pattern_f(residual, far, hop, 0, 1);
     for (i = 0; i < 2; ++i) {
         AiaecInput input;
         StreamWork wa, wb;
@@ -174,9 +160,9 @@ static int test_bypass_ignores_run_status(void) {
 
 #endif
 
-/* Init starts every family at generation 1, reset steps it once, a NULL ctx has 0. */
-static int test_generation_start(void) {
-    AiaecConfig cfg = make_cfg(256, 1);
+/* Init starts every family at generation 1, reset steps it once, a NULL ctx has 0, at one grid. */
+static int test_generation_start(int fft, int n) {
+    AiaecConfig cfg = make_cfg(fft, n);
     Pair t;
     unsigned int g;
 
@@ -195,7 +181,11 @@ static int test_generation_start(void) {
 }
 
 int main(void) {
-    g_fail += test_generation_start();
+    g_fail += test_generation_start(256, 1);
+    g_fail += test_generation_start(512, 1);
+    g_fail += test_generation_start(512, 4);
+    g_fail += test_generation_start(1024, 1);
+    g_fail += test_generation_start(1024, 2);
 #if MODEL_E2E
     g_fail += test_fail_closed();
 #else

@@ -16,11 +16,10 @@
 
 #include "ainr.h"
 #include "ainr_test_fixture.h"
-
-typedef enum { FAM_PCM = 0, FAM_FREQ } Family;
+#include "../../common/tests/stream_test_work.h"
 
 typedef struct Fam {
-    Family family;
+    AinrFamily family;
     AinrCtx *pcm;
     AinrFreqCtx *freq;
     AinrConfig cfg;
@@ -29,21 +28,15 @@ typedef struct Fam {
     float *re, *im, *out_re, *out_im;
 } Fam;
 
-static const char *fam_name(Family f) { return f == FAM_PCM ? "pcm" : "freq"; }
-
 static int fam_init(Fam *f, const ErbTables *erb) {
     StreamMemReq req;
-    void *pool;
-    switch (f->family) {
-    case FAM_PCM:
-        if (ainr_get_mem_size(&f->cfg, &req) != AINR_OK) return 1;
-        pool = alloc_aligned((size_t)req.bytes, req.alignment);
-        return ainr_init_t(&f->cfg, erb, pool, (size_t)req.bytes, &f->pcm) != AINR_OK || !f->pcm;
-    default:
-        if (ainr_get_mem_size_freq(&f->cfg, &req) != AINR_OK) return 1;
-        pool = alloc_aligned((size_t)req.bytes, req.alignment);
-        return ainr_init_freq_t(&f->cfg, erb, pool, (size_t)req.bytes, &f->freq) != AINR_OK || !f->freq;
-    }
+    void *pool, *ctx = NULL;
+    if (ainr_family_get_size(f->family, &f->cfg, &req) != AINR_OK) return 1;
+    pool = alloc_aligned((size_t)req.bytes, req.alignment);
+    if (ainr_family_init(f->family, &f->cfg, erb, pool, (size_t)req.bytes, &ctx) != AINR_OK || !ctx) return 1;
+    if (f->family == FAM_PCM) f->pcm = (AinrCtx *)ctx;
+    else f->freq = (AinrFreqCtx *)ctx;
+    return 0;
 }
 
 static unsigned int fam_gen(const Fam *f) {
@@ -73,13 +66,6 @@ static int fam_post(Fam *f, int status) {
          : ainr_postprocess_freq(f->freq, status, f->out_re, f->out_im);
 }
 
-static void fill_heads(StreamWork *io) {
-    int o;
-    size_t i;
-    for (o = 0; o < io->output_count; ++o)
-        for (i = 0; i < io->outputs[o].elements; ++i) io->outputs[o].data[i] = (o == 0 ? 0.5f : 0.01f);
-}
-
 static int is_bypass_work(const StreamWork *io) {
     return io->action == STREAM_WORK_BYPASS && io->input_count == 0 && io->output_count == 0 && io->state_generation == 0u;
 }
@@ -93,84 +79,84 @@ static int test_generation(Fam *f, int warm, const char *label) {
     /* The first `warm` blocks after init are BYPASS, whatever status closes them, and leave the generation at the seed. */
     seed = fam_gen(f);
     for (w = 0; w < warm; ++w) {
-        REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre after init failed", label, fam_name(f->family));
+        REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre after init failed", label, ainr_family_name(f->family));
         REQUIRE(is_bypass_work(&io),
-                "%s/%s: block %d after init is not an all-zero BYPASS work", label, fam_name(f->family), w);
+                "%s/%s: block %d after init is not an all-zero BYPASS work", label, ainr_family_name(f->family), w);
         REQUIRE(fam_post(f, w == 0 ? STREAM_RUN_FAILED : STREAM_RUN_NOT_STARTED) == AINR_OK,
-                "%s/%s: BYPASS post failed", label, fam_name(f->family));
+                "%s/%s: BYPASS post failed", label, ainr_family_name(f->family));
         REQUIRE(fam_gen(f) == seed,
-                "%s/%s: BYPASS block %d after init: %u -> %u, want unchanged", label, fam_name(f->family), w, seed, fam_gen(f));
+                "%s/%s: BYPASS block %d after init: %u -> %u, want unchanged", label, ainr_family_name(f->family), w, seed, fam_gen(f));
     }
     /* The seed a sample reads right after init is what the first block with a job reports. */
-    REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: first pre with a job failed", label, fam_name(f->family));
+    REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: first pre with a job failed", label, ainr_family_name(f->family));
     REQUIRE(io.action == STREAM_WORK_SUBMIT,
-            "%s/%s: first block after the BYPASS ones is not SUBMIT", label, fam_name(f->family));
+            "%s/%s: first block after the BYPASS ones is not SUBMIT", label, ainr_family_name(f->family));
     REQUIRE(io.state_generation == seed,
-            "%s/%s: first job: io %u != seed %u read after init", label, fam_name(f->family), io.state_generation, seed);
-    fill_heads(&io);
-    REQUIRE(fam_post(f, 0) == AINR_OK, "%s/%s: first job post failed", label, fam_name(f->family));
+            "%s/%s: first job: io %u != seed %u read after init", label, ainr_family_name(f->family), io.state_generation, seed);
+    stream_test_fill_heads(&io, 0.5f, 0.01f);
+    REQUIRE(fam_post(f, 0) == AINR_OK, "%s/%s: first job post failed", label, ainr_family_name(f->family));
     REQUIRE(fam_gen(f) == seed,
-            "%s/%s: first job moved the generation %u -> %u", label, fam_name(f->family), seed, fam_gen(f));
+            "%s/%s: first job moved the generation %u -> %u", label, ainr_family_name(f->family), seed, fam_gen(f));
 
     /* Reset moves the counter off its initial value; everything below is compared against a live nonzero value. */
     g = fam_gen(f);
     fam_reset(f);
-    REQUIRE(fam_gen(f) == g + 1u, "%s/%s: reset: %u -> %u, want +1", label, fam_name(f->family), g, fam_gen(f));
-    REQUIRE(fam_gen(f) != 0u, "%s/%s: reset: generation still 0", label, fam_name(f->family));
+    REQUIRE(fam_gen(f) == g + 1u, "%s/%s: reset: %u -> %u, want +1", label, ainr_family_name(f->family), g, fam_gen(f));
+    REQUIRE(fam_gen(f) != 0u, "%s/%s: reset: generation still 0", label, ainr_family_name(f->family));
 
     /* The first `warm` blocks after the reset are BYPASS again and leave the generation where the reset put it. */
     for (w = 0; w < warm; ++w) {
         g = fam_gen(f);
-        REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre after reset failed", label, fam_name(f->family));
+        REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre after reset failed", label, ainr_family_name(f->family));
         REQUIRE(is_bypass_work(&io),
-                "%s/%s: block %d after reset is not an all-zero BYPASS work", label, fam_name(f->family), w);
+                "%s/%s: block %d after reset is not an all-zero BYPASS work", label, ainr_family_name(f->family), w);
         REQUIRE(fam_post(f, w == 0 ? STREAM_RUN_FAILED : STREAM_RUN_NOT_STARTED) == AINR_OK,
-                "%s/%s: BYPASS post failed", label, fam_name(f->family));
+                "%s/%s: BYPASS post failed", label, ainr_family_name(f->family));
         REQUIRE(fam_gen(f) == g,
-                "%s/%s: BYPASS block %d after reset: %u -> %u, want unchanged", label, fam_name(f->family), w, g, fam_gen(f));
+                "%s/%s: BYPASS block %d after reset: %u -> %u, want unchanged", label, ainr_family_name(f->family), w, g, fam_gen(f));
     }
 
     /* Steady state: commit leaves it alone; io carries the live value. */
     g = fam_gen(f);
-    REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre failed", label, fam_name(f->family));
+    REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre failed", label, ainr_family_name(f->family));
     REQUIRE(io.state_generation == fam_gen(f) && io.state_generation == g && g != 0u,
-          "%s/%s: pre: io %u, live %u, expected %u (nonzero)", label, fam_name(f->family), io.state_generation, fam_gen(f), g);
-    fill_heads(&io);
-    REQUIRE(fam_post(f, 0) == AINR_OK, "%s/%s: commit post failed", label, fam_name(f->family));
+          "%s/%s: pre: io %u, live %u, expected %u (nonzero)", label, ainr_family_name(f->family), io.state_generation, fam_gen(f), g);
+    stream_test_fill_heads(&io, 0.5f, 0.01f);
+    REQUIRE(fam_post(f, 0) == AINR_OK, "%s/%s: commit post failed", label, ainr_family_name(f->family));
     REQUIRE(fam_gen(f) == g,
-            "%s/%s: good commit moved the generation %u -> %u", label, fam_name(f->family), g, fam_gen(f));
+            "%s/%s: good commit moved the generation %u -> %u", label, ainr_family_name(f->family), g, fam_gen(f));
 
     /* A run that did not start leaves it alone; a failed run moves it by one, and the next block shows it. */
-    REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre failed", label, fam_name(f->family));
+    REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre failed", label, ainr_family_name(f->family));
     REQUIRE(io.state_generation == fam_gen(f),
-            "%s/%s: pre before bypass: io %u != live %u", label, fam_name(f->family), io.state_generation, fam_gen(f));
+            "%s/%s: pre before bypass: io %u != live %u", label, ainr_family_name(f->family), io.state_generation, fam_gen(f));
     REQUIRE(fam_post(f, STREAM_RUN_NOT_STARTED) == AINR_OK,
-            "%s/%s: not-started post failed", label, fam_name(f->family));
+            "%s/%s: not-started post failed", label, ainr_family_name(f->family));
     REQUIRE(fam_gen(f) == g,
-            "%s/%s: STREAM_RUN_NOT_STARTED moved the generation %u -> %u", label, fam_name(f->family), g, fam_gen(f));
-    REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre failed", label, fam_name(f->family));
-    REQUIRE(fam_post(f, STREAM_RUN_FAILED) == AINR_OK, "%s/%s: failed-run post failed", label, fam_name(f->family));
+            "%s/%s: STREAM_RUN_NOT_STARTED moved the generation %u -> %u", label, ainr_family_name(f->family), g, fam_gen(f));
+    REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre failed", label, ainr_family_name(f->family));
+    REQUIRE(fam_post(f, STREAM_RUN_FAILED) == AINR_OK, "%s/%s: failed-run post failed", label, ainr_family_name(f->family));
     REQUIRE(fam_gen(f) == g + 1u,
-            "%s/%s: STREAM_RUN_FAILED: %u -> %u, want +1", label, fam_name(f->family), g, fam_gen(f));
+            "%s/%s: STREAM_RUN_FAILED: %u -> %u, want +1", label, ainr_family_name(f->family), g, fam_gen(f));
     g = fam_gen(f);
-    REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre failed", label, fam_name(f->family));
+    REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre failed", label, ainr_family_name(f->family));
     REQUIRE(io.state_generation == g,
-            "%s/%s: pre after a failed run: io %u != live %u", label, fam_name(f->family), io.state_generation, g);
-    fill_heads(&io);
-    REQUIRE(fam_post(f, 0) == AINR_OK, "%s/%s: post after a failed run failed", label, fam_name(f->family));
-    REQUIRE(fam_gen(f) == g, "%s/%s: a commit after a failed run moved the generation", label, fam_name(f->family));
+            "%s/%s: pre after a failed run: io %u != live %u", label, ainr_family_name(f->family), io.state_generation, g);
+    stream_test_fill_heads(&io, 0.5f, 0.01f);
+    REQUIRE(fam_post(f, 0) == AINR_OK, "%s/%s: post after a failed run failed", label, ainr_family_name(f->family));
+    REQUIRE(fam_gen(f) == g, "%s/%s: a commit after a failed run moved the generation", label, ainr_family_name(f->family));
 
     /* A refused commit (status 0, heads still NaN) moves it by one, and the next block shows it. */
-    REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre failed", label, fam_name(f->family));
-    REQUIRE(fam_post(f, 0) == AINR_OK, "%s/%s: refused-commit post failed", label, fam_name(f->family));
+    REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre failed", label, ainr_family_name(f->family));
+    REQUIRE(fam_post(f, 0) == AINR_OK, "%s/%s: refused-commit post failed", label, ainr_family_name(f->family));
     REQUIRE(fam_gen(f) == g + 1u,
-            "%s/%s: refused commit: %u -> %u, want +1", label, fam_name(f->family), g, fam_gen(f));
+            "%s/%s: refused commit: %u -> %u, want +1", label, ainr_family_name(f->family), g, fam_gen(f));
     g = fam_gen(f);
-    REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre failed", label, fam_name(f->family));
+    REQUIRE(fam_pre(f, blk++, &io) == AINR_OK, "%s/%s: pre failed", label, ainr_family_name(f->family));
     REQUIRE(io.state_generation == g,
-            "%s/%s: pre after refusal: io %u != live %u", label, fam_name(f->family), io.state_generation, g);
-    fill_heads(&io);
-    REQUIRE(fam_post(f, 0) == AINR_OK, "%s/%s: post failed", label, fam_name(f->family));
+            "%s/%s: pre after refusal: io %u != live %u", label, ainr_family_name(f->family), io.state_generation, g);
+    stream_test_fill_heads(&io, 0.5f, 0.01f);
+    REQUIRE(fam_post(f, 0) == AINR_OK, "%s/%s: post failed", label, ainr_family_name(f->family));
 
     /* A float head from the accelerator can carry one non-finite element among finite ones: any head, either end,
      * NaN or Inf, is a refused commit. */
@@ -183,37 +169,30 @@ static int test_generation(Fam *f, int warm, const char *label) {
                     StreamWork pw;
                     size_t idx;
                     g = fam_gen(f);
-                    REQUIRE(fam_pre(f, blk++, &pw) == AINR_OK, "%s/%s: pre failed", label, fam_name(f->family));
-                    fill_heads(&pw);
+                    REQUIRE(fam_pre(f, blk++, &pw) == AINR_OK, "%s/%s: pre failed", label, ainr_family_name(f->family));
+                    stream_test_fill_heads(&pw, 0.5f, 0.01f);
                     idx = at ? pw.outputs[head].elements - 1u : 0u;
                     pw.outputs[head].data[idx] = bad_value[v];
-                    REQUIRE(fam_post(f, 0) == AINR_OK, "%s/%s: poisoned post failed", label, fam_name(f->family));
+                    REQUIRE(fam_post(f, 0) == AINR_OK, "%s/%s: poisoned post failed", label, ainr_family_name(f->family));
                     REQUIRE(fam_gen(f) == g + 1u,
-                            "%s/%s: head %d element %zu = %g: generation %u -> %u, want +1", label, fam_name(f->family), head, idx,
+                            "%s/%s: head %d element %zu = %g: generation %u -> %u, want +1", label, ainr_family_name(f->family), head, idx,
                           (double)bad_value[v], g, fam_gen(f));
                     g = fam_gen(f);
-                    REQUIRE(fam_pre(f, blk++, &pw) == AINR_OK, "%s/%s: pre failed", label, fam_name(f->family));
-                    fill_heads(&pw);
-                    REQUIRE(fam_post(f, 0) == AINR_OK, "%s/%s: clean post failed", label, fam_name(f->family));
+                    REQUIRE(fam_pre(f, blk++, &pw) == AINR_OK, "%s/%s: pre failed", label, ainr_family_name(f->family));
+                    stream_test_fill_heads(&pw, 0.5f, 0.01f);
+                    REQUIRE(fam_post(f, 0) == AINR_OK, "%s/%s: clean post failed", label, ainr_family_name(f->family));
                     REQUIRE(fam_gen(f) == g,
-                            "%s/%s: head %d: a finite block after the refusal moved the generation", label, fam_name(f->family), head);
+                            "%s/%s: head %d: a finite block after the refusal moved the generation", label, ainr_family_name(f->family), head);
                 }
     }
     return 0;
-}
-
-static void fill_heads_with(StreamWork *io, float mask, float other) {
-    int o;
-    size_t i;
-    for (o = 0; o < io->output_count; ++o)
-        for (i = 0; i < io->outputs[o].elements; ++i) io->outputs[o].data[i] = (o == 0 ? mask : other);
 }
 
 static int out_equal(const Fam *a, const Fam *b) {
     size_t cnt = (size_t)a->n * (size_t)a->n_bins;
     if (a->family == FAM_PCM)
         return memcmp(a->pcm_out, b->pcm_out, (size_t)a->cfg.hop_in * sizeof(int16_t)) == 0;
-    return memcmp(a->out_re, b->out_re, cnt * sizeof(float)) == 0 && memcmp(a->out_im, b->out_im, cnt * sizeof(float)) == 0;
+    return stream_test_same_floats(a->out_re, b->out_re, cnt) && stream_test_same_floats(a->out_im, b->out_im, cnt);
 }
 
 static unsigned int status_step(int status) { return (status == STREAM_RUN_OK || status == STREAM_RUN_NOT_STARTED) ? 0u : 1u; }
@@ -227,42 +206,42 @@ static int test_status_one(Fam *f, Fam *twin, int warm, int status, const char *
 
     for (w = 0; w < warm + 2; ++w) {   /* the blocks without a job, then two committed ones */
         REQUIRE(fam_pre(f, blk, &io) == AINR_OK && fam_pre(twin, blk, &tio) == AINR_OK,
-                "%s/%s: lead-in pre failed", label, fam_name(f->family));
-        fill_heads(&io);
-        fill_heads(&tio);
+                "%s/%s: lead-in pre failed", label, ainr_family_name(f->family));
+        stream_test_fill_heads(&io, 0.5f, 0.01f);
+        stream_test_fill_heads(&tio, 0.5f, 0.01f);
         REQUIRE(fam_post(f, 0) == AINR_OK && fam_post(twin, 0) == AINR_OK,
-                "%s/%s: lead-in post failed", label, fam_name(f->family));
+                "%s/%s: lead-in post failed", label, ainr_family_name(f->family));
         ++blk;
     }
-    REQUIRE(fam_gen(f) == fam_gen(twin), "%s/%s: lead-in generations differ", label, fam_name(f->family));
+    REQUIRE(fam_gen(f) == fam_gen(twin), "%s/%s: lead-in generations differ", label, ainr_family_name(f->family));
     g = fam_gen(f);
     tg = fam_gen(twin);
     for (k = 0; k < 3; ++k) {   /* the status block, then two more committed blocks on both */
         REQUIRE(fam_pre(f, blk, &io) == AINR_OK && fam_pre(twin, blk, &tio) == AINR_OK,
-                "%s/%s: pre failed", label, fam_name(f->family));
+                "%s/%s: pre failed", label, ainr_family_name(f->family));
         REQUIRE(io.state_generation == fam_gen(f) && tio.state_generation == fam_gen(twin),
-                "%s/%s: io generation is not live", label, fam_name(f->family));
+                "%s/%s: io generation is not live", label, ainr_family_name(f->family));
         if (k == 0) {
-            fill_heads_with(&io, 0.9f, 0.7f);   /* a run that failed may have written anything */
-            fill_heads_with(&tio, 0.2f, 0.1f);
+            stream_test_fill_heads(&io, 0.9f, 0.7f);   /* a run that failed may have written anything */
+            stream_test_fill_heads(&tio, 0.2f, 0.1f);
             REQUIRE(fam_post(f, status) == AINR_OK && fam_post(twin, STREAM_RUN_NOT_STARTED) == AINR_OK,
-                    "%s/%s: post failed", label, fam_name(f->family));
+                    "%s/%s: post failed", label, ainr_family_name(f->family));
             REQUIRE(fam_gen(f) == g + status_step(status),
-                    "%s/%s: status %d: generation %u -> %u, want +%u", label, fam_name(f->family), status, g,
+                    "%s/%s: status %d: generation %u -> %u, want +%u", label, ainr_family_name(f->family), status, g,
                   fam_gen(f), status_step(status));
-            REQUIRE(fam_gen(twin) == tg, "%s/%s: twin (NOT_STARTED) moved the generation", label, fam_name(f->family));
+            REQUIRE(fam_gen(twin) == tg, "%s/%s: twin (NOT_STARTED) moved the generation", label, ainr_family_name(f->family));
             REQUIRE(status == 0 ? !out_equal(f, twin) : out_equal(f, twin),
-                  "%s/%s: status %d: output %s the bypass", label, fam_name(f->family), status, status == 0 ? "equals" : "differs from");
+                  "%s/%s: status %d: output %s the bypass", label, ainr_family_name(f->family), status, status == 0 ? "equals" : "differs from");
         } else {
-            fill_heads(&io);
-            fill_heads(&tio);
+            stream_test_fill_heads(&io, 0.5f, 0.01f);
+            stream_test_fill_heads(&tio, 0.5f, 0.01f);
             REQUIRE(fam_post(f, 0) == AINR_OK && fam_post(twin, 0) == AINR_OK,
-                    "%s/%s: follow-up post failed", label, fam_name(f->family));
+                    "%s/%s: follow-up post failed", label, ainr_family_name(f->family));
             REQUIRE(fam_gen(f) == g + status_step(status),
-                    "%s/%s: status %d: a later commit moved the generation", label, fam_name(f->family), status);
+                    "%s/%s: status %d: a later commit moved the generation", label, ainr_family_name(f->family), status);
             if (status != 0)
                 REQUIRE(out_equal(f, twin),
-                        "%s/%s: status %d: block %d after the failed one differs from the twin's", label, fam_name(f->family), status, k);
+                        "%s/%s: status %d: block %d after the failed one differs from the twin's", label, ainr_family_name(f->family), status, k);
         }
         ++blk;
     }
@@ -282,7 +261,7 @@ static int test_status_table(int sr, int fft, int n_erb, int n, int warm, const 
             int j;
             for (j = 0; j < 2; ++j) {
                 memset(&fs[j], 0, sizeof(fs[j]));
-                fs[j].family = (Family)fi;
+                fs[j].family = (AinrFamily)fi;
                 fs[j].cfg.sr = sr; fs[j].cfg.fft = fft; fs[j].cfg.hop_in = n * (fft / 2); fs[j].cfg.model_id = AINR_TEST_MODEL_ID;
                 fs[j].n_bins = n_bins; fs[j].n = n;
                 fs[j].pcm_in = (int16_t *)calloc((size_t)fs[j].cfg.hop_in, sizeof(int16_t));
@@ -307,16 +286,16 @@ static int test_state_generation(int sr, int fft, int n_erb, int n, int warm, co
         Fam f;
         size_t cnt = (size_t)n * (size_t)n_bins;
         memset(&f, 0, sizeof(f));
-        f.family = (Family)fi;
+        f.family = (AinrFamily)fi;
         f.cfg.sr = sr; f.cfg.fft = fft; f.cfg.hop_in = n * (fft / 2); f.cfg.model_id = AINR_TEST_MODEL_ID;
         f.n_bins = n_bins; f.n = n;
         f.pcm_in = (int16_t *)calloc((size_t)f.cfg.hop_in, sizeof(int16_t));
         f.pcm_out = (int16_t *)calloc((size_t)f.cfg.hop_in, sizeof(int16_t));
         f.re = (float *)calloc(cnt, sizeof(float)); f.im = (float *)calloc(cnt, sizeof(float));
         f.out_re = (float *)calloc(cnt, sizeof(float)); f.out_im = (float *)calloc(cnt, sizeof(float));
-        if (fam_init(&f, &erb)) { CHECK(0, "%s/%s: init failed", label, fam_name(f.family)); rc = 1; continue; }
+        if (fam_init(&f, &erb)) { CHECK(0, "%s/%s: init failed", label, ainr_family_name(f.family)); rc = 1; continue; }
         if (test_generation(&f, warm, label)) rc = 1;
-        else printf("%s/%s: state generation contract OK\n", label, fam_name(f.family));
+        else printf("%s/%s: state generation contract OK\n", label, ainr_family_name(f.family));
     }
     erb_tables_free(&erb);
     return rc;

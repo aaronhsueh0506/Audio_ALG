@@ -24,17 +24,8 @@ static const Row ROWS[] = {
 };
 
 static DFN2Grid make_grid(int sr, int fft, int n_erb) {
-    DFN2GridSpec spec;
     DFN2Grid grid;
-    memset(&spec, 0, sizeof(spec));
-    spec.sample_rate = sr;
-    spec.n_fft = fft;
-    spec.n_erb = n_erb;
-    spec.df_bins = 96;
-    spec.mask_lookahead = 1;
-    dfn2_test_spec_model(&spec, 1);
-    spec.frames_per_call = 1;
-    if (dfn2_grid_make(&spec, &grid) != DFN2_GRID_OK) { fprintf(stderr, "grid_make fail\n"); exit(2); }
+    dfn2_test_grid(&grid, sr, fft, n_erb, 1, 1, 1);
     return grid;
 }
 
@@ -94,7 +85,7 @@ static void run_row(const Row *r) {
 
     cfg = make_cfg(&grid, fwd, good_unit);
     CHECK(dfn2_stream_get_mem_size(&cfg, &req_good) == 0, "%d/%d: sizing", r->sr, r->fft);
-    if (posix_memalign(&pool, 16, (size_t)req_good.bytes) != 0) exit(2);
+    pool = stream_test_alloc((size_t)req_good.bytes, 16u, -1);
 
     cfg = make_cfg(&grid, fwd, good_unit);
     CHECK(dfn2_stream_init(&cfg, pool, (size_t)req_good.bytes, &req_good) != NULL,

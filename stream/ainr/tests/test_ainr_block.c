@@ -9,6 +9,7 @@
 #include "ainr.h"
 #include "ainr_test_fixture.h"
 #include "dfn2_stream.h"
+#include "../../common/tests/stream_test_work.h"
 
 /* ---- deterministic stand-in accelerator: the ainr path and the reference path get the same (arbitrary) fill ---- */
 
@@ -20,13 +21,6 @@ static int raw_fill_accel(DFN2PrepostOutputs *out) {
     for (i = 0; i < out->h_gru_elements; ++i) out->h_gru_out[i] = 0.0f;
     for (i = 0; i < out->df_convp_history_elements; ++i) out->df_convp_history_out[i] = 0.0f;
     return 0;
-}
-
-static void ainr_fill_accel(StreamWork *io) {
-    size_t i;
-    for (i = 0; i < io->outputs[0].elements; ++i) io->outputs[0].data[i] = 0.3f;    /* erb_mask */
-    for (i = 0; i < io->outputs[1].elements; ++i) io->outputs[1].data[i] = 0.0f;    /* coefs */
-    for (i = 0; i < io->outputs[2].elements; ++i) io->outputs[2].data[i] = 0.0f;    /* alpha */
 }
 
 /* ---- the 16 kHz grid row of the full model spelled out independently of dfn2_grids.h, so the reference path runs on
@@ -72,7 +66,7 @@ static int run_ainr_blocks(AinrCtx *ctx, const int16_t *pcm_in, int blocks, int 
         int rc = ainr_preprocess(ctx, pcm_in + (size_t)i * (size_t)hop_in, &io);
         CHECK(rc == AINR_OK, "ainr_preprocess rc=%d at block %d", rc, i);
         if (rc != AINR_OK) return -1;
-        ainr_fill_accel(&io);
+        stream_test_fill_heads(&io, 0.3f, 0.0f);
         rc = ainr_postprocess(ctx, 0, pcm_out + (size_t)i * (size_t)hop_in);
         CHECK(rc == AINR_OK, "ainr_postprocess rc=%d at block %d", rc, i);
         if (rc != AINR_OK) return -1;
@@ -222,7 +216,7 @@ static int test_postprocess_failure_recovery(const ErbTables *erb) {
         for (pass = 0; pass < 2; ++pass) {
             rc = ainr_preprocess(ctx, pcm_in, &io);
             REQUIRE(rc == AINR_OK, "test_postprocess_failure_recovery: preprocess rc=%d", rc);
-            ainr_fill_accel(&io);   /* the accelerator "ran" successfully, but report failure anyway */
+            stream_test_fill_heads(&io, 0.3f, 0.0f);   /* the accelerator "ran" successfully, but report failure anyway */
             rc = ainr_postprocess(ctx, -1 /* simulated bind/infer/readback failure */, pcm_out);
             REQUIRE(rc == AINR_OK, "test_postprocess_failure_recovery: postprocess after failure rc=%d, "
                     "expected AINR_OK (PCM still written)", rc);
@@ -249,7 +243,7 @@ static int test_postprocess_failure_recovery(const ErbTables *erb) {
     /* Next block must proceed normally -- nothing left stuck open. */
     rc = ainr_preprocess(ctx, pcm_in, &io);
     REQUIRE(rc == AINR_OK, "test_postprocess_failure_recovery: next block preprocess rc=%d", rc);
-    ainr_fill_accel(&io);
+    stream_test_fill_heads(&io, 0.3f, 0.0f);
     rc = ainr_postprocess(ctx, 0, pcm_out);
     REQUIRE(rc == AINR_OK, "test_postprocess_failure_recovery: next block postprocess rc=%d", rc);
 
@@ -293,7 +287,7 @@ static int test_sequence_misuse_and_reset(const ErbTables *erb) {
     ainr_reset(ctx);   /* must clear the stuck "block_open" state */
     rc = ainr_preprocess(ctx, pcm_in, &io);
     REQUIRE(rc == AINR_OK, "test_sequence_misuse_and_reset: preprocess after reset rc=%d", rc);
-    ainr_fill_accel(&io);
+    stream_test_fill_heads(&io, 0.3f, 0.0f);
     rc = ainr_postprocess(ctx, 0, pcm_out);
     REQUIRE(rc == AINR_OK, "test_sequence_misuse_and_reset: postprocess after reset rc=%d", rc);
 

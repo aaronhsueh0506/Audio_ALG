@@ -29,8 +29,6 @@ typedef struct Rig {
     size_t plane;
 } Rig;
 
-static float lcg_f(uint32_t *s) { return (float)(stream_test_lcg_next(s) >> 9) / 4194304.0f - 1.0f; }
-
 static int rig_make(Rig *r, const Row *row, int freq_only) {
     DeepVqeGridSpec spec;
     DeepVqeStreamConfig cfg;
@@ -82,13 +80,13 @@ static void make_call(const Rig *r, Call *c, int idx, int huge_frame) {
     const size_t hop = (size_t)r->g.hop * (size_t)(r->plane / (size_t)r->g.n_bins);
     size_t k;
     for (k = 0; k < r->plane; ++k) {
-        c->mr[k] = 0.3f * lcg_f(&seed); c->mi[k] = 0.3f * lcg_f(&seed);
-        c->fr[k] = 0.3f * lcg_f(&seed); c->fi[k] = 0.3f * lcg_f(&seed);
+        c->mr[k] = 0.3f * stream_test_lcg_unit(&seed); c->mi[k] = 0.3f * stream_test_lcg_unit(&seed);
+        c->fr[k] = 0.3f * stream_test_lcg_unit(&seed); c->fi[k] = 0.3f * stream_test_lcg_unit(&seed);
     }
     if (huge_frame >= 0) c->mr[(size_t)huge_frame * (size_t)r->g.n_bins + 3u] = 3.0e38f;
     for (k = 0; c->mpcm && k < hop; ++k) {
-        c->mpcm[k] = (int16_t)(6000.0f * lcg_f(&seed));
-        c->fpcm[k] = (int16_t)(1500.0f * lcg_f(&seed));
+        c->mpcm[k] = (int16_t)(6000.0f * stream_test_lcg_unit(&seed));
+        c->fpcm[k] = (int16_t)(1500.0f * stream_test_lcg_unit(&seed));
     }
 }
 

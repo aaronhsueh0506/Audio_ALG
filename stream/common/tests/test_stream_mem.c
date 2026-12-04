@@ -44,15 +44,16 @@ static void test_plane_within(void) {
             const size_t n = lens[ni];
             float *x = (float *)calloc(n + 1u, sizeof(float));
             if (x == NULL) { CHECK(0, "out of memory"); return; }
+            for (k = 0; k < n; ++k) x[k] = 0.25f * (float)(k % 7);
             for (s = 0; s < sizeof specials / sizeof specials[0]; ++s) {
                 for (pos = 0; pos < (n ? n : 1u); ++pos) {
                     int got, want;
-                    for (k = 0; k < n; ++k) x[k] = 0.25f * (float)(k % 7);
                     if (n) x[pos] = specials[s];
                     got = stream_plane_within(x, n, L);
                     want = ref_within(x, n, L);
                     CHECK(got == want, "lim=%08x n=%zu pos=%zu special=%zu got=%d want=%d", (unsigned)L, n, pos, s, got, want);
                     mutated_diff += (stream_plane_within(x, n, L - 1u) != want);
+                    if (n) x[pos] = 0.25f * (float)(pos % 7);
                 }
             }
             free(x);
@@ -352,6 +353,15 @@ static void test_helpers(void) {
     CHECK(stream_test_lcg_next(&s) == 1013904223u && s == 1013904223u, "lcg first value");
     want = (uint32_t)((uint64_t)t * 1664525u + 1013904223u);
     CHECK(stream_test_lcg_next(&t) == want, "lcg is x * 1664525 + 1013904223 mod 2^32");
+    {   /* the unit float is the top 23 bits of the next word, scaled to [-1, 1) */
+        uint32_t u = 7u, v = 7u;
+        int bad = 0;
+        for (k = 0; k < 1000u; ++k) {
+            const float f = stream_test_lcg_unit(&u);
+            bad |= !(f >= -1.0f && f < 1.0f && f == (float)(stream_test_lcg_next(&v) >> 9) / 4194304.0f - 1.0f && u == v);
+        }
+        CHECK(!bad, "lcg unit float");
+    }
     for (a = 0; a < sizeof aligns / sizeof aligns[0]; ++a) {
         p = (unsigned char *)stream_test_alloc(1000u, aligns[a], 0xA5);
         CHECK(((uintptr_t)p % (aligns[a] < sizeof(void *) ? sizeof(void *) : aligns[a])) == 0u, "alignment %zu", aligns[a]);

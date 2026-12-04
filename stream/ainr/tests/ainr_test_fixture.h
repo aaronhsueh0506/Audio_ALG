@@ -1,4 +1,5 @@
-/* Host test fixture of the ainr suites: in-memory ERB tables and the aligned pool allocator. Header-only; not part of the library. */
+/* Host test fixture of the ainr suites: in-memory ERB tables, the aligned pool allocator and the dispatch over the two entry
+ * families. Header-only; not part of the library. */
 
 #ifndef AINR_TEST_FIXTURE_H
 #define AINR_TEST_FIXTURE_H
@@ -8,7 +9,7 @@
 #include <stdlib.h>
 
 #include "../ainr.h"
-#include "../dfn2/tests/erb_fixture.h"   /* erb_fixture_split_inv() */
+#include "../dfn2/tests/erb_fixture.h"   /* erb_fixture_pattern(), erb_fixture_unit_inv() */
 #include "stream_test.h"
 
 /* The model the test configs carry: the full model unless the build passes -DAINR_TEST_MODEL_ID. */
@@ -56,7 +57,7 @@ static inline ErbTables erb_tables(int n_bins, int n_erb, AinrFixtureErb mode)
         }
         free(size);
     } else if (mode == ERB_BAND0) {
-        for (k = 0; k < n_bins; ++k) t.inv[k] = 1.0f;
+        erb_fixture_unit_inv(t.inv, n_bins, n_erb);
     } else if (mode == ERB_NOT_PARTITION) {
         for (k = 0; k < n_bins; ++k)
             for (e = 0; e < n_erb; ++e) {
@@ -65,8 +66,7 @@ static inline ErbTables erb_tables(int n_bins, int n_erb, AinrFixtureErb mode)
                 t.inv[(size_t)e * (size_t)n_bins + (size_t)k] = (float)((i + 3) % 11) * 0.02f;
             }
     } else {
-        for (i = 0; i < elems; ++i) t.fwd[i] = (float)(i % 17) * 0.01f;
-        erb_fixture_split_inv(t.inv, n_bins, n_erb, 1);
+        erb_fixture_pattern(t.fwd, t.inv, n_bins, n_erb);
     }
     return t;
 }
@@ -118,6 +118,35 @@ static inline void fill_pcm(int16_t *pcm, int n, int seed)
 static inline void *alloc_aligned(size_t bytes, unsigned int alignment)
 {
     return stream_test_alloc(bytes, (size_t)alignment, -1);
+}
+
+/* The two entry families: PCM in / out and spectrum in / out (_freq). */
+typedef enum AinrFamily { FAM_PCM = 0, FAM_FREQ = 1 } AinrFamily;
+
+static inline const char *ainr_family_name(AinrFamily f) { return f == FAM_PCM ? "pcm" : "freq"; }
+
+static inline int ainr_family_get_size(AinrFamily f, const AinrConfig *cfg, StreamMemReq *req)
+{
+    return f == FAM_PCM ? ainr_get_mem_size(cfg, req) : ainr_get_mem_size_freq(cfg, req);
+}
+
+/* Init through the family's entry over `t`; the context (an AinrCtx or an AinrFreqCtx) goes to *ctx_out, NULL when refused.
+ * It starts as junk, so a path that forgets to clear it is caught. */
+static inline int ainr_family_init(AinrFamily f, const AinrConfig *cfg, const ErbTables *t, void *pool, size_t bytes,
+                                   void **ctx_out)
+{
+    static char junk;
+    int rc;
+    if (f == FAM_PCM) {
+        AinrCtx *c = (AinrCtx *)(void *)&junk;
+        rc = ainr_init_t(cfg, t, pool, bytes, &c);
+        *ctx_out = c;
+    } else {
+        AinrFreqCtx *c = (AinrFreqCtx *)(void *)&junk;
+        rc = ainr_init_freq_t(cfg, t, pool, bytes, &c);
+        *ctx_out = c;
+    }
+    return rc;
 }
 
 #endif /* AINR_TEST_FIXTURE_H */

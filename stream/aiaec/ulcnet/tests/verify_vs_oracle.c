@@ -17,6 +17,7 @@
 #include "fft_wrapper.h"
 #include "audio_stft.h"
 #include "stream_run.h"
+#include "stream_test.h"
 #include "tests/s16_oracle.h"
 
 #define ULCNET_SR   16000
@@ -225,10 +226,6 @@ static uint32_t oracle_generation(const OracleDriver *d) {
     return ulcnet_prepost_state_generation(d->prepost);
 }
 
-static int cmp_floats_exact(const float *a, const float *b, size_t n) {
-    return memcmp(a, b, n * sizeof(float)) == 0;
-}
-
 static UlcnetGrid make_grid(void) {
     UlcnetGridSpec spec;
     UlcnetGrid grid;
@@ -344,10 +341,10 @@ static int run_matrix(int inject_shift) {
          * ulcnet_stream.h contract) and A builds none. */
         if (pre_rc_a == 1 && pre_rc_b == 1) {
             if (in_a.spectrum_bins_elements != io_b.inputs.spectrum_bins_elements ||
-                !cmp_floats_exact(in_a.error_mag, io_b.inputs.error_mag, in_a.spectrum_bins_elements) ||
-                !cmp_floats_exact(in_a.far_mag, io_b.inputs.far_mag, in_a.spectrum_bins_elements) ||
-                !cmp_floats_exact(in_a.error_cos, io_b.inputs.error_cos, in_a.spectrum_bins_elements) ||
-                !cmp_floats_exact(in_a.error_sin, io_b.inputs.error_sin, in_a.spectrum_bins_elements)) {
+                !stream_test_same_floats(in_a.error_mag, io_b.inputs.error_mag, in_a.spectrum_bins_elements) ||
+                !stream_test_same_floats(in_a.far_mag, io_b.inputs.far_mag, in_a.spectrum_bins_elements) ||
+                !stream_test_same_floats(in_a.error_cos, io_b.inputs.error_cos, in_a.spectrum_bins_elements) ||
+                !stream_test_same_floats(in_a.error_sin, io_b.inputs.error_sin, in_a.spectrum_bins_elements)) {
                 fprintf(stderr, "hop %lld: feature mismatch A vs B\n", ghop);
                 st.feat_mismatches++;
             }
@@ -597,10 +594,10 @@ static int run_float_entry_row(void) {
         }
         if (pre_rc_d == 1 && pre_rc_e == 1) {
             if (in_d.spectrum_bins_elements != io_e.inputs.spectrum_bins_elements ||
-                !cmp_floats_exact(in_d.error_mag, io_e.inputs.error_mag, in_d.spectrum_bins_elements) ||
-                !cmp_floats_exact(in_d.far_mag, io_e.inputs.far_mag, in_d.spectrum_bins_elements) ||
-                !cmp_floats_exact(in_d.error_cos, io_e.inputs.error_cos, in_d.spectrum_bins_elements) ||
-                !cmp_floats_exact(in_d.error_sin, io_e.inputs.error_sin, in_d.spectrum_bins_elements)) {
+                !stream_test_same_floats(in_d.error_mag, io_e.inputs.error_mag, in_d.spectrum_bins_elements) ||
+                !stream_test_same_floats(in_d.far_mag, io_e.inputs.far_mag, in_d.spectrum_bins_elements) ||
+                !stream_test_same_floats(in_d.error_cos, io_e.inputs.error_cos, in_d.spectrum_bins_elements) ||
+                !stream_test_same_floats(in_d.error_sin, io_e.inputs.error_sin, in_d.spectrum_bins_elements)) {
                 fprintf(stderr, "float-entry row: hop %d: feature mismatch D vs E\n", h);
                 violations++;
             }
@@ -661,9 +658,7 @@ static void refused_row_mask(int sub, int h, int bins, float *mask) {
 }
 
 static int spectrum_is_finite(const float *re, const float *im, int bins) {
-    int k;
-    for (k = 0; k < bins; ++k) if (!isfinite(re[k]) || !isfinite(im[k])) return 0;
-    return 1;
+    return stream_test_all_finite(re, (size_t)bins) && stream_test_all_finite(im, (size_t)bins);
 }
 
 static int run_refused_spectrum_row(void) {
@@ -759,6 +754,10 @@ int main(int argc, char **argv) {
         int rc2 = run_explicit_reset_row();
         int rc3 = run_float_entry_row();
         int rc4 = run_refused_spectrum_row();
-        return (rc1 == 0 && rc2 == 0 && rc3 == 0 && rc4 == 0) ? 0 : 1;
+        CHECK(rc1 == 0, "the stream differs from the oracle");
+        CHECK(rc2 == 0, "the explicit-reset row deviates");
+        CHECK(rc3 == 0, "the float-entry row deviates");
+        CHECK(rc4 == 0, "the refused-spectrum row deviates");
+        return stream_test_summary("verify_vs_oracle", NULL, NULL);
     }
 }

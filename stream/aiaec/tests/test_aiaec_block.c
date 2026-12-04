@@ -26,7 +26,7 @@ static int test_deepvqe_block_vs_stream(int sr, int n, int fft) {
     const int hop = fft / 2, blocks = 6;
     int16_t *mic_in, *far_in, *pcm_blk, *pcm_ref;
     long long ghop = 0;
-    int b, k, bad = 0;
+    int b, bad = 0;
 
     if (!ctx) return 1;
     if (dv_grid(sr, fft, n, &grid) != 0 || !(ref = dv_stream(&grid))) { CHECK(0, "block_vs_stream: reference stream"); return 1; }
@@ -41,11 +41,7 @@ static int test_deepvqe_block_vs_stream(int sr, int n, int fft) {
         DeepVqeHopIO hio;
         int rc;
 
-        for (k = 0; k < hop * n; ++k) {
-            mic_in[k] = (int16_t)((((long long)k * 5 + ghop * 3) % 97 - 48) * 8);
-            far_in[k] = (int16_t)((((long long)k * 11 + ghop * 7) % 89 - 44) * 8);
-        }
-
+        fill_mic_far_pattern(mic_in, far_in, hop * n, ghop);
         dv_input(&input, mic_in, far_in, hop * n);
         rc = aiaec_preprocess(ctx, &input, &work);
         CHECK(rc == AIAEC_OK && work.action == STREAM_WORK_SUBMIT, "N=%d fft=%d block %d: preprocess rc=%d action=%d", n, fft, b, rc, (int)work.action);
@@ -130,10 +126,7 @@ static int test_align_block(void) {
         int rc, rrc, k, ai_rc, all_zero;
         unsigned int gen_before = aiaec_state_generation(ctx);
 
-        for (k = 0; k < hop; ++k) {
-            residual[k] = 0.001f * (float)(((long long)k * 5 + ghop * 3) % 97 - 48);
-            far[k]      = 0.001f * (float)(((long long)k * 11 + ghop * 7) % 89 - 44);
-        }
+        fill_mic_far_pattern_f(residual, far, hop, ghop, 1);
         ev.changed = hops[i].changed; ev.solid = hops[i].solid;
         al_input(&input, residual, far, &ev, hop, 1);
 
@@ -195,20 +188,8 @@ typedef struct Feed {
 } Feed;
 
 static void feed_input(const Feed *f, int samples, int n, AiaecInput *in) {
-    memset(in, 0, sizeof(*in));
-    in->samples = samples;
-#if MODEL_E2E
-    (void)n;
-    in->kind = AIAEC_INPUT_MIC_FAR;
-    in->u.mic_far.mic_in = f->mic;
-    in->u.mic_far.far_in = f->far16;
-#else
-    in->kind = AIAEC_INPUT_RESIDUAL_FAR;
-    in->u.residual_far.residual_in = f->resid;
-    in->u.residual_far.far_in = f->farf;
-    in->u.residual_far.events = f->ev;
-    in->u.residual_far.event_count = n;
-#endif
+    if (MODEL_E2E) dv_input(in, f->mic, f->far16, samples);
+    else al_input(in, f->resid, f->farf, f->ev, samples, n);
 }
 
 /* A live first block's views at 16k/256 N=1, against the exporter's literal numbers (129 bins). */

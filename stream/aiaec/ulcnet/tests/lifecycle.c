@@ -23,8 +23,6 @@ enum { NP = 4, PLANE_MAX = NP * 129, HOP = 128, BINS = 129 };
 enum { FAM_PCM = 0, FAM_FREQ_ONLY = 1, FAM_FREQ_FULL = 2 };
 enum { K_GOOD, K_UNWRITTEN, K_NAN, K_HUGE_LAST, K_HUGE_TWO, K_HUGE_EVENT, K_NAN_EVENT, K_NOT_STARTED, K_FAILED, K_ODD };
 
-static float urand(uint32_t *s) { return (float)(int)(stream_test_lcg_next(s) >> 9) / 4194304.0f - 1.0f; }
-
 typedef struct Rig {
     UlcnetStream *s;
     unsigned char *raw;   /* the pool between two canary zones */
@@ -66,12 +64,12 @@ static void make_input(Input *in, uint32_t *seed, int n) {
     int i;
     for (i = 0; i < n * BINS; ++i) {
         const int edge = i % BINS == 0 || i % BINS == BINS - 1;
-        in->er[i] = 0.2f * urand(seed) + 0.05f;
-        in->ei[i] = edge ? 0.0f : 0.2f * urand(seed);
-        in->fr[i] = 0.3f * urand(seed);
-        in->fi[i] = edge ? 0.0f : 0.3f * urand(seed);
+        in->er[i] = 0.2f * stream_test_lcg_unit(seed) + 0.05f;
+        in->ei[i] = edge ? 0.0f : 0.2f * stream_test_lcg_unit(seed);
+        in->fr[i] = 0.3f * stream_test_lcg_unit(seed);
+        in->fi[i] = edge ? 0.0f : 0.3f * stream_test_lcg_unit(seed);
     }
-    for (i = 0; i < n * HOP; ++i) { in->epcm[i] = 0.1f * urand(seed); in->fpcm[i] = 0.1f * urand(seed); }
+    for (i = 0; i < n * HOP; ++i) { in->epcm[i] = 0.1f * stream_test_lcg_unit(seed); in->fpcm[i] = 0.1f * stream_test_lcg_unit(seed); }
 }
 
 static int pre_call(Rig *r, const Input *in, const UlcnetStreamEvent *d, UlcnetHopIO *io) {
@@ -109,8 +107,6 @@ static int run_kind(UlcnetHopIO *io, int kind, int n, int event) {
     if (kind == K_NAN_EVENT) io->outputs.output[(size_t)event * bins + 4] = NAN;
     return STREAM_RUN_OK;
 }
-
-static int same(const float *a, const float *b, size_t n) { return memcmp(a, b, n * sizeof(float)) == 0; }
 
 /* ---- guards ---- */
 
@@ -193,7 +189,7 @@ static void reprime(void) {
                   "reprime: an edge hop is a BYPASS with io zeroed");
             CHECK(ulcnet_stream_state_generation(r.s) == gen + 1u, "reprime: the edge restarts the model once");
             /* no job ran: whatever status the caller reports, the hop is the error spectrum and nothing moves */
-            CHECK(ulcnet_stream_post_process_freq(r.s, statuses[i], re, im) == 1 && same(re, in.er, BINS) && same(im, in.ei, BINS) &&
+            CHECK(ulcnet_stream_post_process_freq(r.s, statuses[i], re, im) == 1 && stream_test_same_floats(re, in.er, BINS) && stream_test_same_floats(im, in.ei, BINS) &&
                   ulcnet_stream_state_generation(r.s) == gen + 1u,
                   "reprime: ai_rc %d is ignored, the hop is the error spectrum", statuses[i]);
             d.changed = 0;
@@ -201,7 +197,7 @@ static void reprime(void) {
             CHECK(ulcnet_stream_pre_process_freq(r.s, in.er, in.ei, in.fr, in.fi, &d, &io) == 1 && io.action == STREAM_WORK_SUBMIT &&
                   io.state_generation == gen + 1u, "reprime: the hop after it opens on the new generation");
             CHECK(run_kind(&io, K_GOOD, 1, 0) == STREAM_RUN_OK && ulcnet_stream_post_process_freq(r.s, STREAM_RUN_OK, re, im) == 1 &&
-                  !same(re, in.er, BINS) && ulcnet_stream_state_generation(r.s) == gen + 1u,
+                  !stream_test_same_floats(re, in.er, BINS) && ulcnet_stream_state_generation(r.s) == gen + 1u,
                   "reprime: the hop after it is enhanced");
         }
         rig_free(&r);
@@ -251,7 +247,7 @@ static void status_table(int n, int fam, const Outcome *rows, size_t count) {
             if (fam == FAM_PCM) continue;
             for (k = 0; k < n; ++k) {
                 const int is_event = bad && o->event == k;
-                const int ident = same(re + k * BINS, in.er + k * BINS, BINS) && same(im + k * BINS, in.ei + k * BINS, BINS);
+                const int ident = stream_test_same_floats(re + k * BINS, in.er + k * BINS, BINS) && stream_test_same_floats(im + k * BINS, in.ei + k * BINS, BINS);
                 const int want_ident = bad ? (o->identity || is_event) : 0;
                 if (ident != want_ident) frames_ok = 0;
             }
@@ -397,7 +393,6 @@ static void range_limits(void) {
             }
         }
 }
-
 
 /* The pool descriptor: 32 bytes, alignment 16, every field compared by init, the hash moved by the grid (D, N) and by
  * freq_only; a NULL desc, an undersized or a misaligned pool is refused. */

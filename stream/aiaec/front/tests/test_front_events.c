@@ -26,7 +26,7 @@ static int init_err(const AiaecConfig *fc) {
         CHECK(aiaec_front_init(fc, scratch, sizeof(scratch), &f) == err && f == NULL, "init accepted a config the size query refused");
         return err;
     }
-    if (posix_memalign(&pool, 16, (size_t)req.bytes) != 0) abort();
+    pool = stream_test_alloc((size_t)req.bytes, 16u, -1);
     err = aiaec_front_init(fc, pool, (size_t)req.bytes, &f);
     free(pool);
     return err;
@@ -79,7 +79,6 @@ static void test_pool_and_input_gates(void) {
     AiaecConfig fc = cfg_of(16000, 256, 256);
     StreamMemReq req;
     size_t bytes;
-    const size_t guard = 64;
     unsigned char *raw = NULL;
     unsigned char *pool;
     AiaecFront *f;
@@ -89,9 +88,8 @@ static void test_pool_and_input_gates(void) {
 
     if (aiaec_front_get_mem_size(&fc, &req) != AIAEC_OK) abort();
     bytes = (size_t)req.bytes;
-    if (posix_memalign((void **)&raw, 16, bytes + 2 * guard) != 0) abort();
-    pool = raw + guard;
-    memset(raw, 0xA5, bytes + 2 * guard);
+    pool = stream_test_guarded_pool(bytes, &raw);
+    memset(pool, 0xA5, bytes);
 
     err = aiaec_front_init(&fc, pool, bytes - 16, &f);
     CHECK(f == NULL && err == AIAEC_ERR_POOL, "undersized pool err=%d", err);
@@ -127,8 +125,7 @@ static void test_pool_and_input_gates(void) {
               in.u.residual_far.events == out.events && in.u.residual_far.event_count == 2, "fill_align_input");
     }
 
-    for (i = 0; i < (int)guard; ++i)
-        CHECK(raw[i] == 0xA5 && raw[guard + bytes + (size_t)i] == 0xA5, "pool guard byte %d overwritten", i);
+    CHECK(stream_test_guards_intact(raw, bytes), "the pool guards were overwritten");
     free(raw);
 }
 

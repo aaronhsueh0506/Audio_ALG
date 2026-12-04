@@ -13,9 +13,8 @@ int main(void) {
         { 0, AIAEC_ERR_MODEL_ID, "model NONE" },
         { 999, AIAEC_ERR_MODEL_ID, "model 999" },
     };
-    void *p;
+    void *p = stream_test_alloc(4096u, 16u, -1);
     size_t i;
-    if (posix_memalign(&p, 16, 4096) != 0) abort();
     for (i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
         AiaecConfig g;
         StreamMemReq req;

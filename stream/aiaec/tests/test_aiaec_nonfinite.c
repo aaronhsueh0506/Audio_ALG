@@ -14,12 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "aiaec.h"
 #include "aiaec_test_fixture.h"
-#include "stream_test.h"
-
-#define MODEL_E2E (AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_E2E)
-#define MODEL_HYBRID (AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_HYBRID)
 
 typedef struct Grid { int sr, fft, n; } Grid;
 /* IEEE bits of 2^112, the largest accepted |sample| of the float PCM residual and far input. */
@@ -43,7 +38,7 @@ typedef struct Inst {
 
 static size_t plane_len(const Inst *x) { return (size_t)x->n * (size_t)x->nb; }
 static int plane_count(const Inst *x) { return x->freq ? 4 : (MODEL_HYBRID ? 2 : 0); }
-static size_t this_plane_len(const Inst *x, int p) { return x->freq ? plane_len(x) : (size_t)x->hop_in * (p >= 0); }
+static size_t this_plane_len(const Inst *x) { return x->freq ? plane_len(x) : (size_t)x->hop_in; }
 
 static int inst_open(Inst *x, int sr, int fft, int n, int freq) {
     AiaecConfig cfg;
@@ -69,48 +64,36 @@ static void fill_clean(Inst *x, int blk) {
     uint32_t r = 0x9e3779b9u * (uint32_t)(blk * 8 + x->freq * 4 + 1);
     size_t i, k;
     for (i = 0; i < (size_t)x->hop_in; ++i) {
-        r = r * 1664525u + 1013904223u;
-        x->mic16[i] = (int16_t)(((int)(r >> 20) - 2048) * 4);
-        r = r * 1664525u + 1013904223u;
-        x->far16[i] = (int16_t)(((int)(r >> 20) - 2048) * 4);
+        x->mic16[i] = (int16_t)(((int)(stream_test_lcg_next(&r) >> 20) - 2048) * 4);
+        x->far16[i] = (int16_t)(((int)(stream_test_lcg_next(&r) >> 20) - 2048) * 4);
     }
     for (k = 0; k < 4; ++k)
         for (i = 0; i < 8u * 513u; ++i) {
-            r = r * 1664525u + 1013904223u;
-            x->plane[k][i] = ((float)(r >> 9) / 4194304.0f - 1.0f) * (x->freq ? 0.5f : 0.3f);
+            x->plane[k][i] = stream_test_lcg_unit(&r) * (x->freq ? 0.5f : 0.3f);
         }
     memset(x->ev, 0, sizeof(x->ev));
+}
+
+/* The instance's current buffers as the PCM family's input and as the _freq family's. */
+static void inst_input(const Inst *x, AiaecInput *in) {
+    if (MODEL_E2E) dv_input(in, x->mic16, x->far16, x->hop_in);
+    else al_input(in, x->plane[0], x->plane[1], x->ev, x->hop_in, x->n);
+}
+
+static void inst_freq_input(const Inst *x, AiaecFreqInput *fin) {
+    if (MODEL_E2E) dv_freq_input(fin, x->plane[0], x->plane[1], x->plane[2], x->plane[3], x->n);
+    else al_freq_input(fin, x->plane[0], x->plane[1], x->plane[2], x->plane[3], x->ev, x->n, x->n);
 }
 
 /* Preprocess from the instance's current buffers. */
 static int inst_pre(Inst *x, StreamWork *w) {
     if (x->freq) {
         AiaecFreqInput fin;
-        memset(&fin, 0, sizeof(fin));
-        fin.frames = x->n;
-        if (MODEL_E2E) {
-            fin.kind = AIAEC_INPUT_MIC_FAR;
-            fin.u.mic_far.mic_re = x->plane[0]; fin.u.mic_far.mic_im = x->plane[1];
-            fin.u.mic_far.far_re = x->plane[2]; fin.u.mic_far.far_im = x->plane[3];
-        } else {
-            fin.kind = AIAEC_INPUT_RESIDUAL_FAR;
-            fin.u.residual_far.err_re = x->plane[0]; fin.u.residual_far.err_im = x->plane[1];
-            fin.u.residual_far.far_re = x->plane[2]; fin.u.residual_far.far_im = x->plane[3];
-            fin.u.residual_far.events = x->ev; fin.u.residual_far.event_count = x->n;
-        }
+        inst_freq_input(x, &fin);
         return aiaec_preprocess_freq(x->fc, &fin, w);
     } else {
         AiaecInput in;
-        memset(&in, 0, sizeof(in));
-        in.samples = x->hop_in;
-        if (MODEL_E2E) {
-            in.kind = AIAEC_INPUT_MIC_FAR;
-            in.u.mic_far.mic_in = x->mic16; in.u.mic_far.far_in = x->far16;
-        } else {
-            in.kind = AIAEC_INPUT_RESIDUAL_FAR;
-            in.u.residual_far.residual_in = x->plane[0]; in.u.residual_far.far_in = x->plane[1];
-            in.u.residual_far.events = x->ev; in.u.residual_far.event_count = x->n;
-        }
+        inst_input(x, &in);
         return aiaec_preprocess(x->pcm, &in, w);
     }
 }
@@ -125,36 +108,27 @@ static int inst_post(Inst *x, int status, Out *o) {
 /* The accelerator stand-in: identity CCM taps for DeepVQE-S, a fixed finite mask for Align-ULCNet. */
 static void run_accel(const StreamWork *w, int n) {
     float *d = w->outputs[0].data;
-    size_t i, b, f;
+    size_t i;
     if (w->action != STREAM_WORK_SUBMIT) return;
     if (MODEL_E2E) {
-        const size_t tapn = 9, bins = w->outputs[0].elements / (tapn * 2u * (size_t)n);
-        memset(d, 0, w->outputs[0].elements * sizeof(float));
-        for (f = 0; f < (size_t)n; ++f)
-            for (b = 0; b < bins; ++b) d[(f * bins + b) * tapn * 2u + 1u * 2u] = 1.0f;
+        fill_identity_taps(d, w->outputs[0].elements, n);
     } else {
         for (i = 0; i < w->outputs[0].elements; ++i) d[i] = i < w->outputs[0].elements / 2u ? 0.7f : 0.1f;
     }
 }
 
-static int all_finite(const float *p, size_t n) {
-    size_t i;
-    for (i = 0; i < n; ++i) if (!isfinite(p[i])) return 0;
-    return 1;
-}
-
 static int out_finite(const Inst *x, const Out *o) {
-    return x->freq ? all_finite(o->re, plane_len(x)) && all_finite(o->im, plane_len(x)) : 1;
+    return x->freq ? stream_test_all_finite(o->re, plane_len(x)) && stream_test_all_finite(o->im, plane_len(x)) : 1;
 }
 
 static int work_finite(const StreamWork *w) {
     int i;
-    for (i = 0; i < w->input_count; ++i) if (!all_finite(w->inputs[i].data, w->inputs[i].elements)) return 0;
+    for (i = 0; i < w->input_count; ++i) if (!stream_test_all_finite(w->inputs[i].data, w->inputs[i].elements)) return 0;
     return 1;
 }
 
 /* ---- limit ---- */
-typedef enum { PAT_POS_ALL, PAT_NEG_ALL, PAT_ALT, PAT_ONE_POS, PAT_ONE_NEG, PAT_COS_DC, PAT_COS_MID, PAT_COS_NYQ } Pattern;
+typedef enum { PAT_POS_ALL, PAT_NEG_ALL, PAT_ALT, PAT_ONE_POS, PAT_ONE_NEG, PAT_COS_MID, PAT_COS_NYQ } Pattern;
 
 /* The largest accepted magnitude of the instance's input: FLT_MAX for spectra, 2^112 for Align-ULCNet float PCM. */
 static float limit_mag(const Inst *x) {
@@ -171,7 +145,7 @@ static void fill_limit(Inst *x, Pattern pat, int only) {
     int p;
     size_t i;
     for (p = 0; p < plane_count(x); ++p) {
-        const size_t len = this_plane_len(x, p);
+        const size_t len = this_plane_len(x);
         for (i = 0; i < len; ++i) {
             const float m = limit_mag(x);
             const double ph = 6.283185307179586 * (double)i / (double)x->fft;
@@ -182,7 +156,6 @@ static void fill_limit(Inst *x, Pattern pat, int only) {
             case PAT_ALT: v = ((i + (size_t)p) & 1u) ? -m : m; break;
             case PAT_ONE_POS: v = p == only ? m : x->plane[p][i]; break;
             case PAT_ONE_NEG: v = p == only ? -m : x->plane[p][i]; break;
-            case PAT_COS_DC: v = m; break;
             case PAT_COS_MID: v = cos(ph * (double)(x->fft / 4)) >= 0.0 ? m : -m; break;
             case PAT_COS_NYQ: v = cos(ph * (double)(x->fft / 2)) >= 0.0 ? m : -m; break;
             }
@@ -204,7 +177,7 @@ static int test_limit(void) {
                     StreamWork w;
                     int rc;
                     if (!fam && only >= 2) continue;
-                    if (fam && pat >= PAT_COS_DC) continue;   /* the sign patterns exist for the PCM input only */
+                    if (fam && pat >= PAT_COS_MID) continue;   /* the sign patterns exist for the PCM input only */
                     if (inst_open(&x, GRIDS[g].sr, GRIDS[g].fft, GRIDS[g].n, fam) != 0) return 1;
                     fill_clean(&x, 0);
                     fill_limit(&x, (Pattern)pat, only);
@@ -308,7 +281,7 @@ static int run_trace(int sr, int fft, int n, int fam, int bad_plane, int idx_las
 
         fill_clean(&x, blk);
         if (blk == BAD_AT && bad_plane >= 0) {
-            const size_t len = this_plane_len(&x, bad_plane);
+            const size_t len = this_plane_len(&x);
             float keep[8 * 513];
             const size_t at = idx_last ? len - 1u : 0u;
             Out scratch;
@@ -395,17 +368,13 @@ static int test_order(void) {
     Inst x;
     StreamWork w;
     const int fam = MODEL_HYBRID ? 0 : 1;
-    int bad = 0;
 
     if (inst_open(&x, 16000, 256, 1, fam) != 0) return 1;
     fill_clean(&x, 0);
     x.plane[0][0] = NAN;
-    if (MODEL_HYBRID && !fam) {
+    if (!fam) {
         AiaecInput in;
-        memset(&in, 0, sizeof(in));
-        in.kind = AIAEC_INPUT_RESIDUAL_FAR; in.samples = x.hop_in;
-        in.u.residual_far.residual_in = x.plane[0]; in.u.residual_far.far_in = x.plane[1];
-        in.u.residual_far.events = x.ev; in.u.residual_far.event_count = x.n;
+        inst_input(&x, &in);
         in.kind = AIAEC_INPUT_MIC_FAR;
         CHECK(aiaec_preprocess(x.pcm, &in, &w) == AIAEC_ERR_INPUT_KIND, "order: wrong kind with a NaN plane is not INPUT_KIND");
         in.kind = AIAEC_INPUT_RESIDUAL_FAR; in.samples = x.hop_in + 1;
@@ -426,18 +395,7 @@ static int test_order(void) {
         CHECK(aiaec_postprocess(x.pcm, STREAM_RUN_OK, out.pcm) == AIAEC_OK, "order: the open block did not close");
     } else {
         AiaecFreqInput fin;
-        memset(&fin, 0, sizeof(fin));
-        fin.frames = x.n;
-        if (MODEL_E2E) {
-            fin.kind = AIAEC_INPUT_MIC_FAR;
-            fin.u.mic_far.mic_re = x.plane[0]; fin.u.mic_far.mic_im = x.plane[1];
-            fin.u.mic_far.far_re = x.plane[2]; fin.u.mic_far.far_im = x.plane[3];
-        } else {
-            fin.kind = AIAEC_INPUT_RESIDUAL_FAR;
-            fin.u.residual_far.err_re = x.plane[0]; fin.u.residual_far.err_im = x.plane[1];
-            fin.u.residual_far.far_re = x.plane[2]; fin.u.residual_far.far_im = x.plane[3];
-            fin.u.residual_far.events = x.ev; fin.u.residual_far.event_count = x.n;
-        }
+        inst_freq_input(&x, &fin);
         fin.kind = MODEL_E2E ? AIAEC_INPUT_RESIDUAL_FAR : AIAEC_INPUT_MIC_FAR;
         CHECK(aiaec_preprocess_freq(x.fc, &fin, &w) == AIAEC_ERR_INPUT_KIND, "order: wrong kind with a NaN plane is not INPUT_KIND");
         fin.kind = MODEL_E2E ? AIAEC_INPUT_MIC_FAR : AIAEC_INPUT_RESIDUAL_FAR; fin.frames = x.n + 1;
@@ -459,7 +417,7 @@ static int test_order(void) {
     CHECK(AIAEC_ERR_NONFINITE_INPUT == -10, "AIAEC_ERR_NONFINITE_INPUT is %d, want -10", (int)AIAEC_ERR_NONFINITE_INPUT);
     inst_close(&x);
     printf("test_order: kind, size and NULL gates come first; a bad input while a block is open is a sequence error\n");
-    return bad;
+    return 0;
 }
 
 int main(void) {

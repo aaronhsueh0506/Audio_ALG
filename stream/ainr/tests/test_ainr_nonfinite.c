@@ -21,20 +21,11 @@
 #define BLOCKS    10
 #define BAD_BLOCK 3
 
-static int all_finite(const float *p, size_t n) {
-    size_t i;
-    for (i = 0; i < n; ++i) if (!isfinite(p[i])) return 0;
-    return 1;
-}
-
 /* Deterministic audio-scale spectrum values, different for every (block, array, element). */
 static void gen_block(float *buf, size_t n, int block, int array) {
     uint32_t x = 0x9e3779b9u * (uint32_t)(block * 4 + array + 1);
     size_t i;
-    for (i = 0; i < n; ++i) {
-        x = x * 1664525u + 1013904223u;
-        buf[i] = ((float)(x >> 9) / 4194304.0f - 1.0f) * 0.5f;
-    }
+    for (i = 0; i < n; ++i) buf[i] = stream_test_lcg_unit(&x) * 0.5f;
 }
 
 static void fill_heads(StreamWork *io, int blk) {
@@ -143,7 +134,7 @@ static int run_stream(const AinrConfig *cfg, const ErbTables *erb, int n, int n_
             }
             REQUIRE(rc == AINR_OK, "%s [%s]: block %d preprocess rc=%d", label, inj_name(inj), blk, rc);
             for (o = 0; o < io.input_count; ++o) {
-                REQUIRE(all_finite(io.inputs[o].data, io.inputs[o].elements),
+                REQUIRE(stream_test_all_finite(io.inputs[o].data, io.inputs[o].elements),
                         "%s [%s]: block %d input window %d is not finite",
                             label, inj_name(inj), blk, o);
                 trace_add(t, io.inputs[o].data, io.inputs[o].elements);
@@ -151,7 +142,7 @@ static int run_stream(const AinrConfig *cfg, const ErbTables *erb, int n, int n_
             fill_heads(&io, blk);
             REQUIRE(ainr_postprocess_freq(ctx, 0, out_re, out_im) == AINR_OK,
                     "%s [%s]: block %d postprocess failed", label, inj_name(inj), blk);
-            REQUIRE(all_finite(out_re, blk_n) && all_finite(out_im, blk_n),
+            REQUIRE(stream_test_all_finite(out_re, blk_n) && stream_test_all_finite(out_im, blk_n),
                     "%s [%s]: block %d delivered a non-finite spectrum",
                     label, inj_name(inj), blk);
             trace_add(t, out_re, blk_n);
@@ -167,7 +158,7 @@ static int run_stream(const AinrConfig *cfg, const ErbTables *erb, int n, int n_
 
 static int traces_equal(const Trace *x, const Trace *y) {
     return x->blocks == y->blocks && x->len == y->len &&
-           memcmp(x->buf, y->buf, x->len * sizeof(float)) == 0 &&
+           stream_test_same_floats(x->buf, y->buf, x->len) &&
            memcmp(x->gens, y->gens, (size_t)x->blocks * sizeof(unsigned int)) == 0;
 }
 
@@ -252,12 +243,12 @@ static int test_boundary(int sr, int fft, int n_erb, const char *label) {
     for (a = 0; a < 4; ++a) x[a][bin] = (a & 1) ? -edge : edge;
     REQUIRE(ainr_preprocess_freq(ctx, x[0], x[1], x[2], x[3], &io) == AINR_OK, "%s: a bin at the limit was refused", label);
     for (o = 0; o < io.input_count; ++o)
-        if (!all_finite(io.inputs[o].data, io.inputs[o].elements)) {
+        if (!stream_test_all_finite(io.inputs[o].data, io.inputs[o].elements)) {
             CHECK(0, "%s: window %d not finite at the limit", label, o); bad = 1;
         }
     fill_heads(&io, 0);
     if (ainr_postprocess_freq(ctx, 0, out_re, out_im) != AINR_OK ||
-        !all_finite(out_re, (size_t)n_bins) || !all_finite(out_im, (size_t)n_bins)) {
+        !stream_test_all_finite(out_re, (size_t)n_bins) || !stream_test_all_finite(out_im, (size_t)n_bins)) {
         CHECK(0, "%s: postprocess at the limit failed or delivered a non-finite spectrum", label); bad = 1;
     }
     for (i = 0; i < 4; ++i) free(x[i]);
@@ -335,8 +326,8 @@ static int test_stream_guard(const char *label) {
                 tl[w] += io.inputs.erb_elements;
                 memcpy(tr[w] + tl[w], io.inputs.spec, io.inputs.spec_elements * sizeof(float));
                 tl[w] += io.inputs.spec_elements;
-                if (!all_finite(io.inputs.erb, io.inputs.erb_elements) ||
-                    !all_finite(io.inputs.spec, io.inputs.spec_elements)) {
+                if (!stream_test_all_finite(io.inputs.erb, io.inputs.erb_elements) ||
+                    !stream_test_all_finite(io.inputs.spec, io.inputs.spec_elements)) {
                     CHECK(0, "%s: block %d window not finite (stream %d)", label, blk, w);
                     bad = 1;
                 }
@@ -351,7 +342,7 @@ static int test_stream_guard(const char *label) {
             memcpy(tr[w] + tl[w], out_im, nb * sizeof(float)); tl[w] += nb;
         }
     }
-    if (tl[0] != tl[1] || memcmp(tr[0], tr[1], tl[0] * sizeof(float)) != 0) {
+    if (tl[0] != tl[1] || !stream_test_same_floats(tr[0], tr[1], tl[0])) {
         CHECK(0, "%s: refused offers changed the stream's later windows/outputs", label);
         bad = 1;
     } else if (!bad) {

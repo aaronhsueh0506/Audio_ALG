@@ -59,17 +59,12 @@ static void heads(const DFN2HopIO *io, const DFN2Grid *g, int kind) {
 
 /* Builds the rig of row r (a PCM context unless freq_only). 1 when the row has no such grid for this model. */
 static int rig_make(Rig *c, const Row *r, int freq_only, const float *fwd, const float *inv) {
-    DFN2GridSpec spec;
     DFN2StreamConfig cfg;
     StreamPoolDesc desc;
-    memset(&spec, 0, sizeof spec);
-    spec.sample_rate = r->sr; spec.n_fft = r->fft; spec.n_erb = r->n_erb; spec.df_bins = 96;
-    dfn2_test_spec_model(&spec, r->D);
 #if DFN2_TEST_MASK_ONLY
     if (r->D) return 1;
 #endif
-    spec.mask_lookahead = r->L; spec.frames_per_call = r->N;
-    if (dfn2_grid_make(&spec, &c->g) != DFN2_GRID_OK) { fprintf(stderr, "grid\n"); exit(2); }
+    dfn2_test_grid(&c->g, r->sr, r->fft, r->n_erb, r->L, r->D, r->N);
     memset(&cfg, 0, sizeof cfg);
     cfg.grid = c->g; cfg.freq_only = freq_only; cfg.erb_fwd = fwd; cfg.erb_inv = inv;
     if (dfn2_stream_get_mem_size(&cfg, &desc) != 0) exit(2);
@@ -84,6 +79,11 @@ static int rig_make(Rig *c, const Row *r, int freq_only, const float *fwd, const
 static void rig_free(Rig *c) { free(c->x); free(c->pool); }
 
 static float *ew(Rig *c, int k) { return c->x + c->plane * (size_t)k; }   /* 0 est re, 1 est im, 2 app re, 3 app im, 4 out re, 5 out im */
+
+/* 1 when both rigs' output planes (out re, out im) are bit for bit equal. */
+static int same_out(Rig *a, Rig *b) {
+    return stream_test_same_floats(ew(a, 4), ew(b, 4), a->plane) && stream_test_same_floats(ew(a, 5), ew(b, 5), a->plane);
+}
 
 static void fill(Rig *c, int hop) {
     size_t i;
@@ -157,7 +157,7 @@ static void refusals(const Row *r, const float *fwd, const float *inv) {
     for (k = 0; k < sizeof kinds / sizeof kinds[0]; ++k) {
         Rig a, b;
         if (rig_make(&a, r, 1, fwd, inv)) return;
-        if (rig_make(&b, r, 1, fwd, inv)) return;
+        if (rig_make(&b, r, 1, fwd, inv)) { rig_free(&a); return; }
         warm = r->L + 2;
         for (h = 0; h < warm; ++h) CHECK(hop(&a, h, 0, STREAM_RUN_OK, NULL) >= 0 && hop(&b, h, 0, STREAM_RUN_OK, NULL) >= 0, "warm hop %d", h);
         {
@@ -169,8 +169,7 @@ static void refusals(const Row *r, const float *fwd, const float *inv) {
             CHECK(dfn2_stream_state_generation(a.s) == ga + 1u, "L=%d N=%d kind %d: generation %u -> %u, want +1", r->L, r->N, kinds[k],
                   ga, dfn2_stream_state_generation(a.s));
             CHECK(dfn2_stream_state_generation(b.s) == gb, "NOT_STARTED moved the generation");
-            CHECK(memcmp(ew(&a, 4), ew(&b, 4), a.plane * sizeof(float)) == 0 && memcmp(ew(&a, 5), ew(&b, 5), a.plane * sizeof(float)) == 0,
-                  "L=%d D=%d N=%d kind %d: the refused call is not the identity", r->L, r->D, r->N, kinds[k]);
+            CHECK(same_out(&a, &b), "L=%d D=%d N=%d kind %d: the refused call is not the identity", r->L, r->D, r->N, kinds[k]);
             /* the refused heads were never read: both streams produce the same call afterwards */
             va = hop(&a, warm + 1, 0, STREAM_RUN_OK, NULL);
             vb = hop(&b, warm + 1, 0, STREAM_RUN_OK, NULL);
@@ -191,7 +190,7 @@ static void range_refusal(const Row *r, const float *fwd, const float *inv) {
                 Rig a, b;
                 DFN2HopIO io;
                 if (rig_make(&a, r, 1, fwd, inv)) return;
-                rig_make(&b, r, 1, fwd, inv);
+                if (rig_make(&b, r, 1, fwd, inv)) { rig_free(&a); return; }
                 for (h = 0; h < r->L + 2; ++h) CHECK(hop(&a, h, 0, STREAM_RUN_OK, NULL) >= 0 && hop(&b, h, 0, STREAM_RUN_OK, NULL) >= 0, "warm hop %d", h);
                 {
                     const unsigned ga = dfn2_stream_state_generation(a.s);
@@ -201,8 +200,7 @@ static void range_refusal(const Row *r, const float *fwd, const float *inv) {
                     CHECK(dfn2_stream_state_generation(a.s) == ga, "N=%d: a refused bin moved the generation", r->N);
                     CHECK(post(&a, STREAM_RUN_OK) == STREAM_ERR_CONTRACT, "N=%d: a call is open after a refused bin", r->N);
                     CHECK(hop(&a, 91, 0, STREAM_RUN_OK, NULL) == hop(&b, 91, 0, STREAM_RUN_OK, NULL) &&
-                          memcmp(ew(&a, 4), ew(&b, 4), a.plane * sizeof(float)) == 0 && memcmp(ew(&a, 5), ew(&b, 5), a.plane * sizeof(float)) == 0,
-                          "N=%d plane %d: the call after a refused bin differs", r->N, plane);
+                          same_out(&a, &b), "N=%d plane %d: the call after a refused bin differs", r->N, plane);
                 }
                 rig_free(&a); rig_free(&b);
             }
@@ -400,40 +398,34 @@ static int variant_cfg(DFN2StreamConfig *cfg, const Row *r, int which, float *fw
     if (which == V_FRAMES) spec.frames_per_call = r->N + 1;
     memset(cfg, 0, sizeof *cfg);
     if (dfn2_grid_make(&spec, &cfg->grid) != DFN2_GRID_OK) return -1;
-    {   /* tables of the variant's own size: a partition of unity */
-        const int nb = cfg->grid.n_bins, ne = cfg->grid.n_erb;
-        size_t k;
-        for (k = 0; k < (size_t)nb * (size_t)ne; ++k) fwd[k] = (float)(k % 17) * 0.01f;
-        erb_fixture_split_inv(inv, nb, ne, 1);
-    }
+    erb_fixture_pattern(fwd, inv, cfg->grid.n_bins, cfg->grid.n_erb);   /* tables of the variant's own size */
     cfg->freq_only = 1; cfg->erb_fwd = fwd; cfg->erb_inv = inv;
     return 0;
 }
 
 static void grid_identity(const Row *r) {
-    static float fwd[600 * 64], inv[600 * 64];
-    DFN2StreamConfig base, cfg[N_VARIANTS];
+    static float fwd[600 * 64], inv[600 * 64], vf[600 * 64], vi[600 * 64];
+    DFN2StreamConfig base, own;
     StreamPoolDesc rb, rv[N_VARIANTS], forged;
-    void *pool = NULL;
-    unsigned char *before = NULL;
+    void *pool;
+    unsigned char *before;
     size_t most;
     int v, w, have[N_VARIANTS];
     if (variant_cfg(&base, r, -1, fwd, inv) != 0) { CHECK(0, "variant base"); return; }
     CHECK(dfn2_stream_get_mem_size(&base, &rb) == 0, "grid identity: base sizing");
     most = (size_t)rb.bytes;
-    for (v = 0; v < N_VARIANTS; ++v) {
-        static float vf[600 * 64], vi[600 * 64];
-        have[v] = variant_cfg(&cfg[v], r, v, vf, vi) == 0 && memcmp(&cfg[v].grid, &base.grid, sizeof base.grid) != 0 &&
-                  dfn2_stream_get_mem_size(&cfg[v], &rv[v]) == 0;
+    for (v = 0; v < N_VARIANTS; ++v) {   /* sizing does not read the tables, so the variants share one table set */
+        have[v] = variant_cfg(&own, r, v, vf, vi) == 0 && memcmp(&own.grid, &base.grid, sizeof base.grid) != 0 &&
+                  dfn2_stream_get_mem_size(&own, &rv[v]) == 0;
         if (!have[v]) continue;
         CHECK(rv[v].build_flags_hash != rb.build_flags_hash, "grid identity: variant %d has the base's hash", v);
         for (w = 0; w < v; ++w) CHECK(!have[w] || rv[v].build_flags_hash != rv[w].build_flags_hash, "grid identity: variants %d and %d share a hash", v, w);
         if ((size_t)rv[v].bytes > most) most = (size_t)rv[v].bytes;
     }
-    if (posix_memalign(&pool, 16, most) != 0 || !(before = (unsigned char *)malloc(most))) exit(2);
+    pool = stream_test_alloc(most, 16u, -1);
+    before = (unsigned char *)malloc(most);
+    if (!before) exit(2);
     for (v = 0; v < N_VARIANTS; ++v) {
-        static float vf[600 * 64], vi[600 * 64];
-        DFN2StreamConfig own;
         if (!have[v] || variant_cfg(&own, r, v, vf, vi) != 0) continue;
         CHECK(dfn2_stream_init(&own, pool, most, &rv[v]) != NULL, "grid identity: variant %d refused for its own grid", v);
         memcpy(before, pool, most);
@@ -456,9 +448,7 @@ int main(void) {
         const int nb = r->fft / 2 + 1;
         float *fwd = (float *)malloc((size_t)nb * (size_t)r->n_erb * sizeof(float));
         float *inv = (float *)malloc((size_t)nb * (size_t)r->n_erb * sizeof(float));
-        size_t k;
-        for (k = 0; k < (size_t)nb * (size_t)r->n_erb; ++k) fwd[k] = (float)(k % 17) * 0.01f;
-        erb_fixture_split_inv(inv, nb, r->n_erb, 1);
+        erb_fixture_pattern(fwd, inv, nb, r->n_erb);
         guards(r, fwd, inv);
         refusals(r, fwd, inv);
         range_refusal(r, fwd, inv);

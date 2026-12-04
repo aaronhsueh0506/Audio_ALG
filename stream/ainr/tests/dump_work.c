@@ -33,7 +33,7 @@ int main(int argc, char **argv) {
     StreamMemReq req;
     AinrCtx *pcm = NULL;
     AinrFreqCtx *freq = NULL;
-    void *pool = NULL;
+    void *pool = NULL, *ctx = NULL;
     int16_t *pcm_in = NULL, *pcm_out = NULL;
     float *zeros = NULL;
     ErbTables erb = { NULL, NULL };
@@ -44,15 +44,16 @@ int main(int argc, char **argv) {
     family = argc == 5 ? atoi(argv[4]) : 0;
     if (family != 0 && family != 1) return 2;
 
-    rc = family == 0 ? ainr_get_mem_size(&cfg, &req) : ainr_get_mem_size_freq(&cfg, &req);
+    rc = ainr_family_get_size((AinrFamily)family, &cfg, &req);
     if (rc == AINR_OK) {
         hop = cfg.fft / 2;
         bins = hop + 1;
         n_erb = cfg.sr == 16000 ? 24 : cfg.sr == 32000 ? 28 : 32;
         erb = erb_tables(bins, n_erb, ERB_BAND0);
-        if (posix_memalign(&pool, (size_t)req.alignment, (size_t)req.bytes) != 0 || !pool) return 2;
-        rc = family == 0 ? ainr_init_t(&cfg, &erb, pool, (size_t)req.bytes, &pcm)
-                         : ainr_init_freq_t(&cfg, &erb, pool, (size_t)req.bytes, &freq);
+        pool = alloc_aligned((size_t)req.bytes, req.alignment);
+        rc = ainr_family_init((AinrFamily)family, &cfg, &erb, pool, (size_t)req.bytes, &ctx);
+        pcm = family == 0 ? (AinrCtx *)ctx : NULL;
+        freq = family == 1 ? (AinrFreqCtx *)ctx : NULL;
     }
     if (rc == AINR_OK) {
         pcm_in = (int16_t *)calloc((size_t)cfg.hop_in, sizeof(int16_t));

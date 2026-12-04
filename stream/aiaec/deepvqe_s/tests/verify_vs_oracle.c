@@ -16,6 +16,7 @@
 #include "fft_wrapper.h"
 #include "audio_stft.h"
 #include "stream_run.h"
+#include "stream_test.h"
 #include "tests/s16_oracle.h"
 
 /* DEEPVQE_TIME_ORDER comes from deepvqe_process.h. */
@@ -174,10 +175,6 @@ typedef struct Stats {
     long long passthrough_violations, generation_trace_wrong;
 } Stats;
 
-static int cmp_floats_exact(const float *a, const float *b, size_t n) {
-    return memcmp(a, b, n * sizeof(float)) == 0;
-}
-
 static int run_matrix(int inject_shift) {
     DeepVqeGridSpec spec;
     DeepVqeGrid grid;
@@ -249,8 +246,8 @@ static int run_matrix(int inject_shift) {
             }
             if (pre_rc_a == 1 && pre_rc_b == 1) {
                 if (in_a.spectrum_ri_elements != io_b.inputs.spectrum_ri_elements ||
-                    !cmp_floats_exact(in_a.mic, io_b.inputs.mic, in_a.spectrum_ri_elements) ||
-                    !cmp_floats_exact(in_a.far, io_b.inputs.far, in_a.spectrum_ri_elements)) {
+                    !stream_test_same_floats(in_a.mic, io_b.inputs.mic, in_a.spectrum_ri_elements) ||
+                    !stream_test_same_floats(in_a.far, io_b.inputs.far, in_a.spectrum_ri_elements)) {
                     fprintf(stderr, "hop %lld: feature (mic/far spectrum) mismatch A vs B\n", ghop);
                     st.feat_mismatches++;
                 }
@@ -426,5 +423,9 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    return (run_matrix(0) ? 1 : 0) | run_fail_closed_oracle(0) | run_fail_closed_oracle(1) | run_fail_closed_oracle(2);
+    CHECK(run_matrix(0) == 0, "the stream differs from the oracle");
+    CHECK(run_fail_closed_oracle(0) == 0, "fail-closed oracle (run status only) deviates");
+    CHECK(run_fail_closed_oracle(1) == 0, "fail-closed oracle (non-finite taps) deviates");
+    CHECK(run_fail_closed_oracle(2) == 0, "fail-closed oracle (both) deviates");
+    return stream_test_summary("verify_vs_oracle", NULL, NULL);
 }

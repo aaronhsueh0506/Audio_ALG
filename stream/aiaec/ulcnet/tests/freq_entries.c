@@ -19,16 +19,12 @@ enum { BINS_MAX = 513, EXTRA = 64 };
 static UlcnetGrid g_grid;
 #define BINS (g_grid.n_bins)
 
-static float urand(uint32_t *s) { return (float)(int)(stream_test_lcg_next(s) >> 9) / 4194304.0f - 1.0f; }
-
 static void *pool_of(size_t bytes, int fill) {
     void *p = NULL;
     if (posix_memalign(&p, 16, bytes ? bytes : 16) != 0) return NULL;
     memset(p, fill, bytes);
     return p;
 }
-
-static int same_bits(const float *a, const float *b, size_t n) { return memcmp(a, b, n * sizeof(float)) == 0; }
 
 /* ---- the graph's arithmetic, written again ---- */
 
@@ -135,8 +131,8 @@ static void fill_spectra(uint32_t *seed, int h, float *er, float *ei, float *fr,
     const float level = (h % 31 == 7) ? 4.0f : (h % 9 == 0) ? 1e-4f : 0.2f;
     int k;
     for (k = 0; k < BINS; ++k) {
-        er[k] = level * urand(seed); ei[k] = (k == 0 || k == BINS - 1) ? 0.0f : level * urand(seed);
-        fr[k] = 0.3f * urand(seed);  fi[k] = (k == 0 || k == BINS - 1) ? 0.0f : 0.3f * urand(seed);
+        er[k] = level * stream_test_lcg_unit(seed); ei[k] = (k == 0 || k == BINS - 1) ? 0.0f : level * stream_test_lcg_unit(seed);
+        fr[k] = 0.3f * stream_test_lcg_unit(seed);  fi[k] = (k == 0 || k == BINS - 1) ? 0.0f : 0.3f * stream_test_lcg_unit(seed);
     }
 }
 
@@ -225,8 +221,8 @@ static int run_hops(Rig *r, const Sched *sc, int n, int kind, int period, int na
             for (k = 0; ok && k < 2 * BINS; ++k) ok = isnan(io.outputs.output[k]);
             if (ok) {
                 front_end_of(er, ei, fr, fi, emag, fmag, ecos, esin);
-                ok = same_bits(io.inputs.error_mag, emag, (size_t)BINS) && same_bits(io.inputs.far_mag, fmag, (size_t)BINS) &&
-                     same_bits(io.inputs.error_cos, ecos, (size_t)BINS) && same_bits(io.inputs.error_sin, esin, (size_t)BINS);
+                ok = stream_test_same_floats(io.inputs.error_mag, emag, (size_t)BINS) && stream_test_same_floats(io.inputs.far_mag, fmag, (size_t)BINS) &&
+                     stream_test_same_floats(io.inputs.error_cos, ecos, (size_t)BINS) && stream_test_same_floats(io.inputs.error_sin, esin, (size_t)BINS);
             }
             if (!ok) t->bad_io++;
             run_kind = kind_of_call(kind, period, r->fake.calls);
@@ -246,12 +242,12 @@ static int run_hops(Rig *r, const Sched *sc, int n, int kind, int period, int na
         else identity = 0;
         if (refused) { t->refused++; t->generation++; }
         if (identity) {
-            if (!same_bits(re, er, (size_t)BINS) || !same_bits(im, ei, (size_t)BINS)) t->bad_identity++;
+            if (!stream_test_same_floats(re, er, (size_t)BINS) || !stream_test_same_floats(im, ei, (size_t)BINS)) t->bad_identity++;
         } else {
             enhanced_of(er, ei, r->fake.mask, want_re, want_im);
             t->enhanced++;
-            if (!same_bits(re, want_re, (size_t)BINS) || !same_bits(im, want_im, (size_t)BINS) ||
-                (same_bits(re, er, (size_t)BINS) && same_bits(im, ei, (size_t)BINS)))
+            if (!stream_test_same_floats(re, want_re, (size_t)BINS) || !stream_test_same_floats(im, want_im, (size_t)BINS) ||
+                (stream_test_same_floats(re, er, (size_t)BINS) && stream_test_same_floats(im, ei, (size_t)BINS)))
                 t->bad_enhanced++;
         }
         if (ulcnet_stream_state_generation(r->s) != GEN0 + t->generation) t->bad_generation++;
@@ -370,7 +366,7 @@ static void row_sequence(void) {
 
     memcpy(before, r.pool, r.bytes);
     CHECK(ulcnet_stream_post_process_freq(r.s, 0, re, im) == STREAM_ERR_CONTRACT, "sequence: post before any pre is refused");
-    CHECK(same_bits(re, keep, (size_t)BINS), "sequence: a refused post writes nothing");
+    CHECK(stream_test_same_floats(re, keep, (size_t)BINS), "sequence: a refused post writes nothing");
     CHECK(ulcnet_stream_pre_process_freq(NULL, er, ei, fr, fi, ev(0, 0), &io) == STREAM_ERR_CONTRACT &&
           ulcnet_stream_pre_process_freq(r.s, NULL, ei, fr, fi, ev(0, 0), &io) == STREAM_ERR_CONTRACT &&
           ulcnet_stream_pre_process_freq(r.s, er, NULL, fr, fi, ev(0, 0), &io) == STREAM_ERR_CONTRACT &&
@@ -393,17 +389,17 @@ static void row_sequence(void) {
     CHECK(memcmp(before, r.pool, r.bytes) == 0, "sequence: those refusals leave the open hop as it was");
     CHECK(fake_run(&r.fake, K_PLAIN, &io.inputs, &io.outputs) == 0 && ulcnet_stream_post_process_freq(r.s, 0, re, im) == 1,
           "sequence: the open hop still closes");
-    CHECK(!same_bits(re, er, (size_t)BINS), "sequence: and it is the accepted frame");
+    CHECK(!stream_test_same_floats(re, er, (size_t)BINS), "sequence: and it is the accepted frame");
     CHECK(ulcnet_stream_post_process_freq(r.s, 0, re, im) == STREAM_ERR_CONTRACT, "sequence: a second post in the same hop is refused");
 
     /* a hop closed without a run is the error spectrum and leaves the stream usable */
     CHECK(ulcnet_stream_pre_process_freq(r.s, er, ei, fr, fi, ev(0, 0), &io) == 1 &&
-          ulcnet_stream_post_process_freq(r.s, STREAM_RUN_NOT_STARTED, re, im) == 1 && same_bits(re, er, (size_t)BINS) &&
-          same_bits(im, ei, (size_t)BINS) && ulcnet_stream_state_generation(r.s) == GEN0,
+          ulcnet_stream_post_process_freq(r.s, STREAM_RUN_NOT_STARTED, re, im) == 1 && stream_test_same_floats(re, er, (size_t)BINS) &&
+          stream_test_same_floats(im, ei, (size_t)BINS) && ulcnet_stream_state_generation(r.s) == GEN0,
           "sequence: a hop closed as a run that never started is the error spectrum; the generation stays");
     CHECK(ulcnet_stream_pre_process_freq(r.s, er, ei, fr, fi, ev(0, 0), &io) == 1 &&
-          ulcnet_stream_post_process_freq(r.s, 7, re, im) == 1 && same_bits(re, er, (size_t)BINS) &&
-          same_bits(im, ei, (size_t)BINS) && ulcnet_stream_state_generation(r.s) == GEN0 + 1u,
+          ulcnet_stream_post_process_freq(r.s, 7, re, im) == 1 && stream_test_same_floats(re, er, (size_t)BINS) &&
+          stream_test_same_floats(im, ei, (size_t)BINS) && ulcnet_stream_state_generation(r.s) == GEN0 + 1u,
           "sequence: a hop closed as a failed run (any other status) is the error spectrum; the generation advances");
     CHECK(rig_guard_intact(&r), "sequence: nothing is written past the pool");
     free(before);

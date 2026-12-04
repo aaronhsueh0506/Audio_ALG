@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "aiaec_test_fixture.h"
+#include "align_edge.h"
 
 #define NINPUTS (MODEL_E2E ? 2 : 4)
 
@@ -33,11 +34,13 @@ static int test_equivalence(int fft, int n, const Ev *sched, int blocks) {
     float *hopf = calloc((size_t)hop, sizeof(float)), *hopg = calloc((size_t)hop, sizeof(float));
     int16_t *p_blk = calloc((size_t)hop_in, sizeof(int16_t));
     int16_t *p_freq = calloc((size_t)hop_in, sizeof(int16_t));
+#if MODEL_HYBRID
     AiaecAlignEvent ev[8];
-    int b, k, bad = 0, had_hop = 0, prev_solid = 0, edges = 0, fails = 0;
+    EdgeRule rule = { 0, 0 };
+#endif
+    int b, k, bad = 0, edges = 0, fails = 0;
     long long ghop = 0;
 
-    (void)ev; (void)had_hop; (void)prev_solid;
     if (pair_make(&t, &cfg) != 0) return 1;
     frame_make(&ist_f, fft, 0, 1);
     frame_make(&an_a, fft, 1, 0); frame_make(&an_b, fft, 1, 0);
@@ -50,35 +53,20 @@ static int test_equivalence(int fft, int n, const Ev *sched, int blocks) {
         int fail = MODEL_E2E ? (b == 3) : e->fail;
         int edge = 0;
 
-        for (k = 0; k < hop_in; ++k) {
-            mic[k] = (int16_t)((((long long)k * 5 + ghop * 3) % 97 - 48) * 8);
-            far16[k] = (int16_t)((((long long)k * 11 + ghop * 7) % 89 - 44) * 8);
-            resid[k] = 0.001f * (float)(((long long)k * 5 + ghop * 3) % 97 - 48) * 8.0f;
-            farf[k] = 0.001f * (float)(((long long)k * 11 + ghop * 7) % 89 - 44) * 8.0f;
-        }
-        memset(&in, 0, sizeof(in));
-        in.samples = hop_in;
-        memset(&fin, 0, sizeof(fin));
-        fin.frames = n;
 #if MODEL_HYBRID
+        fill_mic_far_pattern_f(resid, farf, hop_in, ghop, 8);
         ev[0].changed = e->changed; ev[0].solid = e->solid;
-        in.kind = AIAEC_INPUT_RESIDUAL_FAR;
-        in.u.residual_far.residual_in = resid; in.u.residual_far.far_in = farf;
-        in.u.residual_far.events = ev; in.u.residual_far.event_count = 1;
+        al_input(&in, resid, farf, ev, hop_in, 1);
         /* no analyser or synthesis is restarted at an event: the model alone is (aiaec.h) */
-        edge = e->changed || (had_hop && !prev_solid && e->solid);
-        had_hop = 1; prev_solid = e->solid;
+        edge = edge_step(&rule, &ev[0]);
         for (k = 0; k < n; ++k) {
             ac_stft_push_planar(an_a.stft, resid + (size_t)k * hop, a_re + (size_t)k * nb, a_im + (size_t)k * nb);
             ac_stft_push_planar(an_b.stft, farf + (size_t)k * hop, b_re + (size_t)k * nb, b_im + (size_t)k * nb);
         }
-        fin.kind = AIAEC_INPUT_RESIDUAL_FAR;
-        fin.u.residual_far.err_re = a_re; fin.u.residual_far.err_im = a_im;
-        fin.u.residual_far.far_re = b_re; fin.u.residual_far.far_im = b_im;
-        fin.u.residual_far.events = ev; fin.u.residual_far.event_count = 1;
+        al_freq_input(&fin, a_re, a_im, b_re, b_im, ev, n, 1);
 #else
-        in.kind = AIAEC_INPUT_MIC_FAR;
-        in.u.mic_far.mic_in = mic; in.u.mic_far.far_in = far16;
+        fill_mic_far_pattern(mic, far16, hop_in, ghop);
+        dv_input(&in, mic, far16, hop_in);
         for (k = 0; k < n; ++k) {
             int i;
             for (i = 0; i < hop; ++i) {
@@ -88,9 +76,7 @@ static int test_equivalence(int fft, int n, const Ev *sched, int blocks) {
             ac_stft_push_planar(an_a.stft, hopf, a_re + (size_t)k * nb, a_im + (size_t)k * nb);
             ac_stft_push_planar(an_b.stft, hopg, b_re + (size_t)k * nb, b_im + (size_t)k * nb);
         }
-        fin.kind = AIAEC_INPUT_MIC_FAR;
-        fin.u.mic_far.mic_re = a_re; fin.u.mic_far.mic_im = a_im;
-        fin.u.mic_far.far_re = b_re; fin.u.mic_far.far_im = b_im;
+        dv_freq_input(&fin, a_re, a_im, b_re, b_im, n);
 #endif
         CHECK(aiaec_preprocess(t.blk, &in, &wb) == AIAEC_OK, "fft=%d N=%d block %d: block preprocess", fft, n, b);
         CHECK(aiaec_preprocess_freq(t.freq, &fin, &wf) == AIAEC_OK, "fft=%d N=%d block %d: freq preprocess", fft, n, b);
@@ -101,7 +87,7 @@ static int test_equivalence(int fft, int n, const Ev *sched, int blocks) {
         if (wb.action == STREAM_WORK_SUBMIT) {
             for (k = 0; k < NINPUTS; ++k)
                 CHECK(wb.inputs[k].elements == wf.inputs[k].elements &&
-                      memcmp(wb.inputs[k].data, wf.inputs[k].data, wb.inputs[k].elements * sizeof(float)) == 0,
+                      stream_test_same_floats(wb.inputs[k].data, wf.inputs[k].data, wb.inputs[k].elements),
                       "fft=%d N=%d block %d: accelerator input %d differs across families", fft, n, b, k);
             CHECK(wb.state_generation == wf.state_generation, "block %d: state_generation differs across families", b);
             if (!fail) { fake_head(&wb, ghop); fake_head(&wf, ghop); }
@@ -111,7 +97,7 @@ static int test_equivalence(int fft, int n, const Ev *sched, int blocks) {
         CHECK(aiaec_postprocess_freq(t.freq, fail, f_re, f_im) == AIAEC_OK, "block %d: freq postprocess", b);
 
         synth_frames(&ist_f, n, hop, nb, f_re, f_im, p_freq, hopf);
-        if (edge && (memcmp(a_re, f_re, (size_t)nb * sizeof(float)) != 0 || memcmp(a_im, f_im, (size_t)nb * sizeof(float)) != 0)) {
+        if (edge && (!stream_test_same_floats(a_re, f_re, (size_t)nb) || !stream_test_same_floats(a_im, f_im, (size_t)nb))) {
             /* the event hop is an identity hop: _freq returns the front end's error spectrum unchanged */
             CHECK(0, "fft=%d N=%d block %d: _freq event hop is not its input error spectrum", fft, n, b); bad = 1;
         }
@@ -158,17 +144,10 @@ static int test_events(void) {
         AiaecAlignEvent ev;
         for (k = 0; k < 128; ++k) { resid[k] = 0.002f * (float)((k * 5 + i * 3) % 97 - 48); farf[k] = 0.002f * (float)((k * 11 + i) % 89 - 44); }
         ev.changed = h[i].changed; ev.solid = h[i].solid;
-        memset(&in, 0, sizeof(in));
-        in.kind = AIAEC_INPUT_RESIDUAL_FAR; in.samples = 128;
-        in.u.residual_far.residual_in = resid; in.u.residual_far.far_in = farf;
-        in.u.residual_far.events = &ev; in.u.residual_far.event_count = 1;
+        al_input(&in, resid, farf, &ev, 128, 1);
         ac_stft_push_planar(an_a.stft, resid, a_re, a_im);
         ac_stft_push_planar(an_b.stft, farf, b_re, b_im);
-        memset(&fin, 0, sizeof(fin));
-        fin.kind = AIAEC_INPUT_RESIDUAL_FAR; fin.frames = 1;
-        fin.u.residual_far.err_re = a_re; fin.u.residual_far.err_im = a_im;
-        fin.u.residual_far.far_re = b_re; fin.u.residual_far.far_im = b_im;
-        fin.u.residual_far.events = &ev; fin.u.residual_far.event_count = 1;
+        al_freq_input(&fin, a_re, a_im, b_re, b_im, &ev, 1, 1);
         CHECK(aiaec_preprocess(t.blk, &in, &wb) == AIAEC_OK && aiaec_preprocess_freq(t.freq, &fin, &wf) == AIAEC_OK,
               "events hop %d: preprocess", i);
         sub_blk += wb.action == STREAM_WORK_SUBMIT; sub_freq += wf.action == STREAM_WORK_SUBMIT;
@@ -218,11 +197,7 @@ static int test_freq_continuity(int fft) {
         events += sched[b].changed;
         ac_stft_push_planar(an_a.stft, resid + (size_t)b * hop, a_re, a_im);
         ac_stft_push_planar(an_b.stft, farf, b_re, b_im);
-        memset(&fin, 0, sizeof(fin));
-        fin.kind = AIAEC_INPUT_RESIDUAL_FAR; fin.frames = 1;
-        fin.u.residual_far.err_re = a_re; fin.u.residual_far.err_im = a_im;
-        fin.u.residual_far.far_re = b_re; fin.u.residual_far.far_im = b_im;
-        fin.u.residual_far.events = &ev; fin.u.residual_far.event_count = 1;
+        al_freq_input(&fin, a_re, a_im, b_re, b_im, &ev, 1, 1);
         CHECK(aiaec_preprocess_freq(t.freq, &fin, &w) == AIAEC_OK, "continuity block %d: preprocess", b);
         CHECK(aiaec_postprocess_freq(t.freq, w.action == STREAM_WORK_SUBMIT ? 1 : 0, o_re, o_im) == AIAEC_OK, "continuity block %d: postprocess", b);
         ac_istft_push_planar(ist.istft, o_re, o_im, out);
@@ -260,19 +235,9 @@ static int test_scale(void) {
         }
         ac_stft_push_planar(an_a.stft, hopf, a_re, a_im);
         ac_stft_push_planar(an_b.stft, hopg, b_re, b_im);
-        memset(&fin, 0, sizeof(fin));
-        fin.frames = 1;
         ev.changed = 0; ev.solid = 0;
-#if MODEL_E2E
-        fin.kind = AIAEC_INPUT_MIC_FAR;
-        fin.u.mic_far.mic_re = a_re; fin.u.mic_far.mic_im = a_im;
-        fin.u.mic_far.far_re = b_re; fin.u.mic_far.far_im = b_im;
-#else
-        fin.kind = AIAEC_INPUT_RESIDUAL_FAR;
-        fin.u.residual_far.err_re = a_re; fin.u.residual_far.err_im = a_im;
-        fin.u.residual_far.far_re = b_re; fin.u.residual_far.far_im = b_im;
-        fin.u.residual_far.events = &ev; fin.u.residual_far.event_count = 1;
-#endif
+        if (MODEL_E2E) dv_freq_input(&fin, a_re, a_im, b_re, b_im, 1);
+        else al_freq_input(&fin, a_re, a_im, b_re, b_im, &ev, 1, 1);
         CHECK(aiaec_preprocess_freq(t.freq, &fin, &w) == AIAEC_OK && w.action == STREAM_WORK_SUBMIT, "scale block %d: preprocess", b);
 #if MODEL_E2E
         identity_head(&w, 1);
@@ -284,7 +249,7 @@ static int test_scale(void) {
         }
 #else
         CHECK(aiaec_postprocess_freq(t.freq, 1, o_re, o_im) == AIAEC_OK, "scale block %d: postprocess", b);
-        CHECK(memcmp(o_re, a_re, sizeof(o_re)) == 0 && memcmp(o_im, a_im, sizeof(o_im)) == 0,
+        CHECK(stream_test_same_floats(o_re, a_re, (size_t)nb) && stream_test_same_floats(o_im, a_im, (size_t)nb),
               "scale block %d: a fail-open frame is not its input error spectrum bit for bit", b);
         for (k = 0; k < nb; ++k) if (fabs((double)a_re[k]) > max_abs) max_abs = fabs((double)a_re[k]);
 #endif
@@ -310,16 +275,8 @@ static int test_gates(void) {
     memset(zeros, 0, sizeof(zeros)); memset(ev, 0, sizeof(ev));
     gen = aiaec_state_generation_freq(t.freq);
 
-    memset(&fin, 0, sizeof(fin));
-    fin.frames = 1;
-#if MODEL_E2E
-    fin.kind = AIAEC_INPUT_MIC_FAR;
-    fin.u.mic_far.mic_re = zeros; fin.u.mic_far.mic_im = zeros; fin.u.mic_far.far_re = zeros; fin.u.mic_far.far_im = zeros;
-#else
-    fin.kind = AIAEC_INPUT_RESIDUAL_FAR;
-    fin.u.residual_far.err_re = zeros; fin.u.residual_far.err_im = zeros; fin.u.residual_far.far_re = zeros; fin.u.residual_far.far_im = zeros;
-    fin.u.residual_far.events = ev; fin.u.residual_far.event_count = 1;
-#endif
+    if (MODEL_E2E) dv_freq_input(&fin, zeros, zeros, zeros, zeros, 1);
+    else al_freq_input(&fin, zeros, zeros, zeros, zeros, ev, 1, 1);
     {
         AiaecFreqInput g = fin;
         g.kind = MODEL_E2E ? AIAEC_INPUT_RESIDUAL_FAR : AIAEC_INPUT_MIC_FAR;
@@ -359,8 +316,6 @@ static int test_gates(void) {
 }
 
 #if MODEL_E2E
-typedef enum FailKind { FAIL_STATUS = 0, FAIL_NONFINITE = 1, FAIL_BOTH = 2, FAIL_NOT_STARTED = 3 } FailKind;
-
 static int frame_is_zero(const float *re, const float *im, int nb) {
     int i;
     for (i = 0; i < nb; ++i) if (re[i] != 0.0f || im[i] != 0.0f) return 0;
@@ -398,7 +353,7 @@ static int test_fail_closed_freq(int fft, int n, FailKind kind) {
 
     if (pair_make(&t, &cfg) != 0) return 1;
     frame_make(&an, fft, 1, 0);
-    for (i = 0; i < hop_in * BLOCKS; ++i) mic[i] = (int16_t)((((i * 977) % 20001) - 10000) / 2);
+    fill_mic_ramp(mic, hop_in * BLOCKS, 2);
     for (p = 0; p < frames; ++p) {
         for (i = 0; i < hop; ++i) hopf[i] = (float)mic[(size_t)p * hop + (size_t)i] / 32768.0f;
         ac_stft_push_planar(an.stft, hopf, e_re + (size_t)p * nb, e_im + (size_t)p * nb);
@@ -409,22 +364,15 @@ static int test_fail_closed_freq(int fft, int n, FailKind kind) {
         const int fail = b == FAILED;
         int rc;
 
-        memset(&fin, 0, sizeof(fin));
-        fin.kind = AIAEC_INPUT_MIC_FAR; fin.frames = n;
-        fin.u.mic_far.mic_re = e_re + (size_t)b * n * nb; fin.u.mic_far.mic_im = e_im + (size_t)b * n * nb;
-        fin.u.mic_far.far_re = z; fin.u.mic_far.far_im = z;   /* n * nb floats are read: the far stays silent */
+        dv_freq_input(&fin, e_re + (size_t)b * n * nb, e_im + (size_t)b * n * nb, z, z, n);   /* n * nb floats of far are read: it stays silent */
         rc = aiaec_preprocess_freq(t.freq, &fin, &w);
         CHECK(rc == AIAEC_OK && w.action == STREAM_WORK_SUBMIT, "fail_closed block %d: preprocess rc=%d", b, rc);
         gen_seen[b] = w.state_generation;
         CHECK(w.state_generation == aiaec_state_generation_freq(t.freq), "fail_closed block %d: work generation %u, live %u", b,
               w.state_generation, aiaec_state_generation_freq(t.freq));
         identity_head(&w, n);
-        if (fail && (kind == FAIL_NONFINITE || kind == FAIL_BOTH)) w.outputs[0].data[w.outputs[0].elements / 3] = NAN;
-        {
-            const int status = !fail ? STREAM_RUN_OK : kind == FAIL_NOT_STARTED ? STREAM_RUN_NOT_STARTED : kind == FAIL_NONFINITE ? STREAM_RUN_OK : 1;
-            float *re = o_re + (size_t)b * n * nb, *im = o_im + (size_t)b * n * nb;
-            rc = aiaec_postprocess_freq(t.freq, status, re, im);
-        }
+        if (fail && fail_poisons(kind)) w.outputs[0].data[w.outputs[0].elements / 3] = NAN;
+        rc = aiaec_postprocess_freq(t.freq, fail_status(kind, fail), o_re + (size_t)b * n * nb, o_im + (size_t)b * n * nb);
         CHECK(rc == AIAEC_OK, "fail_closed block %d: postprocess rc=%d", b, rc);
     }
     /* output frame p is the identity on input frame p, except what the failed job owns */
@@ -439,7 +387,7 @@ static int test_fail_closed_freq(int fft, int n, FailKind kind) {
                   fft, n, (int)kind, p, (double)d, (double)peak);
         }
     }
-    CHECK(gen_seen[FAILED + 1] == gen_seen[FAILED] + (kind == FAIL_NOT_STARTED ? 0u : 1u) && gen_seen[FAILED + 2] == gen_seen[FAILED + 1] &&
+    CHECK(gen_seen[FAILED + 1] == gen_seen[FAILED] + expected_generation_step(kind) && gen_seen[FAILED + 2] == gen_seen[FAILED + 1] &&
           gen_seen[FAILED] == gen_seen[FAILED - 1],
           "fail_closed(N=%d kind=%d): generation %u -> %u -> %u around the failed job", n, (int)kind,
           gen_seen[FAILED], gen_seen[FAILED + 1], gen_seen[FAILED + 2]);
@@ -450,9 +398,7 @@ static int test_fail_closed_freq(int fft, int n, FailKind kind) {
         unsigned int live;
         int rc;
         aiaec_reset_freq(t.freq);
-        memset(&fin, 0, sizeof(fin));
-        fin.kind = AIAEC_INPUT_MIC_FAR; fin.frames = n;
-        fin.u.mic_far.mic_re = e_re; fin.u.mic_far.mic_im = e_im; fin.u.mic_far.far_re = z; fin.u.mic_far.far_im = z;
+        dv_freq_input(&fin, e_re, e_im, z, z, n);
         rc = aiaec_preprocess_freq(t.freq, &fin, &w);
         live = aiaec_state_generation_freq(t.freq);
         CHECK(rc == AIAEC_OK && w.state_generation == live && w.state_generation != before && w.state_generation != 0u,

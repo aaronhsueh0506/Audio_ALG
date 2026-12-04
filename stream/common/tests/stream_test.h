@@ -1,5 +1,5 @@
 /* Shared helpers of the stream/ test programs: the CHECK / REQUIRE macros and the PASS / FAIL summary line, aligned
- * allocation, a canary-guarded pool, a fixed LCG, bitwise float comparison. C99, static inline only, no library. */
+ * allocation, a canary-guarded pool, a fixed LCG, bitwise float comparison, a finite scan. C99, static inline only, no library. */
 
 #ifndef STREAM_TEST_H
 #define STREAM_TEST_H
@@ -72,6 +72,12 @@ static inline uint32_t stream_test_lcg_next(uint32_t *s)
 {
     *s = *s * 1664525u + 1013904223u;
     return *s;
+}
+
+/* The next LCG word as a float in [-1, 1). */
+static inline float stream_test_lcg_unit(uint32_t *s)
+{
+    return (float)(stream_test_lcg_next(s) >> 9) / 4194304.0f - 1.0f;
 }
 
 /* 1 when the n floats are bit for bit equal (NaN payloads and the sign of zero count). */
