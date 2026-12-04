@@ -1150,6 +1150,14 @@ static int case_model_run(void) {
 
 /* ---- descriptor: the graph contract value ----------------------------- */
 
+/* 1 when all `size` bytes at `p` are zero: a refused descriptor_default leaves no stale field. */
+static int bytes_zero(const void *p, size_t size) {
+    const unsigned char *b = (const unsigned char *)p;
+    size_t k;
+    for (k = 0; k < size; ++k) if (b[k] != 0u) return 0;
+    return 1;
+}
+
 static int case_descriptor(void) {
     const DFN2Grid *grid = dfn2_test_grid();
     DFN2ModelIoDescriptor base, d;
@@ -1209,7 +1217,10 @@ static int case_descriptor(void) {
     {
         DFN2Grid broken = *grid;
         ++broken.hop;                       /* derived field does not match */
-        CHECK(dfn2_model_io_descriptor_default(&broken, &d) == -1);
+        memset(&d, 0xA5, sizeof d);
+        CHECK(dfn2_model_io_descriptor_default(&broken, &d) == -1 && bytes_zero(&d, sizeof d));
+        memset(&d, 0xA5, sizeof d);
+        CHECK(dfn2_model_io_descriptor_default(NULL, &d) == -1 && bytes_zero(&d, sizeof d));
         CHECK(dfn2_model_io_descriptor_validate(&broken, &base) == -1);
     }
     return 0;

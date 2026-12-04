@@ -26,8 +26,9 @@ Cases of the one driver (argv: case, grid=<sample rate>,<n_fft>, n=<frames per c
   board      nothing registered (the accelerator owns the state): the ring
              alone makes the difference, restart and keep both shown
   reset      reset is still a cold start
-  stream     the _freq entries of deepvqe_stream: a failed, an odd and a
-             refused run restart; NOT_STARTED does not
+  stream     the _freq entries of deepvqe_stream (the accelerator owns the
+             state): a failed, an odd and a refused run (a non-finite tap)
+             restart; NOT_STARTED does not
 """
 
 import os
@@ -306,27 +307,20 @@ static int case_reset(void) {
 
 /* ---- the _freq entries of the stream (N == 1, spectrum only) ---- */
 
-static float s_buf[2][DEEPVQE_STATE_COUNT][ELEMS];   /* each stream registers its own sixteen tensors */
-
-static DeepVqeStream *stream_make(int which, void *pool_out[1]) {
+static DeepVqeStream *stream_make(void *pool_out[1]) {
     DeepVqeStreamConfig cfg;
     StreamPoolDesc req;
     DeepVqeStream *s;
-    int id;
     memset(&cfg, 0, sizeof cfg);
     cfg.grid = g_grid;
     cfg.freq_only = 1;
-    for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
-        cfg.state[id] = s_buf[which][id];
-        cfg.state_elements[id] = ELEMS;
-    }
     if (deepvqe_stream_get_mem_size(&cfg, &req) != 0) return NULL;
     if (posix_memalign(&pool_out[0], req.alignment, (size_t)req.bytes) != 0) return NULL;
     s = deepvqe_stream_init(&cfg, pool_out[0], (size_t)req.bytes, &req);
     return s;
 }
 
-/* One hop through the stream: the device runs unless `status` is STREAM_RUN_NOT_STARTED; `poison` leaves a state value
+/* One hop through the stream: the device runs unless `status` is STREAM_RUN_NOT_STARTED; `poison` leaves a tap
  * non-finite. */
 static int stream_hop(DeepVqeStream *s, long idx, int status, int poison, float *re, float *im) {
     static float mr[BINS_MAX], mi[BINS_MAX], fr[BINS_MAX], fi[BINS_MAX];
@@ -334,7 +328,7 @@ static int stream_hop(DeepVqeStream *s, long idx, int status, int poison, float 
     make_frame(idx, mr, mi, fr, fi);
     CHECK(deepvqe_stream_pre_process_freq(s, mr, mi, fr, fi, &io) == 1);
     if (status != STREAM_RUN_NOT_STARTED) run_device(&io.inputs, &io.outputs);
-    if (poison) io.outputs.state_out[DEEPVQE_STATE_H_GRU][1] = NAN;
+    if (poison) io.outputs.taps[1] = NAN;
     CHECK(deepvqe_stream_post_process_freq(s, status, re, im) == 1);
     return 0;
 }
@@ -342,7 +336,7 @@ static int stream_hop(DeepVqeStream *s, long idx, int status, int poison, float 
 static int stream_against_fresh(int status, int poison, int want_restart) {
     static float xr[2][BINS_MAX], xi[2][BINS_MAX], yr[2][BINS_MAX], yi[2][BINS_MAX], jr[BINS_MAX], ji[BINS_MAX];
     void *px[1] = { NULL }, *py[1] = { NULL };
-    DeepVqeStream *x = stream_make(0, px), *y = stream_make(1, py);
+    DeepVqeStream *x = stream_make(px), *y = stream_make(py);
     const size_t bytes = BINS * sizeof(float);
     CHECK(x && y);
     CHECK(stream_hop(x, 0, STREAM_RUN_OK, 0, jr, ji) == 0);
@@ -367,7 +361,7 @@ static int case_stream(void) {
     CHECK(g_grid.frames_per_call == 1);
     CHECK(stream_against_fresh(STREAM_RUN_FAILED, 0, 1) == 0);
     CHECK(stream_against_fresh(7, 0, 1) == 0);
-    CHECK(stream_against_fresh(STREAM_RUN_OK, 1, 1) == 0);           /* a refused commit */
+    CHECK(stream_against_fresh(STREAM_RUN_OK, 1, 1) == 0);           /* a refused commit: a non-finite tap */
     CHECK(stream_against_fresh(STREAM_RUN_NOT_STARTED, 0, 0) == 0);   /* nothing restarts */
     return 0;
 }

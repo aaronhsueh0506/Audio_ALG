@@ -5,8 +5,8 @@
  * Per grid row (N = 1 and a batched N), on a full stream (PCM and _freq entries) and on a freq_only stream:
  *   - pre twice, post without pre, post twice and a reset with a call open are STREAM_ERR_CONTRACT and change nothing;
  *   - a clean run commits: generation unchanged; STREAM_RUN_NOT_STARTED leaves the state and the generation alone and
- *     gives N zero frames; any other status, a refused validate_run and a non-finite enhanced bin each restart the
- *     registered state and advance the generation exactly once, and give N zero frames;
+ *     gives N zero frames; any other status, a refused validate_run and a non-finite enhanced bin each advance the
+ *     generation exactly once and give N zero frames;
  *   - the frames of a committed call equal hand-driven CCM calls in slot order over the raw mic spectra passed in;
  *   - an overflow in frame k > 0 of a PCM call gives the PCM of a twin whose call failed (no frame < k reaches the ISTFT);
  *   - the head is NaN before every run, whatever the previous run wrote;
@@ -21,7 +21,6 @@
 #include "deepvqe_stream.h"
 #include "stream_test.h"
 #include "utility/mem_align.h"
-#define ELEMS 6
 
 typedef struct Row { int sr, fft, depth, n; } Row;
 static const Row ROWS[] = { { 16000, 256, 63, 1 }, { 16000, 256, 63, 8 }, { 48000, 1024, 47, 2 } };
@@ -33,7 +32,6 @@ typedef struct Rig {
     size_t pool_bytes;
     DeepVqeGrid g;
     int freq_only;
-    float *reg[DEEPVQE_STATE_COUNT];
     size_t plane;
 } Rig;
 
@@ -43,7 +41,6 @@ static int rig_make(Rig *r, const Row *row, int freq_only) {
     DeepVqeGridSpec spec;
     DeepVqeStreamConfig cfg;
     StreamPoolDesc desc;
-    int id;
     memset(r, 0, sizeof *r);
     memset(&spec, 0, sizeof spec);
     spec.sample_rate = row->sr; spec.n_fft = row->fft; spec.delay_depth = row->depth; spec.frames_per_call = row->n;
@@ -51,12 +48,6 @@ static int rig_make(Rig *r, const Row *row, int freq_only) {
     memset(&cfg, 0, sizeof cfg);
     cfg.grid = r->g;
     cfg.freq_only = freq_only;
-    for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
-        r->reg[id] = (float *)calloc(ELEMS, sizeof(float));
-        if (!r->reg[id]) return -1;
-        cfg.state[id] = r->reg[id];
-        cfg.state_elements[id] = ELEMS;
-    }
     if (deepvqe_stream_get_mem_size(&cfg, &desc) != 0) return -1;
     r->pool_bytes = (size_t)desc.bytes;
     r->pool = stream_test_guarded_pool(r->pool_bytes, &r->raw);
@@ -67,37 +58,22 @@ static int rig_make(Rig *r, const Row *row, int freq_only) {
 }
 
 static void rig_free(Rig *r) {
-    int id;
     CHECK(stream_test_guards_intact(r->raw, r->pool_bytes), "a stream wrote outside its pool");
     free(r->raw);
-    for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) free(r->reg[id]);
 }
 
-static int state_is_zero(const Rig *r) {
-    int id;
-    size_t k;
-    for (id = 0; id < DEEPVQE_STATE_COUNT; ++id)
-        for (k = 0; k < ELEMS; ++k) if (r->reg[id][k] != 0.0f) return 0;
-    return 1;
-}
-
-/* Device kinds: 0 clean, 1 a NaN tap, 2 a NaN in one registered buffer, 3 an overflowing enhanced bin in frame `frame`,
- * 4 nothing written, 5 as 3 with the overflow only in the imaginary plane. A clean run leaves a non-zero registered state.
- * The overflow is a taps value of 3e38 on PCM input and a mic bin of 3e38 under a tap of 2 on _freq input (make_call); kind 5
+/* Device kinds: 0 clean, 1 a NaN tap, 2 an overflowing enhanced bin in frame `frame`, 3 nothing written, 4 as 2 with the
+ * overflow only in the imaginary plane. The overflow is a taps value of 3e38 on PCM input and a mic bin of 3e38 under a tap of 2 on _freq input (make_call); kind 4
  * has the _freq input only: the mic bin is imaginary, so the real plane stays finite. */
-enum { DEV_OK, DEV_NAN_TAP, DEV_NAN_STATE, DEV_OVERFLOW, DEV_UNWRITTEN, DEV_OVERFLOW_IM };
+enum { DEV_OK, DEV_NAN_TAP, DEV_OVERFLOW, DEV_UNWRITTEN, DEV_OVERFLOW_IM };
 
 static void dev(const Rig *r, DeepVqeHopIO *io, int kind, int frame, int pcm) {
     const size_t taps = io->outputs.taps_elements;
     const size_t per_bin = (size_t)DEEPVQE_TIME_ORDER * DEEPVQE_FREQ_TAPS * 2u;
-    size_t i, k;
-    int id;
+    size_t i;
     if (kind == DEV_UNWRITTEN) return;
     for (i = 0; i < taps; ++i) io->outputs.taps[i] = 0.05f * (float)((long)(i * 13u % 19u) - 9) / 9.0f + (i % per_bin == 8u ? 0.5f : 0.0f);
-    for (id = 0; id < DEEPVQE_STATE_COUNT; ++id)
-        for (k = 0; k < io->outputs.state_elements[id]; ++k) io->outputs.state_out[id][k] = 0.25f + 0.01f * (float)id;
     if (kind == DEV_NAN_TAP) io->outputs.taps[taps / 2u] = NAN;
-    if (kind == DEV_NAN_STATE) io->outputs.state_out[DEEPVQE_STATE_H_GRU][1] = NAN;
     if (kind == DEV_OVERFLOW || kind == DEV_OVERFLOW_IM) {
         const size_t base = ((size_t)frame * (size_t)r->g.n_bins + 3u) * per_bin;
         for (i = 0; i < 9u; ++i) io->outputs.taps[base + 2u * i] = pcm ? 3.0e38f : 2.0f;
@@ -162,12 +138,10 @@ static void guards(const Row *row, int freq_only, int pcm, const char *label) {
     CHECK(post(&r, pcm, STREAM_RUN_OK, &o) == 1, "%s: post", label);
     CHECK(post(&r, pcm, STREAM_RUN_OK, &o) == STREAM_ERR_CONTRACT, "%s: post twice", label);
     CHECK(deepvqe_stream_state_generation(r.s) == gen, "%s: a clean run moved the generation", label);
-    CHECK(!state_is_zero(&r), "%s: a clean run left no state", label);
 
     CHECK(pre(&r, &c, pcm, &io) == 1, "%s: pre before the reset", label);
     deepvqe_stream_reset(r.s);
     CHECK(deepvqe_stream_state_generation(r.s) == gen + 1u, "%s: reset generation", label);
-    CHECK(state_is_zero(&r), "%s: reset left state", label);
     CHECK(post(&r, pcm, STREAM_RUN_OK, &o) == STREAM_ERR_CONTRACT, "%s: post after a reset dropped the call", label);
     CHECK(pre(&r, &c, pcm, &io) == 1, "%s: pre after the reset", label);
     dev(&r, &io, DEV_OK, 0, pcm);
@@ -191,17 +165,16 @@ static long one_call(Rig *r, const Call *c, int pcm, int status, int kind, int f
 }
 
 static void status_table(const Row *row, int freq_only, int pcm, const char *label) {
-    static const struct { int status, kind, delta, zero_out, state_zero; const char *what; } T[] = {
-        { STREAM_RUN_OK, DEV_OK, 0, 0, 0, "clean run" },
-        { STREAM_RUN_OK, DEV_NAN_TAP, 1, 1, 1, "refused: a NaN tap" },
-        { STREAM_RUN_OK, DEV_NAN_STATE, 1, 1, 1, "refused: a NaN state element" },
-        { STREAM_RUN_OK, DEV_UNWRITTEN, 1, 1, 1, "refused: nothing written (the head stayed NaN)" },
-        { STREAM_RUN_OK, DEV_OVERFLOW, 1, 1, 1, "refused: an enhanced bin overflows" },
-        { STREAM_RUN_OK, DEV_OVERFLOW_IM, 1, 1, 1, "refused: an enhanced bin overflows in the imaginary plane only" },
-        { STREAM_RUN_NOT_STARTED, DEV_OK, 0, 1, 0, "not started" },
-        { STREAM_RUN_FAILED, DEV_OK, 1, 1, 1, "failed" },
-        { 12345, DEV_OK, 1, 1, 1, "odd status" },
-        { STREAM_RUN_FAILED, DEV_NAN_TAP, 1, 1, 1, "failed with a NaN tap: one restart" }
+    static const struct { int status, kind, delta, zero_out; const char *what; } T[] = {
+        { STREAM_RUN_OK, DEV_OK, 0, 0, "clean run" },
+        { STREAM_RUN_OK, DEV_NAN_TAP, 1, 1, "refused: a NaN tap" },
+        { STREAM_RUN_OK, DEV_UNWRITTEN, 1, 1, "refused: nothing written (the head stayed NaN)" },
+        { STREAM_RUN_OK, DEV_OVERFLOW, 1, 1, "refused: an enhanced bin overflows" },
+        { STREAM_RUN_OK, DEV_OVERFLOW_IM, 1, 1, "refused: an enhanced bin overflows in the imaginary plane only" },
+        { STREAM_RUN_NOT_STARTED, DEV_OK, 0, 1, "not started" },
+        { STREAM_RUN_FAILED, DEV_OK, 1, 1, "failed" },
+        { 12345, DEV_OK, 1, 1, "odd status" },
+        { STREAM_RUN_FAILED, DEV_NAN_TAP, 1, 1, "failed with a NaN tap: one restart" }
     };
     Rig r;
     Call c;
@@ -220,18 +193,15 @@ static void status_table(const Row *row, int freq_only, int pcm, const char *lab
         int rc;
         long delta;
         if (T[t].kind == DEV_OVERFLOW_IM && pcm) continue;
-        for (warm = 0; warm < 4; ++warm) {   /* a warm state: the zeroing is visible */
+        for (warm = 0; warm < 4; ++warm) {   /* a warm CCM ring: the restart is visible */
             make_call(&r, &c, 10 + warm, -1);
             (void)one_call(&r, &c, pcm, STREAM_RUN_OK, DEV_OK, 0, &o, &rc);
         }
-        CHECK(!state_is_zero(&r), "%s %s: no state to restart", label, T[t].what);
         make_call(&r, &c, 100 + t, T[t].kind == DEV_OVERFLOW && !pcm ? frame : -1);
         if (T[t].kind == DEV_OVERFLOW_IM) c.mi[(size_t)frame * (size_t)r.g.n_bins + 3u] = 3.0e38f;
         delta = one_call(&r, &c, pcm, T[t].status, T[t].kind, frame, &o, &rc);
         CHECK(rc == 1, "%s %s: post rc %d", label, T[t].what, rc);
         CHECK(delta == (long)T[t].delta, "%s %s: generation moved by %ld, expected %d", label, T[t].what, delta, T[t].delta);
-        CHECK(state_is_zero(&r) == T[t].state_zero, "%s %s: registered state zero = %d, expected %d", label, T[t].what,
-              state_is_zero(&r), T[t].state_zero);
         if (!pcm) CHECK((all_zero_f(o.re, r.plane) && all_zero_f(o.im, r.plane)) == T[t].zero_out, "%s %s: output zero = %d", label,
                         T[t].what, !T[t].zero_out);
         if (T[t].delta) {   /* the stream goes on from a cold state; a second restart is not owed to this call */

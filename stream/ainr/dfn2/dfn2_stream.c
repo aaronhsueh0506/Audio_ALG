@@ -173,29 +173,29 @@ static uint32_t build_hash(const DFN2StreamConfig *cfg) {
     const DFN2Grid *g = &cfg->grid;
     const float alphas[] = { g->erb_norm_alpha, g->spec_norm_alpha };
     size_t i;
-    h = stream_fnv1a_u32(h, (uint32_t)g->sample_rate);
-    h = stream_fnv1a_u32(h, (uint32_t)g->n_fft);
-    h = stream_fnv1a_u32(h, (uint32_t)g->hop);
-    h = stream_fnv1a_u32(h, (uint32_t)g->n_bins);
-    h = stream_fnv1a_u32(h, (uint32_t)g->n_erb);
-    h = stream_fnv1a_u32(h, (uint32_t)g->df_bins);
-    h = stream_fnv1a_u32(h, (uint32_t)g->df_order);
-    h = stream_fnv1a_u32(h, (uint32_t)g->mask_lookahead);
-    h = stream_fnv1a_u32(h, (uint32_t)g->df_lookahead);
-    h = stream_fnv1a_u32(h, (uint32_t)g->df_history);
-    h = stream_fnv1a_u32(h, (uint32_t)g->ring);
-    h = stream_fnv1a_u32(h, (uint32_t)g->frames_per_call);
-    h = stream_fnv1a_u32(h, (uint32_t)g->input_frames);
-    h = stream_fnv1a_u32(h, g->mask_only ? 1u : 0u);
+    h = ac_fnv1a_u32(h, (uint32_t)g->sample_rate);
+    h = ac_fnv1a_u32(h, (uint32_t)g->n_fft);
+    h = ac_fnv1a_u32(h, (uint32_t)g->hop);
+    h = ac_fnv1a_u32(h, (uint32_t)g->n_bins);
+    h = ac_fnv1a_u32(h, (uint32_t)g->n_erb);
+    h = ac_fnv1a_u32(h, (uint32_t)g->df_bins);
+    h = ac_fnv1a_u32(h, (uint32_t)g->df_order);
+    h = ac_fnv1a_u32(h, (uint32_t)g->mask_lookahead);
+    h = ac_fnv1a_u32(h, (uint32_t)g->df_lookahead);
+    h = ac_fnv1a_u32(h, (uint32_t)g->df_history);
+    h = ac_fnv1a_u32(h, (uint32_t)g->ring);
+    h = ac_fnv1a_u32(h, (uint32_t)g->frames_per_call);
+    h = ac_fnv1a_u32(h, (uint32_t)g->input_frames);
+    h = ac_fnv1a_u32(h, g->mask_only ? 1u : 0u);
     for (i = 0; i < sizeof alphas / sizeof alphas[0]; ++i) {
         uint32_t bits;
         memcpy(&bits, &alphas[i], sizeof bits);
-        h = stream_fnv1a_u32(h, bits);
+        h = ac_fnv1a_u32(h, bits);
     }
-    h = stream_fnv1a_u32(h, (uint32_t)DFN2_STREAM_LAYOUT_VERSION);
-    h = stream_fnv1a_u32(h, (uint32_t)DFN2_PREPOST_CARVE_VERSION);
-    h = stream_fnv1a_u32(h, cfg->hpf_enable ? 1u : 0u);
-    h = stream_fnv1a_u32(h, cfg->freq_only ? 1u : 0u);
+    h = ac_fnv1a_u32(h, (uint32_t)DFN2_STREAM_LAYOUT_VERSION);
+    h = ac_fnv1a_u32(h, (uint32_t)DFN2_PREPOST_CARVE_VERSION);
+    h = ac_fnv1a_u32(h, cfg->hpf_enable ? 1u : 0u);
+    h = ac_fnv1a_u32(h, cfg->freq_only ? 1u : 0u);
     return ac_memreq_abi_hash(h);
 }
 

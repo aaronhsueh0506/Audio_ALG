@@ -9,9 +9,6 @@ HEADERS := dfn2_stream.h $(wildcard $(CORE)/*.h) ../../common/stream_mem.h ../..
 STREAM_INCLUDES := -I$(CORE) -I../../common -I../../common/tests -Itests
 MODELS := full=0 mask_only=1
 MODEL_DEFINE := DFN2_TEST_MASK_ONLY
-ifneq ($(origin MASK_ONLY),undefined)
-$(error MASK_ONLY is gone: one archive runs the full and the mask-only model (DFN2GridSpec.mask_only))
-endif
 
 include $(STREAM_ROOT)/common/stream.mk
 

@@ -465,14 +465,12 @@ def contract_model_kwargs(model_cls, model_kwargs: Dict) -> Dict:
 # variant cannot be loaded into a seam that feeds raw far.
 FAR_INPUT_MODES = ('raw_far',)
 
-# The C-side UlcnetFarInputMode enumeration (AIAEC/Align_ULCNet/
-# ulcnet_model_io.h), which is what a board compares against: the exporter
-# writes the numeric value beside the string so no integrator has to keep a
-# second copy of this table. It deliberately spans MORE modes than
-# FAR_INPUT_MODES above: FAR_INPUT_MODES is what this training seam can
-# produce today, while this is the full C ABI enumeration, so an
-# 'aligned_far' checkpoint would still map to a defined descriptor value
-# rather than to an unnamed integer.
+# The numeric value the exporter writes beside the mode string in the export
+# metadata, so no integrator has to keep a second copy of this table. It
+# deliberately spans MORE modes than FAR_INPUT_MODES above: FAR_INPUT_MODES is
+# what this training seam can produce today, while this is the full table, so
+# an 'aligned_far' checkpoint would still map to a defined value rather than
+# to an unnamed integer.
 FAR_INPUT_MODE_C_VALUES = {'raw_far': 0, 'aligned_far': 1}
 
 # The deployed far-end contract must equal the signal used for training.
@@ -484,17 +482,17 @@ DEPLOYED_FAR_INPUT_MODE = 'raw_far'
 # Calibration-seam-only name, used when a model has no separate far seam at
 # all: the recorder fed it exactly the far its own graph consumes, so there is
 # nothing to distinguish. It is deliberately ABSENT from
-# FAR_INPUT_MODE_C_VALUES -- no C enumerator exists for it and none should,
-# because it never describes a deployed wiring; far_input_mode_c_value()
-# rejecting it is the intended behaviour, not an oversight.
+# FAR_INPUT_MODE_C_VALUES -- it has no value and should not, because it never
+# describes a deployed wiring; far_input_mode_c_value() rejecting it is the
+# intended behaviour, not an oversight.
 CALIBRATION_ONLY_FAR_INPUT_MODE = 'model_native_far'
 
 
 def far_input_mode_c_value(mode: str) -> int:
-    """Map a far-input mode name to its C ``UlcnetFarInputMode`` value."""
+    """Map a far-input mode name to its numeric export value."""
     if mode not in FAR_INPUT_MODE_C_VALUES:
         raise ValueError(
-            f"far_input_mode={mode!r} has no C enum value "
+            f"far_input_mode={mode!r} has no export value "
             f"(known: {', '.join(sorted(FAR_INPUT_MODE_C_VALUES))})"
         )
     return FAR_INPUT_MODE_C_VALUES[mode]

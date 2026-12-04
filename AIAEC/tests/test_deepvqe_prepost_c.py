@@ -1769,8 +1769,17 @@ static int perturbation_refused(const DeepVqeModelIoDescriptor *base, int field)
     return 0;
 }
 
+/* 1 when all `size` bytes at `p` are zero: a refused descriptor_default leaves no stale field. */
+static int bytes_zero(const void *p, size_t size) {
+    const unsigned char *b = (const unsigned char *)p;
+    size_t k;
+    for (k = 0; k < size; ++k) if (b[k] != 0u) return 0;
+    return 1;
+}
+
 static int case_boundary(void) {
     DeepVqeModelIoDescriptor base, probe;
+    DeepVqeGrid broken;
     int field;
 
     /* The validator. */
@@ -1779,6 +1788,13 @@ static int case_boundary(void) {
     CHECK(deepvqe_model_io_descriptor_default(&g_grid, NULL) == -1);
     CHECK(deepvqe_model_io_descriptor_default(NULL, &base) == -1);
     CHECK(deepvqe_model_io_descriptor_default(&g_grid, &base) == 0);
+    /* A refused grid leaves the descriptor zeroed, whatever it held. */
+    broken = g_grid;
+    broken.n_bins += 1;
+    memset(&probe, 0xA5, sizeof probe);
+    CHECK(deepvqe_model_io_descriptor_default(&broken, &probe) == -1 && bytes_zero(&probe, sizeof probe));
+    memset(&probe, 0xA5, sizeof probe);
+    CHECK(deepvqe_model_io_descriptor_default(NULL, &probe) == -1 && bytes_zero(&probe, sizeof probe));
     CHECK(deepvqe_model_io_descriptor_validate(&g_grid, NULL) == -1);
     CHECK(deepvqe_model_io_descriptor_validate(NULL, &base) == -1);
     probe = base;

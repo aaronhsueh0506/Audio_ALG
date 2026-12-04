@@ -229,6 +229,7 @@ DFN3Prepost *dfn3_prepost_init_ex(void *pool, size_t bytes,
             expected->reserved0 != req.reserved0 ||
             expected->build_flags_hash != req.build_flags_hash ||
             expected->alignment != req.alignment ||
+            expected->reserved != req.reserved ||
             expected->bytes != req.bytes) {
             return NULL;
         }

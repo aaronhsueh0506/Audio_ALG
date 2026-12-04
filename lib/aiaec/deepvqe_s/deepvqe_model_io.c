@@ -18,8 +18,9 @@
     X(state_tensor_count, DEEPVQE_STATE_COUNT)
 
 int deepvqe_model_io_descriptor_default(const DeepVqeGrid *g, DeepVqeModelIoDescriptor *descriptor) {
-    if (!descriptor || deepvqe_grid_validate(g) != DEEPVQE_GRID_OK) return -1;
+    if (!descriptor) return -1;
     memset(descriptor, 0, sizeof(*descriptor));
+    if (deepvqe_grid_validate(g) != DEEPVQE_GRID_OK) return -1;
     descriptor->delay_depth = g->delay_depth;
 #define DEEPVQE_SET_FIELD(field, value) descriptor->field = (value);
     DEEPVQE_MODEL_IO_DESCRIPTOR_FIELDS(DEEPVQE_SET_FIELD)

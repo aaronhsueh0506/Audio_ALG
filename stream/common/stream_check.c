@@ -31,15 +31,22 @@ static inline StreamMsg *msg_u(StreamMsg *m, unsigned long long v)
     return m;
 }
 
+typedef struct PortPos {
+    const char *dir;      /* "input" or "output" */
+    const char *lead;     /* "signal" or "head" */
+    int         idx;
+    int         state_start;
+} PortPos;
+
 /* "<dir> <idx> (<signal|head|state> <n>): ", ports named by position; the first state_start ports
  * of the list are signals (inputs) or heads (outputs). */
-static inline StreamMsg *msg_port(StreamMsg *m, const char *dir, int idx, int state_start, const char *lead)
+static inline StreamMsg *msg_port(StreamMsg *m, const PortPos *pos)
 {
-    msg_s(m, dir); msg_s(m, " "); msg_u(m, (unsigned long long)idx);
-    if (idx < state_start) {
-        msg_s(m, " ("); msg_s(m, lead); msg_s(m, " "); msg_u(m, (unsigned long long)idx);
+    msg_s(m, pos->dir); msg_s(m, " "); msg_u(m, (unsigned long long)pos->idx);
+    if (pos->idx < pos->state_start) {
+        msg_s(m, " ("); msg_s(m, pos->lead); msg_s(m, " "); msg_u(m, (unsigned long long)pos->idx);
     } else {
-        msg_s(m, " (state "); msg_u(m, (unsigned long long)(idx - state_start));
+        msg_s(m, " (state "); msg_u(m, (unsigned long long)(pos->idx - pos->state_start));
     }
     msg_s(m, "): ");
     return m;
@@ -69,34 +76,27 @@ static int axes_match(const StreamPortShape *p, const StreamDeviceDesc *d)
     return 1;
 }
 
-typedef struct PortPos {
-    const char *dir;      /* "input" or "output" */
-    const char *lead;     /* "signal" or "head" */
-    int         idx;
-    int         state_start;
-} PortPos;
-
 static int check_one(const StreamPortShape *p, const StreamDeviceDesc *d, const PortPos *pos,
                      StreamMsg *m)
 {
     uint64_t bytes, line, chan, batch, total;
 
     if (d->w == 0u || d->h == 0u || d->c == 0u || d->b == 0u) {
-        msg_s(msg_port(m, pos->dir, pos->idx, pos->state_start, pos->lead), "zero-sized axis");
+        msg_s(msg_port(m, pos), "zero-sized axis");
         return STREAM_PORT_ERR_AXES;
     }
     if (d->is_float ? (d->elem_bits != 32u) : (d->elem_bits != 8u && d->elem_bits != 16u)) {
-        msg_s(msg_port(m, pos->dir, pos->idx, pos->state_start, pos->lead), "unsupported element format (");
+        msg_s(msg_port(m, pos), "unsupported element format (");
         msg_u(m, d->elem_bits); msg_s(m, " bits, float "); msg_u(m, (unsigned long long)(d->is_float != 0));
         msg_s(m, ")");
         return STREAM_PORT_ERR_FORMAT;
     }
     if (!d->is_float && (d->scale_ratio == 0.0f || !isfinite(d->scale_ratio))) {
-        msg_s(msg_port(m, pos->dir, pos->idx, pos->state_start, pos->lead), "fixed-point port with scale_ratio 0 or non-finite");
+        msg_s(msg_port(m, pos), "fixed-point port with scale_ratio 0 or non-finite");
         return STREAM_PORT_ERR_SCALE;
     }
     if (!axes_match(p, d)) {
-        msg_s(msg_port(m, pos->dir, pos->idx, pos->state_start, pos->lead), "device axes w");
+        msg_s(msg_port(m, pos), "device axes w");
         msg_u(m, d->w); msg_s(m, " h"); msg_u(m, d->h);
         msg_s(m, " c"); msg_u(m, d->c); msg_s(m, " b"); msg_u(m, d->b);
         msg_s(m, " do not match ONNX [b,c,h,w] = [");
@@ -110,12 +110,12 @@ static int check_one(const StreamPortShape *p, const StreamDeviceDesc *d, const 
     batch = mul_sat(chan, d->c);
     total = mul_sat(batch, d->b);
     if (total == UINT64_MAX) {
-        msg_s(msg_port(m, pos->dir, pos->idx, pos->state_start, pos->lead), "tensor size overflows 64 bits");
+        msg_s(msg_port(m, pos), "tensor size overflows 64 bits");
         return STREAM_PORT_ERR_CAPACITY;
     }
     if (d->line_ofs != line || (d->channel_ofs != 0u && d->channel_ofs != chan) ||
         (d->batch_ofs != 0u && d->batch_ofs != batch)) {
-        msg_s(msg_port(m, pos->dir, pos->idx, pos->state_start, pos->lead), "padded layout (line_ofs ");
+        msg_s(msg_port(m, pos), "padded layout (line_ofs ");
         msg_u(m, d->line_ofs); msg_s(m, " want "); msg_u(m, line);
         msg_s(m, ", channel_ofs "); msg_u(m, d->channel_ofs);
         msg_s(m, ", batch_ofs "); msg_u(m, d->batch_ofs);
@@ -123,7 +123,7 @@ static int check_one(const StreamPortShape *p, const StreamDeviceDesc *d, const 
         return STREAM_PORT_ERR_STRIDE;
     }
     if (d->capacity_bytes < total) {
-        msg_s(msg_port(m, pos->dir, pos->idx, pos->state_start, pos->lead), "buffer ");
+        msg_s(msg_port(m, pos), "buffer ");
         msg_u(m, d->capacity_bytes); msg_s(m, " bytes < tensor ");
         msg_u(m, total); msg_s(m, " bytes");
         return STREAM_PORT_ERR_CAPACITY;

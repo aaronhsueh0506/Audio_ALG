@@ -97,7 +97,7 @@ static int test_bind_and_pool(int fft, int n) {
                   2u * ck_align16_size(stream_borrowed_fft_size(ac_stft_get_mem_size(&sc), fft)) +
                   ck_align16_size(stream_borrowed_fft_size(ac_istft_get_mem_size(&sc), fft)) +
                   ck_align16_size((3u * (size_t)hop + 2u * plane * (1u + (size_t)n)) * sizeof(float));
-        pinned = fft == 1024 ? (n == 2 ? 111376u : 62160u) : fft == 512 ? (n == 4 ? 105424u : 31440u) : 16080u;
+        pinned = fft == 1024 ? (n == 2 ? 111360u : 62144u) : fft == 512 ? (n == 4 ? 105408u : 31424u) : 16064u;
 #else
         {   /* the stream's scratch slab: the error planes and events are in both pools, far / enhanced / hop are PCM only */
             const size_t bins = (size_t)(fft / 2 + 1);
@@ -108,7 +108,7 @@ static int test_bind_and_pool(int fft, int n) {
                       ck_align16_size((shared + 2u * bins + 2u * plane + (size_t)hop) * sizeof(float)) -
                       ck_align16_size(shared * sizeof(float));
         }
-        pinned = fft == 1024 ? (n == 2 ? 41488u : 20976u) : fft == 512 ? (n == 4 ? 41536u : 10736u) : 5616u;
+        pinned = fft == 1024 ? (n == 2 ? 41472u : 20960u) : fft == 512 ? (n == 4 ? 41520u : 10720u) : 5600u;
 #endif
         CHECK(rb.bytes - rf.bytes == framing, "pool(fft=%d N=%d): block %llu - _freq %llu is not the framing %zu", fft, n,
                   (unsigned long long)rb.bytes, (unsigned long long)rf.bytes, framing);

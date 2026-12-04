@@ -14,9 +14,8 @@
 #include <stdint.h>
 #include <string.h>
 
-/* Largest accepted |sample| of a PCM entry (2^112) and |bin| of a spectrum entry (FLT_MAX), as IEEE bits. */
+/* Largest accepted |sample| of a PCM entry (2^112), as IEEE bits. */
 #define PCM_LIMIT_BITS 0x77800000u
-#define BIN_LIMIT_BITS 0x7F7FFFFFu
 
 struct UlcnetStream {
     UlcnetGrid grid;
@@ -137,15 +136,15 @@ static int stream_layout(const UlcnetStreamConfig *cfg, unsigned char *base, Ulc
 static uint32_t build_hash(const UlcnetStreamConfig *cfg) {
     uint32_t h = AC_FNV1A_SEED;
     const UlcnetGrid *g = &cfg->grid;
-    h = stream_fnv1a_u32(h, (uint32_t)g->sample_rate);
-    h = stream_fnv1a_u32(h, (uint32_t)g->n_fft);
-    h = stream_fnv1a_u32(h, (uint32_t)g->hop);
-    h = stream_fnv1a_u32(h, (uint32_t)g->n_bins);
-    h = stream_fnv1a_u32(h, (uint32_t)g->delay_depth);
-    h = stream_fnv1a_u32(h, (uint32_t)g->frames_per_call);
-    h = stream_fnv1a_u32(h, (uint32_t)ULCNET_STREAM_LAYOUT_VERSION);
-    h = stream_fnv1a_u32(h, (uint32_t)ULCNET_PREPOST_CARVE_VERSION);
-    h = stream_fnv1a_u32(h, cfg->freq_only ? 1u : 0u);
+    h = ac_fnv1a_u32(h, (uint32_t)g->sample_rate);
+    h = ac_fnv1a_u32(h, (uint32_t)g->n_fft);
+    h = ac_fnv1a_u32(h, (uint32_t)g->hop);
+    h = ac_fnv1a_u32(h, (uint32_t)g->n_bins);
+    h = ac_fnv1a_u32(h, (uint32_t)g->delay_depth);
+    h = ac_fnv1a_u32(h, (uint32_t)g->frames_per_call);
+    h = ac_fnv1a_u32(h, (uint32_t)ULCNET_STREAM_LAYOUT_VERSION);
+    h = ac_fnv1a_u32(h, (uint32_t)ULCNET_PREPOST_CARVE_VERSION);
+    h = ac_fnv1a_u32(h, cfg->freq_only ? 1u : 0u);
     return ac_memreq_abi_hash(h);
 }
 
@@ -399,7 +398,7 @@ int ulcnet_stream_pre_process_freq(UlcnetStream *s, const float *err_re, const f
     if (!s || !err_re || !err_im || !far_re || !far_im || !events || !io || s->pending) return STREAM_ERR_CONTRACT;
     nb = (size_t)s->grid.n_bins;
     plane = (size_t)s->grid.frames_per_call * nb;
-    if (!stream_planes_within(err_re, err_im, far_re, far_im, plane, BIN_LIMIT_BITS)) return STREAM_ERR_RANGE;
+    if (!stream_planes_within(err_re, err_im, far_re, far_im, plane, STREAM_FINITE_BIN_LIMIT_BITS)) return STREAM_ERR_RANGE;
 
     bypass = begin_call(s, events);
     memcpy(s->err_re, err_re, plane * sizeof(float));

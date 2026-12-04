@@ -236,6 +236,14 @@ static int enhance_one(UlcnetPrepost *state, float *enhanced_re, float *enhanced
     return 0;
 }
 
+/* 1 when all `size` bytes at `p` are zero: a refused descriptor_default leaves no stale field. */
+static int bytes_zero(const void *p, size_t size) {
+    const unsigned char *b = (const unsigned char *)p;
+    size_t k;
+    for (k = 0; k < size; ++k) if (b[k] != 0u) return 0;
+    return 1;
+}
+
 int main(int argc, char **argv) {
     UlcnetModelIoDescriptor d4, d8, d64, invalid;
     UlcnetPrepostConfig c4, c8, c64, bad_cfg;
@@ -281,13 +289,17 @@ int main(int argc, char **argv) {
     /* D outside the exporter's bounds builds no grid, and an invalid grid builds no descriptor. */
     CHECK(grid_with_depth(1).n_fft == 0);
     CHECK(grid_with_depth(65).n_fft == 0);
+    /* A refusal leaves the descriptor zeroed, whatever it held. */
     bad_grid = g8;
     bad_grid.delay_depth = 1;
-    CHECK(ulcnet_model_io_descriptor_default(&bad_grid, &invalid) != 0);
+    memset(&invalid, 0xA5, sizeof invalid);
+    CHECK(ulcnet_model_io_descriptor_default(&bad_grid, &invalid) != 0 && bytes_zero(&invalid, sizeof invalid));
     bad_grid = g8;
     bad_grid.n_bins += 1;
-    CHECK(ulcnet_model_io_descriptor_default(&bad_grid, &invalid) != 0);
-    CHECK(ulcnet_model_io_descriptor_default(NULL, &invalid) != 0);
+    memset(&invalid, 0xA5, sizeof invalid);
+    CHECK(ulcnet_model_io_descriptor_default(&bad_grid, &invalid) != 0 && bytes_zero(&invalid, sizeof invalid));
+    memset(&invalid, 0xA5, sizeof invalid);
+    CHECK(ulcnet_model_io_descriptor_default(NULL, &invalid) != 0 && bytes_zero(&invalid, sizeof invalid));
     CHECK(ulcnet_prepost_config_defaults(&c4, &g4) == 0 && ulcnet_prepost_config_defaults(&c8, &g8) == 0 &&
           ulcnet_prepost_config_defaults(&c64, &g64) == 0);
     host_register(&c4); host_register(&c8); host_register(&c64);

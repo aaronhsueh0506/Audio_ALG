@@ -11,12 +11,9 @@ STREAM_INCLUDES := -Idfn2 -I../../lib/ainr/dfn2 -I../common -I../common/tests
 # models sets its own MODELS.
 MODELS := full=AINR_MODEL_ID_FULL lite=AINR_MODEL_ID_LITE full_l0=AINR_MODEL_ID_FULL_L0
 MODEL_DEFINE := AINR_TEST_MODEL_ID
-ifneq ($(origin MASK_ONLY),undefined)
-$(error MASK_ONLY is gone: one archive runs the full and the mask-only model (DFN2GridSpec.mask_only))
-endif
 
 # The suites link this archive, the dfn2 archive and audiolib; DFN2_LIB asks dfn2/ for its archive's path the first time
-# a recipe uses it (a plain `make clean` / `print-cflags` never runs a sub-make).
+# a recipe uses it (a plain `make clean` never runs a sub-make).
 TEST_LIBS = "$(LIB)" "$(DFN2_LIB)" "$(COMMON_LIB)"
 
 include $(STREAM_ROOT)/common/stream.mk

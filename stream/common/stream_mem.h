@@ -1,7 +1,6 @@
-/* Library-internal helpers of the stream/ modules: the 16-byte-aligned pool carve, the FNV-1a-32 fold for each
- * module's build_flags_hash, the float-to-int16 PCM saturate, the input range check, the pool descriptor and the
- * tensor-view setters shared by the model streams and products. Header-only; StreamMemReq is in stream_run.h.
- * Not a customer header. */
+/* Library-internal helpers of the stream/ modules: the 16-byte-aligned pool carve, the float-to-int16 PCM saturate,
+ * the input range check, the pool descriptor and the tensor-view setters shared by the model streams and products.
+ * Header-only; StreamMemReq is in stream_run.h. Not a customer header. */
 
 #ifndef STREAM_COMMON_MEM_H
 #define STREAM_COMMON_MEM_H
@@ -34,16 +33,15 @@ static inline int stream_carve(unsigned char *base, size_t *cursor, size_t bytes
     return 0;
 }
 
-/* One FNV-1a-32 fold of `v`'s four bytes into `h`: once per field, seeded with AC_FNV1A_SEED. */
-static inline uint32_t stream_fnv1a_u32(uint32_t h, uint32_t v) {
-    return ac_fnv1a_u32(h, v);
-}
-
 /* dst[k] = src[k] / 32768 for k < n: int16 PCM to float, full scale 1.0f. */
 static inline void stream_s16_to_f32(float *dst, const int16_t *src, size_t n) {
     size_t k;
     for (k = 0; k < n; ++k) dst[k] = (float)src[k] / 32768.0f;
 }
+
+/* Largest accepted |bin| of a spectrum entry that has no model-scale bound, as IEEE bits (FLT_MAX): a NaN, an Inf or
+ * anything beyond is refused. */
+#define STREAM_FINITE_BIN_LIMIT_BITS 0x7F7FFFFFu
 
 /* 1 when every |x[k]| <= the float whose IEEE bits are limit_bits; NaN and Inf are above any finite limit. */
 static inline int stream_plane_within(const float *x, size_t n, uint32_t limit_bits)

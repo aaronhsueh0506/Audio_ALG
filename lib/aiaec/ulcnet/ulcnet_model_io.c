@@ -15,8 +15,9 @@
     X(frames_per_call, g->frames_per_call)
 
 int ulcnet_model_io_descriptor_default(const UlcnetGrid *g, UlcnetModelIoDescriptor *descriptor) {
-    if (!descriptor || ulcnet_grid_validate(g) != ULCNET_GRID_OK) return -1;
+    if (!descriptor) return -1;
     memset(descriptor, 0, sizeof(*descriptor));
+    if (ulcnet_grid_validate(g) != ULCNET_GRID_OK) return -1;
     descriptor->delay_depth = g->delay_depth;
 #define ULCNET_SET_FIELD(field, value) descriptor->field = (value);
     ULCNET_MODEL_IO_DESCRIPTOR_FIELDS(ULCNET_SET_FIELD)

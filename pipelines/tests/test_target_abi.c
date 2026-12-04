@@ -108,7 +108,9 @@ static UlcnetStream *ulcnet_stream_abi_init_ex(void *mem, size_t bytes, const Ul
 }
 
 /* The pre/post APIs call their descriptor query get_mem_size. */
-#define dfn3_prepost_get_mem_requirements dfn3_prepost_get_mem_size
+static int dfn3_prepost_get_mem_requirements(const DFN3PrepostConfig *cfg, DFN3PrepostMemReq *req) {
+    return dfn3_prepost_get_mem_size(cfg, req);
+}
 
 int main(int argc, char **argv) {
     uint32_t pointer_bytes = (uint32_t)sizeof(void *), foreign_pointer_bytes;

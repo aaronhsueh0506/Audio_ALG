@@ -8,7 +8,6 @@
 # members and exports.
 CC ?= cc
 AR ?= ar
-RANLIB ?= ranlib
 CFLAGS ?= -O2 -std=c99 -Wall -Wextra -Wpedantic
 EXTRA_CFLAGS ?=
 SIMD ?= 1

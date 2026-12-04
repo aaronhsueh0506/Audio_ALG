@@ -37,10 +37,6 @@ extern "C" {
 static inline float dfn2_stft_scale(int n_fft) { return 1.0f / sqrtf((float)n_fft); }
 static inline float dfn2_stft_unscale(int n_fft) { return sqrtf((float)n_fft); }
 
-#ifdef DFN2_MASK_ONLY
-#error "DFN2_MASK_ONLY is no longer a build switch: set DFN2GridSpec.mask_only (one archive runs both models)"
-#endif
-
 /* What a trained and exported model fixes (config.ini [signal], [model]). mask_only 1 is the mask-only model
  * (export_onnx.py --mask-only, stage 1 alone, no deep filter): df_order is only range-checked (stored 0) and
  * df_lookahead must be 0; 0 is the full model. frames_per_call = heads per accelerator call. */

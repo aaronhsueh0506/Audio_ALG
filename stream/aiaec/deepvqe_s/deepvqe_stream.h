@@ -13,8 +13,7 @@
  * Run status (stream_run.h): 0 = every head written; STREAM_RUN_NOT_STARTED = the device state was not touched; any other
  * value = it may be dirty. The library advances the state generation whenever the device state may no longer be the one to
  * continue from (reset, refused commit, a dirty status); each advance also empties the CCM ring. Before a run, zero the
- * accelerator's state when io.state_generation differs from the value at the last zeroing; it is written every call, also
- * with the optional registered state.
+ * accelerator's state when io.state_generation differs from the value at the last zeroing; it is written every call.
  * A status other than 0 fails CLOSED: the batch's spectra are zero, but the overlap-add still carries the previous hop, so
  * pcm_out is not fully zero except on the first bypass. */
 
@@ -40,16 +39,11 @@ typedef struct DeepVqeStreamConfig {
     /* Non-zero: a spectrum-only stream. Only the _freq entries run (the PCM entries return STREAM_ERR_CONTRACT and change
      * nothing) and the pool holds no FFT, STFT / ISTFT or PCM scratch. 0: both entry families. */
     int freq_only;
-    /* Optional borrowed state registration by DeepVqeStateId (see deepvqe_prepost.h): every pointer non-NULL with a
-     * nonzero count, or all NULL / 0 (the accelerator owns its state). Not in the pool size; the mode is in the hash. */
-    float  *state[DEEPVQE_STATE_COUNT];
-    size_t  state_elements[DEEPVQE_STATE_COUNT];
 } DeepVqeStreamConfig;
 
 typedef struct DeepVqeStream DeepVqeStream;
 
-/* Exact pool size for cfg, as the descriptor init compares. -1 (desc untouched) on NULL, an invalid grid, or a partial
- * state registration. */
+/* Exact pool size for cfg, as the descriptor init compares. -1 (desc untouched) on NULL or an invalid grid. */
 int deepvqe_stream_get_mem_size(const DeepVqeStreamConfig *cfg, StreamPoolDesc *desc);
 
 /* Constructs in caller memory (DEEPVQE_STREAM_ALIGNMENT-aligned, >= desc->bytes), starts reset; no heap, no stdio. `desc`
@@ -58,8 +52,7 @@ int deepvqe_stream_get_mem_size(const DeepVqeStreamConfig *cfg, StreamPoolDesc *
 DeepVqeStream *deepvqe_stream_init(const DeepVqeStreamConfig *cfg, void *pool, size_t pool_bytes,
                                    const StreamPoolDesc *desc);
 
-/* Back to the start: framing (when the stream has it) and DeepVqePrepost reset (registered state zeroed, generation
- * advanced, CCM ring cleared). */
+/* Back to the start: framing (when the stream has it) and DeepVqePrepost reset (generation advanced, CCM ring cleared). */
 void deepvqe_stream_reset(DeepVqeStream *s);
 
 /* Generation of the recurrent state; 0 for NULL. */

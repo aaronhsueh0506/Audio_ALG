@@ -55,11 +55,9 @@ typedef enum AiaecFamily { AIAEC_FAMILY_PCM = 0, AIAEC_FAMILY_FREQ = 1 } AiaecFa
 /* One core serves both families; the public context types are thin wrappers so a pool or ctx of
  * one family cannot be handed to the other family's entry at compile time. */
 typedef struct AiaecCore {
-    AiaecConfig cfg;       /* cfg.model_id names the model */
-    AiaecFamily family;
+    int model_id;
     int frames_per_call;   /* N */
-    int hop;
-    int n_bins;
+    int hop_in;
     union {
         struct {
             DeepVqeStream *inner;
@@ -253,8 +251,6 @@ static int aiaec_core_init(const AiaecConfig *cfg, AiaecFamily family, void *poo
             deepvqe_stream_init(&scfg, lay.inner_pool, (size_t)plan.inner.bytes, &plan.inner);
         if (!lay.core->u.deepvqe.inner) return AIAEC_ERR_POOL;
         lay.core->u.deepvqe.grid = plan.grid.deepvqe;
-        lay.core->hop = plan.grid.deepvqe.hop;
-        lay.core->n_bins = plan.grid.deepvqe.n_bins;
         break;
     }
     case AIAEC_MODEL_ID_HYBRID: {
@@ -265,17 +261,15 @@ static int aiaec_core_init(const AiaecConfig *cfg, AiaecFamily family, void *poo
             ulcnet_stream_init(&scfg, lay.inner_pool, (size_t)plan.inner.bytes, &plan.inner);
         if (!lay.core->u.ulcnet.inner) return AIAEC_ERR_POOL;
         lay.core->u.ulcnet.grid = plan.grid.ulcnet;
-        lay.core->hop = plan.grid.ulcnet.hop;
-        lay.core->n_bins = plan.grid.ulcnet.n_bins;
         break;
     }
     default:
         return AIAEC_ERR_MODEL_ID;
     }
 
-    lay.core->cfg = *cfg;
-    lay.core->family = family;
+    lay.core->model_id = plan.model->model_id;
     lay.core->frames_per_call = plan.frames_per_call;
+    lay.core->hop_in = cfg->hop_in;
     lay.core->block_open = 0;
     *core_out = lay.core;
     return AIAEC_OK;
@@ -309,7 +303,7 @@ int aiaec_init_freq(const AiaecConfig *cfg, void *pool, size_t pool_bytes, Aiaec
 
 static void aiaec_core_reset(AiaecCore *c)
 {
-    switch (c->cfg.model_id) {
+    switch (c->model_id) {
     case AIAEC_MODEL_ID_E2E: deepvqe_stream_reset(c->u.deepvqe.inner); break;
     case AIAEC_MODEL_ID_HYBRID: ulcnet_stream_reset(c->u.ulcnet.inner); break;
     default: break;
@@ -322,7 +316,7 @@ void aiaec_reset_freq(AiaecFreqCtx *ctx) { if (ctx) aiaec_core_reset(&ctx->core)
 
 static unsigned int aiaec_core_generation(const AiaecCore *c)
 {
-    switch (c->cfg.model_id) {
+    switch (c->model_id) {
     case AIAEC_MODEL_ID_E2E: return deepvqe_stream_state_generation(c->u.deepvqe.inner);
     case AIAEC_MODEL_ID_HYBRID: return ulcnet_stream_state_generation(c->u.ulcnet.inner);
     default: return 0u;
@@ -392,7 +386,7 @@ static int aiaec_open_deepvqe(AiaecCore *c, const AiaecInput *pin, const AiaecFr
 {
     const AiaecInputKind kind = pin ? pin->kind : fin->kind;
     const int count = pin ? pin->samples : fin->frames;
-    const int want = pin ? c->cfg.hop_in : c->frames_per_call;
+    const int want = pin ? c->hop_in : c->frames_per_call;
     DeepVqeHopIO hio;
     int rc;
 
@@ -418,7 +412,7 @@ static int aiaec_open_ulcnet(AiaecCore *c, const AiaecInput *pin, const AiaecFre
 {
     const AiaecInputKind kind = pin ? pin->kind : fin->kind;
     const int count = pin ? pin->samples : fin->frames;
-    const int want = pin ? c->cfg.hop_in : c->frames_per_call;
+    const int want = pin ? c->hop_in : c->frames_per_call;
     const AiaecAlignEvent *events = pin ? pin->u.residual_far.events : fin->u.residual_far.events;
     const int event_count = pin ? pin->u.residual_far.event_count : fin->u.residual_far.event_count;
     UlcnetStreamEvent stream_events[ULCNET_MODEL_MAX_FRAMES_PER_CALL];
@@ -457,7 +451,7 @@ static int aiaec_prepare_work(AiaecCore *c, const AiaecInput *pin, const AiaecFr
     int rc;
 
     if (c->block_open) return AIAEC_ERR_SEQUENCE;
-    switch (c->cfg.model_id) {
+    switch (c->model_id) {
     case AIAEC_MODEL_ID_E2E: rc = aiaec_open_deepvqe(c, pin, fin, work); break;
     case AIAEC_MODEL_ID_HYBRID: rc = aiaec_open_ulcnet(c, pin, fin, work); break;
     default: return AIAEC_ERR_MODEL_ID;   /* init admits no other model */
@@ -473,10 +467,10 @@ int aiaec_precheck(const AiaecCtx *ctx, AiaecInputKind kind, int samples, int ev
 
     if (!ctx) return AIAEC_ERR_NULL;
     c = &ctx->core;
-    model = aiaec_model_find(c->cfg.model_id);
+    model = aiaec_model_find(c->model_id);
     if (c->block_open) return AIAEC_ERR_SEQUENCE;
     if (!model || kind != model->input_kind) return AIAEC_ERR_INPUT_KIND;
-    if (samples != c->cfg.hop_in) return AIAEC_ERR_INPUT_SIZE;
+    if (samples != c->hop_in) return AIAEC_ERR_INPUT_SIZE;
     if (kind == AIAEC_INPUT_RESIDUAL_FAR && event_count != c->frames_per_call) return AIAEC_ERR_INPUT_SIZE;
     return AIAEC_OK;
 }
@@ -501,7 +495,7 @@ static int aiaec_core_postprocess(AiaecCore *c, int run_status, int16_t *pcm_out
     if (!c->block_open) return AIAEC_ERR_SEQUENCE;
     c->block_open = 0;
 
-    switch (c->cfg.model_id) {
+    switch (c->model_id) {
     case AIAEC_MODEL_ID_E2E:
         rc = pcm_out ? deepvqe_stream_post_process(c->u.deepvqe.inner, run_status, pcm_out)
                      : deepvqe_stream_post_process_freq(c->u.deepvqe.inner, run_status, out_re, out_im);

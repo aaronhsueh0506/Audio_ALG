@@ -811,7 +811,7 @@ static int stale_pool_is_refused_untouched(void) {
     memset(pool, 0xa5, most);
     p = dfn3_prepost_init_ex(pool, most, &cfg, &req);
     CHECK(p != NULL);
-    for (int field = 0; field < 6; ++field) {
+    for (int field = 0; field < 7; ++field) {
         bad = req;
         switch (field) {
         case 0: ++bad.descriptor_version; break;
@@ -819,6 +819,7 @@ static int stale_pool_is_refused_untouched(void) {
         case 2: bad.reserved0 = 1u; break;
         case 3: bad.build_flags_hash ^= 1u; break;
         case 4: bad.alignment *= 2u; break;
+        case 5: bad.reserved = 1u; break;
         default: ++bad.bytes; break;
         }
         fill_state(7.0f);

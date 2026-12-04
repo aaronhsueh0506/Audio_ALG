@@ -255,11 +255,10 @@ def test_far_input_mode_recorded_legacy_default_and_unknown_rejected():
         require_checkpoint_contract({'contract': unknown}, contract)
 
 
-def test_deployed_far_mode_is_a_real_c_enumerator():
-    """The deployed seam name must map to a C value; a typo cannot.
+def test_deployed_far_mode_has_an_export_value():
+    """The deployed seam name must map to an export value; a typo cannot.
 
-    Both exporters stamp this string beside its numeric enumerator, and a
-    board rejects a descriptor whose two halves disagree.
+    Both exporters stamp this string beside its numeric value.
     """
     assert DEPLOYED_FAR_INPUT_MODE in FAR_INPUT_MODE_C_VALUES
     assert far_input_mode_c_value(DEPLOYED_FAR_INPUT_MODE) == 0
@@ -268,17 +267,17 @@ def test_deployed_far_mode_is_a_real_c_enumerator():
     assert DEPLOYED_FAR_INPUT_MODE in training_common.FAR_INPUT_MODES
 
 
-def test_calibration_only_far_mode_has_no_c_value_on_purpose():
+def test_calibration_only_far_mode_has_no_export_value_on_purpose():
     """``model_native_far`` describes recording, never a deployed wiring.
 
     It exists only so a calibration report can say "this model has no
     separate far seam" instead of borrowing a deployment name. Refusing it a
-    C enumerator is the intended behaviour: an integrator who somehow got it
-    into a descriptor must fail loudly rather than land on enumerator 0
-    (raw_far) by default.
+    value is the intended behaviour: an integrator who somehow got it into the
+    metadata must fail loudly rather than land on value 0 (raw_far) by
+    default.
     """
     assert CALIBRATION_ONLY_FAR_INPUT_MODE not in FAR_INPUT_MODE_C_VALUES
-    with pytest.raises(ValueError, match='has no C enum value'):
+    with pytest.raises(ValueError, match='has no export value'):
         far_input_mode_c_value(CALIBRATION_ONLY_FAR_INPUT_MODE)
     # And it is not a trainable mode either.
     assert (CALIBRATION_ONLY_FAR_INPUT_MODE

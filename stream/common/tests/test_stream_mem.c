@@ -1,4 +1,4 @@
-/* stream_mem.h unit test: StreamMemReq layout, stream_carve, stream_fnv1a_u32, stream_plane_within,
+/* stream_mem.h unit test: StreamMemReq layout, stream_carve, stream_plane_within,
  * stream_planes_within, stream_s16_to_f32, stream_borrowed_fft_size, stream_set_in / stream_set_out, StreamPoolDesc,
  * stream_pool_desc_equal, stream_pool_check, the streams' float -> int16 output rule (sk_clip_scale_to_s16_arr) and the
  * stream_test.h helpers they use. */
@@ -323,7 +323,6 @@ int main(void) {
     cur = 24;
     CHECK(stream_carve(NULL, &cur, (size_t)-1, &p) == -1 && cur == 24, "overflow leaves cursor");
 
-    CHECK(stream_fnv1a_u32(AC_FNV1A_SEED, 0u) == 0x4b95f515u, "fnv1a of 0 (got %08x)", stream_fnv1a_u32(AC_FNV1A_SEED, 0u));
     CHECK(clip_s16(0.5f) == 16384 && clip_s16(2.0f) == 32767 &&
           clip_s16(-2.0f) == -32768 && clip_s16(NAN) == 0 &&
           clip_s16(INFINITY) == 32767 && clip_s16(-INFINITY) == -32768, "saturate");

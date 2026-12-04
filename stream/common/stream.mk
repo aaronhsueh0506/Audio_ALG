@@ -8,9 +8,9 @@
 #   WERROR            default 0; a module may default it to 1 (?=) before the include
 #   MODELS, MODEL_DEFINE   for RUN_PER_MODEL: `tag=ID ...` and the macro name that carries the ID
 #   TEST_LIBS         what a test links after its own sources (default: the archive, then audiolib)
-# Provides: CC CXX AR RANLIB CFLAGS LDFLAGS (defaults), SIMD BACKEND WERROR EXTRA_CFLAGS handling, COMMON_LIB and
+# Provides: CC CXX AR CFLAGS LDFLAGS (defaults), SIMD BACKEND WERROR EXTRA_CFLAGS handling, COMMON_LIB and
 # COMMON_HEADERS, SIMD_CPPFLAGS, BUILD_DIR OBJ_DIR LIB LIB_OBJECTS, the object rule, and the targets all lib
-# print-lib-path print-cflags print-sources audit-no-stdio clean (clean:: also takes extra recipes) _cfg_guard.
+# print-lib-path print-sources audit-no-stdio clean (clean:: also takes extra recipes) _cfg_guard.
 
 ifeq ($(strip $(STREAM_ROOT)),)
 $(error STREAM_ROOT must be set before including stream.mk)
@@ -22,7 +22,6 @@ endif
 CC ?= cc
 CXX ?= c++
 AR ?= ar
-RANLIB ?= ranlib
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
 # The hook for a caller's own flags (e.g. a cross-compile -arch/--target); lib/deps.mk forwards it to sub-makes.
 EXTRA_CFLAGS ?=
@@ -62,7 +61,7 @@ LIB_OBJECTS := $(addprefix $(OBJ_DIR)/,$(addsuffix .o,$(basename $(notdir $(SOUR
 VPATH := $(filter-out ./,$(sort $(dir $(SOURCES))))
 TEST_LIBS ?= "$(LIB)" "$(COMMON_LIB)"
 
-.PHONY: all lib print-lib-path print-cflags print-sources audit-no-stdio clean _cfg_guard
+.PHONY: all lib print-lib-path print-sources audit-no-stdio clean _cfg_guard
 
 all: lib
 
@@ -70,9 +69,6 @@ lib: $(LIB)
 
 print-lib-path:
 	@echo "$(abspath $(LIB))"
-
-print-cflags:
-	@printf '%s\n' "$(CFLAGS) $(SIMD_CPPFLAGS)"
 
 print-sources:
 	@printf '%s\n' "$(SOURCES)"

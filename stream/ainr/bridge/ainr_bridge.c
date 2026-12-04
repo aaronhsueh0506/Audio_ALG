@@ -16,8 +16,11 @@
 #define BRIDGE_ALIGN 16u
 #define B48_RATE AINR_BRIDGE_MODEL_RATE
 #define B48_FFT  AINR_BRIDGE_MODEL_FFT
-#define B48_HOP  AINR_BRIDGE_MODEL_HOP
+#define B48_HOP  512
 #define B48_BINS AINR_BRIDGE_MODEL_BINS
+/* Bit pattern of 2^68, the largest |bin| (audio scale) the bridge takes or hands out: the 2^63 bound of a model that
+ * scales its spectra by 1/32. A non-finite bin compares above it. */
+#define B48_BIN_LIMIT_BITS 0x61800000u
 /* FIFO capacities: 511 leftover samples plus one upsampled host hop (<= 768);
  * the output FIFO holds the prefill, one hop of surplus and two downsampled frames. */
 #define FIFO48_CAP   1536
@@ -160,16 +163,16 @@ static int resolve(const AinrBridgeConfig *cfg, Resolved *r) {
 static void fill_descriptor(const AinrBridgeConfig *cfg, const Resolved *r,
                             AinrBridgeMemReq *out) {
     uint32_t h = AC_FNV1A_SEED;
-    h = stream_fnv1a_u32(h, AINR_BRIDGE_LAYOUT_VERSION);
-    h = stream_fnv1a_u32(h, (uint32_t)cfg->sample_rate);
-    h = stream_fnv1a_u32(h, (uint32_t)r->fft_n);
-    h = stream_fnv1a_u32(h, (uint32_t)cfg->lookahead_frames);
-    h = stream_fnv1a_u32(h, (uint32_t)FIFO48_CAP);
-    h = stream_fnv1a_u32(h, (uint32_t)OUT_FIFO_CAP);
+    h = ac_fnv1a_u32(h, AINR_BRIDGE_LAYOUT_VERSION);
+    h = ac_fnv1a_u32(h, (uint32_t)cfg->sample_rate);
+    h = ac_fnv1a_u32(h, (uint32_t)r->fft_n);
+    h = ac_fnv1a_u32(h, (uint32_t)cfg->lookahead_frames);
+    h = ac_fnv1a_u32(h, (uint32_t)FIFO48_CAP);
+    h = ac_fnv1a_u32(h, (uint32_t)OUT_FIFO_CAP);
     /* The resamplers' pool sizes: a pool recorded against another resampler layout
      * is refused on the hash. */
-    h = stream_fnv1a_u32(h, (uint32_t)r->up_bytes);
-    h = stream_fnv1a_u32(h, (uint32_t)r->down_bytes);
+    h = ac_fnv1a_u32(h, (uint32_t)r->up_bytes);
+    h = ac_fnv1a_u32(h, (uint32_t)r->down_bytes);
     memset(out, 0, sizeof(*out));
     out->descriptor_version = STREAM_POOL_DESC_VERSION;
     out->layout_version = AINR_BRIDGE_LAYOUT_VERSION;
@@ -395,7 +398,7 @@ static int bins_in_range(const Complex *x, int n) {
     for (k = 0; k < 2 * n; ++k) {
         uint32_t bits;
         memcpy(&bits, &f[k], sizeof bits);
-        if ((bits & 0x7FFFFFFFu) > AINR_BRIDGE_BIN_LIMIT_BITS) return 0;
+        if ((bits & 0x7FFFFFFFu) > B48_BIN_LIMIT_BITS) return 0;
     }
     return 1;
 }
