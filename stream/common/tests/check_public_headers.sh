@@ -1,12 +1,12 @@
 #!/bin/sh
 # Customer header set (docs/maintenance/models.md, "Customer header set"). The run-contract block of ainr.h and aiaec.h
-# (`#ifndef STREAM_COMMON_RUN_H` to its `#endif`, one per header) equals stream_run.h's. Each customer header compiles
-# on its own with its product's root (a release ships no stream_run.h; audiolib roots only for ainr_bridge.h), as C99
-# -Wpedantic -Werror and as C++11, and the two product headers compile in one unit either way round (the shared guard).
-# The whole set with stream_check.h is one C99 unit and the same unit as C++11, both
-# DFN2 products: every ainr_ / aiaec_ / stream_ function it declares is referenced, and the C++ object references the
-# same external symbols as the C object, none mangled (header-only static functions have no linkage to keep). A
-# positive control each proves the block compare and the mangling scan would fire.
+# (`#ifndef STREAM_COMMON_RUN_H` to its `#endif`, one per header) equals stream_run.h's, and no header of the set names a
+# model or a model-internal term. Each customer header compiles on its own with its product's root (a release ships no
+# stream_run.h; audiolib roots only for ainr_bridge.h), as C99 -Wpedantic -Werror and as C++11, and the two product
+# headers compile in one unit either way round (the shared guard). The whole set with stream_check.h is one C99 unit and
+# the same unit as C++11: every ainr_ / aiaec_ / stream_ function it declares is referenced, and the C++ object
+# references the same external symbols as the C object, none mangled (header-only static functions have no linkage to
+# keep). A positive control each proves the block compare, the name guard and the mangling scan would fire.
 # Usage: check_public_headers.sh CC CXX COMMON_DIR BUILD_DIR   (run from stream/common)
 set -eu
 CC=$1; CXX=$2; COMMON_DIR=$3; OUT=$4
@@ -35,6 +35,35 @@ sed 's/^\(#define STREAM_WORK_MAX_OUTPUTS[[:space:]][[:space:]]*\)[0-9][0-9]*/\1
 block "$OUT/run_block_mutant.h" > "$OUT/run_block.h"
 if cmp -s "$OUT/run_block.ref" "$OUT/run_block.h"; then
     echo "check-public-headers: positive control: a changed block was not seen" >&2; exit 1; fi
+
+# No model name or model-internal term in a customer header, comments included (case-insensitive, matched between
+# non-letters: "DFN2" and "Align_ULCNet" hit, "ERB" stays legal).
+# "DF" alone is matched case-sensitively and word-bounded, so hex digits and other words stay legal.
+DF_RE='(^|[^[:alnum:]_])DF([^[:alnum:]_]|$)'
+MODEL_RE='(^|[^[:alpha:]])(dfn|deep[ _-]?filter[[:alpha:]]*|deepvqe|ulcnet|gtcrn|rnnoise|cruse|cagcrn|gru|ccm)([^[:alpha:]]|$)'
+CUSTOMER_HEADERS="stream_run.h stream_check.h ../ainr/ainr.h ../aiaec/aiaec.h ../ainr/bridge/ainr_bridge.h
+../aiaec/front/aiaec_front.h ../ainr/ainr_erb_file.h"
+for h in $CUSTOMER_HEADERS; do
+    [ -f "$h" ] || { echo "check-public-headers: $h: customer header not found" >&2; exit 1; }
+    if hits=$(grep -nEi "$MODEL_RE" "$h" || grep -nE "$DF_RE" "$h"); then
+        echo "check-public-headers: $h: a model name or model-internal term:" >&2
+        echo "$hits" >&2; exit 1
+    fi
+done
+# Positive control: each term is seen alone on a line and inside a comment; ERB and near misses are not.
+for t in DFN DFN2 DeepFilterNet3 "deep filter" DeepVQE-S Align_ULCNet GTCRN rnnoise_erb CRUSE CAGCRN GRU CCM; do
+    for line in "$t" "/* the $t model */"; do
+        printf '%s\n' "$line" > "$OUT/model_name_probe.h"
+        grep -Eiq "$MODEL_RE" "$OUT/model_name_probe.h" ||
+            { echo "check-public-headers: positive control: '$line' was not seen" >&2; exit 1; }
+    done
+done
+printf '/* the DF stage */\n' > "$OUT/model_name_probe.h"
+grep -Eq "$DF_RE" "$OUT/model_name_probe.h" ||
+    { echo "check-public-headers: positive control: 'DF' was not seen" >&2; exit 1; }
+printf '/* ERB tables, an AiaecAlignEvent, a drum, gruel, accommodate, 0xDF, DFT, df */\n' > "$OUT/model_name_probe.h"
+if grep -Eiq "$MODEL_RE" "$OUT/model_name_probe.h" || grep -Eq "$DF_RE" "$OUT/model_name_probe.h"; then
+    echo "check-public-headers: positive control: a legal word was flagged" >&2; exit 1; fi
 
 # $1 = include roots, the rest = headers: one unit of those headers, C99 and C++11, with those roots only.
 alone() {

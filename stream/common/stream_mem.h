@@ -1,6 +1,7 @@
-/* Library-internal helpers of the stream/ modules: the 16-byte-aligned pool carve, the float-to-int16 PCM saturate,
- * the input range check, the pool descriptor and the tensor-view setters shared by the model streams and products.
- * Header-only; StreamMemReq is in stream_run.h. Not a customer header. */
+/* Library-internal helpers of the stream/ modules: the pre/post status codes, the aligned pool carve, the
+ * int16-to-float conversion, the input range check, the borrowed-FFT size, the tensor-view setters and the pool
+ * descriptor, shared by the model streams and products. Header-only; StreamMemReq is in stream_run.h. Not a customer
+ * header. */
 
 #ifndef STREAM_COMMON_MEM_H
 #define STREAM_COMMON_MEM_H
@@ -25,8 +26,8 @@ enum {
     STREAM_ERR_RANGE = -2
 };
 
-/* Reserves `bytes` at *cursor, 16-byte aligned; base NULL only sizes (out stays NULL). -1 on size
- * overflow, with *cursor and *out untouched. */
+/* Reserves `bytes` at *cursor rounded up to a multiple of 16 (*out = base + that offset); base NULL only sizes (out
+ * stays NULL). 0, or -1 on size overflow with *cursor and *out untouched. */
 static inline int stream_carve(unsigned char *base, size_t *cursor, size_t bytes, void **out) {
     if (ck_carve(base, cursor, bytes, 1u, out) != 0) return -1;
     if (out && !base) *out = NULL;
@@ -84,10 +85,11 @@ static inline void stream_set_out(StreamTensorOut *t, float *data, unsigned int 
     t->b = b; t->c = c; t->h = h; t->w = w;
 }
 
-/* The pool a stream needs, as get_mem_size reports it and init compares it whole: layout version, hash of the build
- * flags that shape the pool, alignment, bytes. reserved0 and reserved1 are 0. 32 bytes. */
+/* StreamPoolDesc.descriptor_version. */
 #define STREAM_POOL_DESC_VERSION 1u
 
+/* The pool a stream needs, as get_mem_size reports it and init compares it whole: layout version, hash of the build
+ * flags that shape the pool, alignment, bytes. reserved0 and reserved1 are 0. 32 bytes. */
 typedef struct StreamPoolDesc {
     uint32_t descriptor_version;
     uint32_t layout_version;

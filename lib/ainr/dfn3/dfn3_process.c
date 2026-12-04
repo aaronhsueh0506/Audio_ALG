@@ -20,7 +20,7 @@
 #define DF_COMMON_HAVE_NEON SK_HAVE_NEON
 
 /* ERB and complex features of one spectrum. erb_fwd: caller-loaded matrix, raw float32,
- * bin-major [n_bins][n_bands]. The library never derives a filterbank. */
+ * bin-major [n_bins][n_bands]. */
 #if defined(__GNUC__) && !defined(__clang__)
 /* gcc on 32-bit ARM warns that the scalar tail after the NEON loop cannot reach iteration 2^30 (an error under -Werror);
  * the tail is correct for every df_bins. */
@@ -39,9 +39,8 @@ static inline void df_common_features(
     float scale2 = analysis_scale * analysis_scale;
     memset(erb_work, 0, (size_t)n_bands * sizeof(float));
     skn_power_scale_f32(power, spec_re, spec_im, (size_t)n_bins, scale2);
-    /* Each band accumulates its bins in ascending k over its nonzero range. A
-     * non-finite power takes its whole row (Inf/NaN times 0 is NaN), walked bin by
-     * bin; other frames run band by band with accumulators in registers. */
+    /* Each band accumulates its bins in ascending k over its nonzero range; a non-finite power
+     * takes its whole row (Inf/NaN times 0 is NaN), walked bin by bin. */
     if (skn_all_finite_f32(power, (size_t)n_bins)) {
         /* n_bands is a multiple of 4 (dfn3_grid_make): the kernel runs bands in fours. */
         skn_erb_forward_banded_f32(power, erb_fwd, band_k0, band_k1, n_bands,
@@ -112,9 +111,8 @@ static inline void df_common_atten_lim(const float *noisy_re,
     sk_ema_f32(enh_im, noisy_im, mix, lim, bins);
 }
 
-/* Nonzero span of each of `lines` matrix lines: line i holds
- * m[i*line_step + j*elem_step] for j < len; the span is the first nonzero j to one
- * past the last (all-zero line: [0, 0); no matrix: full). Rows of [rows][cols]:
+/* Nonzero span [first, past-the-last) of each of `lines` matrix lines: line i holds m[i*line_step +
+ * j*elem_step], j < len (all-zero line: [0, 0); no matrix: full). Rows of [rows][cols]:
  * (rows, cols, cols, 1); columns: (cols, rows, 1, cols). */
 static void erb_spans(const float *m, int lines, int len, int line_step,
                       int elem_step, uint16_t *lo, uint16_t *hi)
@@ -134,11 +132,9 @@ static void erb_spans(const float *m, int lines, int len, int line_step,
     }
 }
 
-/* ---- Grid ---- */
-
-/* Python's round(x, digits) for 0 < x < 1: the decimal with `digits` places nearest the exact
- * binary value of x, a tie going to the even last digit. x * scale is first rounded to a
- * double, so the sign of x * scale - (t + 1/2) is taken from fma(), which rounds once. */
+/* Python's round(x, digits) for 0 < x < 1: the decimal nearest the exact binary value of x, a tie
+ * to the even last digit, returned as the nearest double. The sign of x * scale - (t + 1/2) comes
+ * from fma(), which rounds once (x * scale alone is already rounded). */
 static double round_decimals(double x, int digits)
 {
     double scale = 1.0;
@@ -153,12 +149,12 @@ static double round_decimals(double x, int digits)
     return t / scale;
 }
 
-/* Same value as train.py make_norm_alpha(): exp(-(hop / sample_rate) / tau_sec) rounded half to even to three
- * decimals, one more digit while that reaches 1.0, as float32. A tau that is not a float32 value (0.3) enters as its
- * float32 value. 0 for a non-positive argument. */
+/* train.py make_norm_alpha(): exp(-(hop / sample_rate) / tau_sec) rounded half to even to three decimals (one
+ * more while it reaches 1.0), as float32; a tau that is not a float32 value (0.3) enters as its float32
+ * value. 0 for a non-positive argument. */
 static float dfn3_norm_alpha(int sample_rate, int hop, float tau_sec)
 {
-    /* The loop is bounded: a hop of a few samples at a high rate never reaches 1.0 at 17 digits. */
+    /* The loop is bounded at 17 digits. */
     double exact;
     double alpha = 1.0;
     if (sample_rate <= 0 || hop <= 0 || !(tau_sec > 0.0f)) return 0.0f;
@@ -181,8 +177,7 @@ int dfn3_grid_make(DFN3Grid* grid, const DFN3GridSpec* spec)
     int n_bins;
     if (!grid || !spec) return DFN3_GRID_ERR_NULL;
     if (spec->sample_rate <= 0) return DFN3_GRID_ERR_SAMPLE_RATE;
-    /* The size rule of the framing is audiolib's: a size it cannot build has no memory size.
-     * The ERB spans of the state are 16-bit. */
+    /* a size the framing cannot build has no memory size; the state's ERB spans are 16-bit */
     ac_stft_config_default(&framing, spec->n_fft);
     if (ac_stft_get_mem_size(&framing) == 0u) return DFN3_GRID_ERR_N_FFT;
     n_bins = spec->n_fft / 2 + 1;
@@ -233,8 +228,7 @@ int dfn3_grid_make(DFN3Grid* grid, const DFN3GridSpec* spec)
     g.spec_norm_alpha = dfn3_norm_alpha(spec->sample_rate, g.hop, spec->spec_norm_tau_sec);
     if (!norm_alpha_ok(g.spec_norm_alpha)) return DFN3_GRID_ERR_SPEC_NORM;
 
-    /* float32 division and square root are correctly rounded, so these are the float32 values
-     * of 1/sqrt(n_fft) and sqrt(n_fft) on every compiler. */
+    /* Correctly rounded float32 division and square root: the same values on every compiler. */
     g.stft_scale = 1.0f / sqrtf((float)spec->n_fft);
     g.stft_unscale = sqrtf((float)spec->n_fft);
     *grid = g;
@@ -274,8 +268,6 @@ int dfn3_grid_validate(const DFN3Grid* grid)
     return DFN3_GRID_OK;
 }
 
-/* ---- State ---- */
-
 /* A state is usable once dfn3_state_init() recorded a grid. */
 static int state_ready(const DFN3State* st)
 {
@@ -283,7 +275,7 @@ static int state_ready(const DFN3State* st)
 }
 
 /* The block's one walk: dfn3_state_mem_size() runs it with base==NULL, dfn3_state_init() with
- * the block and the header, so size and carve cannot disagree. */
+ * the block, so size and carve cannot disagree. */
 static int state_layout(DFN3State* st, unsigned char* base, const DFN3Grid* g,
                         size_t* total)
 {
@@ -361,9 +353,8 @@ static float norm_seed_linear(float lo, float hi, float position)
     return v < vmin ? vmin : (v > vmax ? vmax : v);
 }
 
-/* The state at its start: the two normalisers at their linspace initial values and the ERB
- * spans derived again from the matrices the state holds (none right after init: spans full).
- * The arrays are zero. */
+/* The state at its start: normalisers at their linspace initial values, ERB spans derived from
+ * the matrices the state holds (none after init: spans full; a reset keeps the pointers). */
 static void state_begin(DFN3State* st)
 {
     const DFN3Grid* grid = &st->grid;
@@ -458,7 +449,7 @@ int dfn3_enhance_spectrum(DFN3State* st,
     const size_t frame_coefs = low * (size_t)df_order * 2u;
     if (!skn_all_finite_f32(erb_mask, (size_t)st->grid.n_erb) ||
         !skn_all_finite_f32(coefs, frame_coefs)) return 0;
-    /* DFN3 owns low bins with the raw spectrum; ERB masking owns highs. */
+    /* The deep filter owns the low bins (raw spectrum), the ERB mask the high ones. */
     skn_erb_expand_mask_f32(erb_mask, st->erb_inv,
                             st->erb_inv_lo, st->erb_inv_hi,
                             n_bins, st->grid.n_erb,
@@ -513,8 +504,7 @@ int dfn3_enhance_spectrum_stream(DFN3State* st,
     int head_slot;
     int target_slot;
 
-    /* Reject before changing any ring, clock or output, so a malformed head can be retried
-     * on the same frame. */
+    /* Refused before any ring, clock or output changes, so the frame can be retried. */
     if (!state_ready(st) || !current_spec_re || !current_spec_im || !out_re || !out_im ||
         !st->erb_inv || (heads_valid != 0 && heads_valid != 1) ||
         !isfinite(atten_lim_db)) return -1;
@@ -557,9 +547,8 @@ int dfn3_enhance_spectrum_stream(DFN3State* st,
                             n_bins, st->grid.n_erb,
                             st->scratch_power);
     if (st->grid.df_lookahead > mask_lookahead) {
-        /* The output frame is df_lookahead - mask_lookahead calls behind these heads: keep
-         * what it needs from them (the coefficients, and the masked high band, which reads
-         * the noisy frame of the head) until its turn. */
+        /* The output frame is df_lookahead - mask_lookahead calls behind these heads: keep what
+         * it needs (the coefficients and the masked high band) until its turn. */
         memcpy(st->coef_ring + (size_t)head_slot * frame_coefs, coefs,
                frame_coefs * sizeof(float));
         for (int k = df_bins; k < n_bins; ++k) {

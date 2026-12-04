@@ -1,6 +1,6 @@
-# ainr.h over the DFN2 model stream (dfn2/): one archive runs every model (AINR_MODEL_ID_FULL, _LITE, _FULL_L0);
-# cfg->model_id picks it at run time, the lite model through DFN2GridSpec.mask_only of dfn2_grids.h. ainr.c lives here,
-# one level above dfn2/, and only needs dfn2/'s headers, never a recompile of its core.
+# AINR product archive libainr.a: ainr.c over the DFN2 model archive of dfn2/, one archive for every model
+# (AINR_MODEL_ID_FULL, _LITE, _FULL_L0). The tests link the two archives; a customer links them merged (stream/Makefile).
+# `make test` runs every test-<job> below, each per model (MODELS) unless it names one.
 STREAM_ROOT := ..
 LIB_NAME := libainr.a
 SOURCES := ainr.c
@@ -35,9 +35,8 @@ TEST_DEPS := $(LIB) dfn2-lib $(wildcard tests/*.h) dfn2/tests/erb_fixture.h ainr
 	../common/graph_io.h ../common/stream_check.h ../common/tests/stream_test.h ../common/tests/stream_test_work.h \
 	$(COMMON_LIB) $(COMMON_HEADERS)
 
-# model_id: cfg->model_id picks the model at run time: 0 and an unknown id are refused by every entry before the grid is
-# read; each model resolves its grids (the table's rows sized, initialised and given their graph and head count, every
-# other N in 1..64 AINR_ERR_NO_GRAPH, N = 65 refused).
+# model_id: 0 and an unknown id refused by every entry; each model's rows sized, initialised and given their graph and
+# head count; every other N in 1..64 AINR_ERR_NO_GRAPH, N = 65 refused.
 test-model-id: MODELS := full=AINR_MODEL_ID_FULL
 test-model-id: tests/test_ainr_model_id.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,test_ainr_model_id,,,)

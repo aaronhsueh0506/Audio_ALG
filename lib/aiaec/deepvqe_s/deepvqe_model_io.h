@@ -13,10 +13,9 @@
 extern "C" {
 #endif
 
-/* Accelerator boundary version (two signal inputs, the CCM-tap head, sixteen rank-4 state tensors,
- * each returned in full); any rename, reshape, reorder or change of the tensor count bumps it.
- * frames_per_call does not: the signal/head tensors' time axis grows with it without changing
- * their names, count, or the (unaffected) state tensors; the grid refuses a mismatched N. */
+/* Accelerator boundary version (two signal inputs, the CCM-tap head, sixteen rank-4 state tensors, each returned in
+ * full); any rename, reshape, reorder or change of the tensor count bumps it. frames_per_call does not: it only
+ * grows the time axis of the signal and head tensors. */
 #define DEEPVQE_MODEL_IO_LAYOUT_VERSION 4u
 
 /* Graph input order after the two signal inputs (outputs: after the head). */

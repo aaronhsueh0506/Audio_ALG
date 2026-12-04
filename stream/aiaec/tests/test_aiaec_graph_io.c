@@ -1,13 +1,11 @@
-/* The AIAEC graph rows (graph_io_deepvqe.h, graph_io_ulcnet.h) and aiaec_get_graph_info() for the model this
- * binary is built for (-DAIAEC_TEST_MODEL_ID: 1 DeepVQE-S, 10 Align-ULCNet). Every row expands, follows the grid's
- * derived sizes (bins, the delay depth D of aiaec.c, frame_reset last at N > 1) and is a configuration the library
- * accepts. Over a sweep of (sr, fft, N): a configuration with a row gets exactly that row from aiaec_get_graph_info()
- * (N, model ID, input kind, every port with its peer); every other one gets aiaec_get_mem_size()'s code
- * (AIAEC_ERR_NO_GRAPH for a grid and N in range without a row); info is zeroed on every refusal. Every SUBMIT block of
- * real pre calls (PCM, _freq) passes stream_check_work() against its row. Align-ULCNet also runs an event hop: N = 1 is
- * BYPASS with an empty work, N = 4 at hop 2 puts frame_reset 0010 in the last signal. A SUBMIT work has pairwise
- * disjoint buffers and empty slots beyond its signals. The rows against a fresh export are pinned by
- * AIAEC/tests/test_aiaec_bind_info_pin.py. */
+/* The AIAEC graph rows (graph_io_deepvqe.h, graph_io_ulcnet.h) and aiaec_get_graph_info(), for the model this binary is
+ * built for (-DAIAEC_TEST_MODEL_ID: 1 DeepVQE-S, 10 Align-ULCNet). Every row expands, follows the grid's derived sizes
+ * and is a configuration the library accepts. Over a sweep of (sr, fft, N) a configuration with a row gets exactly that
+ * row (N, model ID, input kind, every port with its peer); every other gets aiaec_get_mem_size()'s code (AIAEC_ERR_NO_GRAPH
+ * for an in-range grid and N without a row), and info is zeroed on every refusal. Every SUBMIT block of real pre calls
+ * (PCM, _freq) passes stream_check_work() against its row; Align-ULCNet also runs an event hop (N = 1 BYPASS with an empty
+ * work, N = 4 at hop 2 frame_reset 0010). A SUBMIT work has pairwise disjoint buffers and empty slots beyond its signals.
+ * The rows against a fresh export are pinned by AIAEC/tests/test_aiaec_bind_info_pin.py. */
 
 #include <stdio.h>
 #include <stdlib.h>

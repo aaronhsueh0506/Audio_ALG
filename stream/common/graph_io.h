@@ -1,6 +1,6 @@
 /* Graph table machinery of the AI products: one GraphIoRow per exported graph (the per-model tables are
  * graph_io_<model>.h), the row and grid lookups and the expansion to the StreamWiring a product reports. Header-only,
- * SDK-free; included by ainr.c / aiaec.c and their tests, not a customer header. */
+ * SDK-free; not a customer header. */
 
 #ifndef GRAPH_IO_H
 #define GRAPH_IO_H
@@ -10,7 +10,7 @@
 
 #include "stream_run.h"
 
-/* Distinct from the STREAM_PORT_ERR_* codes and from each library's own codes. */
+/* Return codes, distinct from STREAM_PORT_ERR_* and the products' codes; the numbers are fixed (-302 is unassigned). */
 enum {
     GRAPH_IO_OK = 0,
     GRAPH_IO_ERR_NULL = -301,   /* NULL argument */
@@ -64,9 +64,9 @@ static inline int graph_io_has_grid(const GraphIoRow *rows, int row_count, int s
     return 0;
 }
 
-/* A row to its StreamWiring, each state port naming its other end. OK, or ERR_NULL / ERR_ROW (signals outside
- * 1..STREAM_WORK_MAX_INPUTS, heads outside 1..STREAM_WORK_MAX_OUTPUTS, a list beyond its array, a zero axis, a state
- * whose two ends differ); *w is zeroed first and stays zero on failure. */
+/* A row to its StreamWiring, each state port naming its other end. OK, ERR_NULL, or ERR_ROW (a signal or head count
+ * outside 1..STREAM_WORK_MAX_INPUTS / _OUTPUTS, a list beyond its array, a zero axis, a state whose ends differ); *w is
+ * zeroed first and stays zero on failure. */
 static inline int graph_io_expand(const GraphIoRow *row, StreamWiring *w)
 {
     int i, k, signals, heads;

@@ -1,12 +1,10 @@
-/* aiaec_front_preprocess() against the three calls it replaces. Two independent (front, block
- * context) pairs see the same scene: pair A through the one-shot entry, pair B through
- * aiaec_front_process_i16 + aiaec_front_fill_align_input + aiaec_preprocess. Every block the two
- * work structs must carry the same action, state generation and, tensor by tensor, the same
- * shapes and bit-identical float contents; after a deterministic non-identity accelerator the
- * postprocess PCM must be byte-equal. Run at 16k/256 N = 1 and 16k/512 N = 4 on the int16 path. The scene's delay
- * change makes one block an event (BYPASS at N = 1, a frame_reset bit at N = 4), so the events are in play. The
- * failure gates (NULL arguments, a context of another grid, a second pre before the post) must leave
- * the pair usable, with no postprocess owed, and leave the AEC where it was. */
+/* aiaec_front_preprocess() against the equivalent three-call sequence. Two independent (front, block context) pairs see the
+ * same scene: A through the one-shot entry, B through aiaec_front_process_i16 + aiaec_front_fill_align_input +
+ * aiaec_preprocess. Every block's work carries the same action, state generation, shapes and bit-identical tensors; after a
+ * deterministic non-identity accelerator the postprocess PCM is byte-equal. Run at 16k/256 N = 1 and 16k/512 N = 4 on the
+ * int16 path; the scene's delay change makes one block an event (BYPASS at N = 1, a frame_reset bit at N = 4). The failure
+ * gates (NULL arguments, a context of another grid, a second pre before the post) leave the pair usable, no postprocess
+ * owed, and the AEC where it was. */
 
 #include <math.h>
 #include <stdio.h>
@@ -192,9 +190,8 @@ static void run_gates(const Scene *sc) {
     free(pool512);
 }
 
-/* A refused call leaves the AEC and the context untouched: stream B gets a second pre at packet 20 while the
- * first is still open (AIAEC_ERR_SEQUENCE), stream A does not; every packet from 20 on, work and PCM, is
- * bit-identical between the two. */
+/* A refused call leaves the AEC and the context untouched: stream B gets a second pre at packet 20 while the first is
+ * still open (AIAEC_ERR_SEQUENCE), stream A does not; from packet 20 on, work and PCM are bit-identical. */
 static void run_duplicate(const Scene *sc, int fft, int n) {
     static int16_t pa[SAMPLES], pb[SAMPLES];
     const int hop_in = fft / 2 * n, packets = SAMPLES / hop_in, dup_at = 20 < packets ? 20 : packets / 2;

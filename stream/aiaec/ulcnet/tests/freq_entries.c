@@ -1,9 +1,8 @@
-/* The one-hop spectrum entries of ulcnet_stream (pre_process_freq / post_process_freq) in absolute terms: which hops
- * open a frame, what the accelerator is shown, what each hop hands back, when the state generation moves, the call
- * order, reset and the pool plan. Every expectation is built here: the edge rule, the front end and the mask
- * arithmetic are written again in this file (scalar, unfused), so an accepted hop is checked bit for bit against
- * arithmetic that does not come from the library, and an identity hop against the error spectrum handed in. The
- * stand-in accelerator writes a mask that is a hash of the tensors it is shown. Runs four grids. */
+/* The one-hop spectrum entries of ulcnet_stream (pre_process_freq / post_process_freq) in absolute terms: which hops open a
+ * frame, what the accelerator is shown, what each hop hands back, when the generation moves, call order, reset and the pool
+ * plan. The edge rule, front end and mask arithmetic are written again here (scalar, unfused), so an accepted hop is checked
+ * bit for bit against arithmetic not from the library and an identity hop against the error spectrum handed in. The stand-in
+ * accelerator writes a mask that hashes the tensors it is shown. Runs four grids. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -181,8 +180,8 @@ static int kind_of_call(int kind, int period, long call) {
     return period > 0 && call % period == 3 ? kind : K_PLAIN;
 }
 
-/* `n` hops of schedule `sc` through r; at hop `nan_err_at` (-1: none) the stream is first offered the hop with a NaN
- * in the error spectrum and must refuse it without moving; outs gets 2 * BINS floats per hop when given. The tally starts from *t (so a run can continue after a reset). */
+/* `n` hops of schedule `sc` through r; at hop `nan_err_at` (-1: none) the stream is first offered the hop with a NaN in the
+ * error spectrum and must refuse it without moving; outs gets 2 * BINS floats per hop when given. The tally starts from *t. */
 static int run_hops(Rig *r, const Sched *sc, int n, int kind, int period, int nan_err_at, uint32_t seed, Tally *t,
                     float *outs) {
     static float er[BINS_MAX], ei[BINS_MAX], fr[BINS_MAX], fi[BINS_MAX], re[BINS_MAX], im[BINS_MAX];

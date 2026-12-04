@@ -1,6 +1,6 @@
-/* DeepVQE-S pre/post class: per-frame functions and the model state between the caller's spectra and
- * the accelerator's tensors, frequency domain only. One call carries N = grid.frames_per_call frames
- * and one accelerator run; the caller sequences it:
+/* DeepVQE-S pre/post class: per-frame functions and model state between the caller's spectra and the accelerator's
+ * tensors, frequency domain only. One call carries N = grid.frames_per_call frames and one accelerator run; the caller
+ * owns the order (no per-call latch; nothing here names the stream):
  *
  *     deepvqe_prepost_pre_frame(p, k, mic_re, mic_im, far_re, far_im);   // k = 0 .. N-1
  *     deepvqe_prepost_views(p, &in, &out);        // after the last pre_frame: NaN-filled head, tensor views
@@ -8,16 +8,11 @@
  *     deepvqe_prepost_validate_run(p);            // after a run with status OK; ERR_NONFINITE: state restarted
  *     deepvqe_prepost_post_frame(p, k, mic_re, mic_im, out_re, out_im);  // k = 0 .. N-1, in order
  *
- * pre_frame writes frame k into the compressed model windows. post_frame applies the taps of frame k
- * to the CCM ring of the last TIME_ORDER raw microphone spectra, which the caller keeps from
- * pre_frame until post_frame (the ring advances once per post_frame). A run that did not succeed
- * is closed with deepvqe_prepost_zero_state() (or nothing when the device state was not touched).
- * The class holds no per-call latch: the caller owns the order. Nothing in it names the stream.
- *
- * Framing: one AcStft per stream and one AcIstft for the output, all from
- * ac_stft_config_default(&sc, n_fft) (sqrt-Hann, center 0, hop n_fft / 2, spec_scale =
- * ispec_scale = 1) with sc.ola = AC_OLA_ACCUMULATE (analysis ignores ola); one frame per hop from
- * the first hop, no latency beyond it. The class holds no window and no FFT handle. */
+ * post_frame applies frame k's taps to the CCM ring of the last TIME_ORDER raw mic spectra, which the caller keeps from
+ * pre_frame to post_frame (the ring advances once per post_frame). A run that did not succeed is closed with
+ * deepvqe_prepost_zero_state() (nothing if the device state was untouched). Framing: AcStft per stream and one AcIstft,
+ * from ac_stft_config_default(&sc, n_fft) (sqrt-Hann, center 0, hop n_fft / 2, spec_scale = ispec_scale = 1;
+ * the AcIstft with sc.ola = AC_OLA_ACCUMULATE): one frame per hop from the first hop, no latency beyond it. */
 
 #ifndef DEEPVQE_PREPOST_H
 #define DEEPVQE_PREPOST_H
@@ -32,8 +27,8 @@
 extern "C" {
 #endif
 
-#define DEEPVQE_PREPOST_ALIGNMENT 16u
-/* Bumped on any change of pool size or carve order that isn't already a function of the grid; the stream folds it into
+#define DEEPVQE_PREPOST_ALIGNMENT 16u   /* required alignment of the pool address */
+/* Bump on any change of pool size or carve order that is not already a function of the grid; the stream folds it into
  * its pool identity. */
 #define DEEPVQE_PREPOST_CARVE_VERSION 10u
 
@@ -55,22 +50,18 @@ static inline size_t deepvqe_prepost_taps_elements(const DeepVqeGrid *grid) {
 
 typedef struct DeepVqePrepostConfig {
     DeepVqeGrid grid;    /* deepvqe_grid_make(); copied at init */
-    /* The application's recurrent state by DeepVqeStateId: borrowed, must outlive the instance;
-     * shapes are the application's, only element counts are given. A float host registers its
-     * sixteen buffers (zeroed at init and reset, finite-checked whole at every validate_run); a
-     * board whose accelerator owns the state registers nothing and binds each state input and
-     * its `_out` to one accelerator buffer. All or none: every pointer non-NULL with a nonzero
-     * count, or all NULL/0, else refused. Not in the pool size. */
+    /* Recurrent state by DeepVqeStateId, borrowed (must outlive the instance), element counts only. A float host
+     * registers all sixteen (zeroed at init and reset, finite-checked whole at every validate_run); a board whose
+     * accelerator owns the state registers none. All or none, else refused. Not in the pool size. */
     float *state[DEEPVQE_STATE_COUNT];
     size_t state_elements[DEEPVQE_STATE_COUNT];
 } DeepVqePrepostConfig;
 
 typedef struct DeepVqePrepost DeepVqePrepost;
 
-/* Read-only accelerator views: `mic`/`far` are the compressed planar spectra, N = grid.frames_per_call
- * frames packed real-plane-then-imaginary (BINS = grid.n_bins, each plane N*BINS, oldest frame
- * first within a plane); `state[]` is the registered buffers by DeepVqeStateId, NULL with 0
- * elements when none. The pointers are constant for the instance's life. */
+/* Read-only accelerator views: `mic`/`far` are the compressed planar spectra, N frames as a real plane then an
+ * imaginary plane (each N*BINS, oldest frame first); `state[]` the registered buffers by DeepVqeStateId (NULL / 0 when
+ * none). The pointers are constant for the instance's life. */
 typedef struct DeepVqePrepostInputs {
     const float *mic;                            /* [1,2,N,BINS] */
     const float *far;                            /* [1,2,N,BINS] */
@@ -79,10 +70,9 @@ typedef struct DeepVqePrepostInputs {
     size_t       state_elements[DEEPVQE_STATE_COUNT];
 } DeepVqePrepostInputs;
 
-/* Accelerator-writable outputs; the graph returns the full next value of every state tensor.
- * `state_out[id]` has the address of `inputs.state[id]` (both NULL when nothing is registered;
- * a board binds each pair to one accelerator buffer): read every state input before writing any
- * state output. Only `taps` is NaN-prefilled, by views(). */
+/* Accelerator-writable outputs; the graph returns the full next value of every state tensor. `state_out[id]` has the
+ * address of `inputs.state[id]` (both NULL when none is registered; a board binds each pair to one accelerator buffer):
+ * read every state input before writing any state output. views() NaN-fills only `taps`. */
 typedef struct DeepVqePrepostOutputs {
     float *taps;   /* [1,N,BINS,TIME_ORDER*FREQ_TAPS*2], packed CCM taps, oldest frame first */
     size_t taps_elements;
@@ -101,8 +91,8 @@ enum {
 /* Fill a config for `grid` (copied), nothing registered. Returns 0, or -1 on NULL/invalid grid. */
 int deepvqe_prepost_config_defaults(DeepVqePrepostConfig *cfg, const DeepVqeGrid *grid);
 
-/* Exact pool size: a function of n_bins and N, not of D; the pool address given to init must be aligned to
- * DEEPVQE_PREPOST_ALIGNMENT. 0 on NULL, an invalid grid, or an inconsistent state registration. */
+/* Exact pool size (a function of n_bins and N, not of D); the pool address given to init must be aligned to
+ * DEEPVQE_PREPOST_ALIGNMENT. 0 on NULL, an invalid grid or an inconsistent state registration. */
 size_t deepvqe_prepost_get_mem_size(const DeepVqePrepostConfig *cfg);
 
 /* Construct inside caller memory; starts reset (the registered state, if any, is zeroed) with generation 1.

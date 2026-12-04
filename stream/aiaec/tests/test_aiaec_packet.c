@@ -1,29 +1,11 @@
-/* Align-ULCNet packet graph (frames_per_call N = 4 at 16k/512, layout 19) through the real public API, with a
- * deterministic host stand-in for the accelerator that implements the graph's semantics: a frame whose frame_reset
- * is 1.0 resets the model state to zero before the frame and bypasses it (identity mask, state stays zero), any
- * other frame steps the state. The hybrid model (Align-ULCNet) only.
- *
- *   spectra   the _freq family at N=4 equals the _freq family at N=1 applying the same events, bit for bit, for
- *             event streams: none, frame 1, frame 3, the last frame, two in one packet, adjacent, one in every packet, every
- *             frame, a solid false -> true edge on frame 2 of a packet, and one on frame 1 of a packet (the previous hop's
- *             solid carried across the packet boundary). One accelerator call per packet at N=4, none for an event hop at N=1.
- *   events    frame_reset carries exactly the edge pattern; the state generation never changes for an event at N=4;
- *             an all-event packet is still one SUBMIT job.
- *   families  the PCM family equals _freq at N=4 fed by an independent, never restarted analyser plus an external
- *             AcIstft, sample for sample, through the events: no entry restarts an analysis or a synthesis.
- *   realign   the PCM family and _freq (+ external STFT and ISTFT) at N=4 equal the N=1 stream sample for sample with the same
- *             events (none, one hop, adjacent, first, last, across a packet boundary, solid false -> true after
- *             earlier hops, every hop, a full reset in the middle), with the accelerator's end-of-packet state and
- *             the vendor call count compared: one call per packet at N=4, one per non-event hop at N=1.
- *   pin       the PCM family returns the event hop's signal (the error spectrum through the running analysis and
- *             synthesis) and keeps the audio of the hop before it; N = 4 equals N = 1 through the event.
- *   tail      a 16000-count sample at the last real input sample comes back model_hop later, through the test's own
- *             all-zero block, and is lost without it.
- *   failure   an inference failure, a non-finite mask and a finite mask whose enhanced frame overflows pass all N error
- *             spectra through; all advance the generation, except a run that never started (STREAM_RUN_NOT_STARTED), which
- *             does so only for a packet with an event frame. At the model-I/O boundary an event
- *             frame is neither written nor scanned.
- *   gates     event count, NULL events, sequence, the work layout. */
+/* Align-ULCNet packet graph (N = 4 at 16k/512, layout 19) through the public API, with a host stand-in accelerator that
+ * follows the graph: a frame whose frame_reset is 1.0 zeroes the model state and is bypassed.
+ *   spectra/events  _freq at N=4 equals _freq at N=1 over the same events, bit for bit; one accelerator call per packet (an
+ *                   all-event packet is still one SUBMIT job), none for an event hop at N=1; an event never moves the generation.
+ *   families/pin    the PCM family equals _freq at N=4 and the N=1 stream, end-of-packet state and call count included; it
+ *                   returns the event hop's error spectrum; a last-sample pulse returns model_hop later via an all-zero block.
+ *   failure/gates   a failed run, non-finite mask or overflowing frame passes all N error spectra through and advances the
+ *                   generation (NOT_STARTED only for a packet with an event); event count, NULL events, sequence, work layout. */
 
 #include <math.h>
 #include <stdint.h>
@@ -1036,7 +1018,7 @@ static int close_packet(UlcnetPrepost *io, const int *ev, float *re, float *im) 
 /* An event frame is not written, so it is not scanned: a caller array that holds NaN there is left alone and the packet
  * is accepted. A finite mask that overflows a later frame is refused once, with the registered state zeroed, at the
  * packet boundary and at the one-frame boundary alike. The mask and state gate
- * keeps what the new check cannot see: a NaN mask bin in the event frame and a NaN in the registered state. The overflow
+ * keeps what the overflow check cannot see: a NaN mask bin in the event frame and a NaN in the registered state. The overflow
  * also sits alone in frame 0 and in the last bin of each frame (the NEON scan's scalar tail), at both boundaries. */
 static int test_model_io_enhanced_check(void) {
     enum { EVENT_FRAME = 1, BAD_FRAME = 2 };

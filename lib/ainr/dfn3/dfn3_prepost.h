@@ -8,11 +8,9 @@
  *         dfn3_prepost_frame_open(p, &in, &out);             // views into the pool
  *         my_npu_run(&in, &out);                             // fills `out`
  *         dfn3_prepost_frame_finish(p);                      // -1: dfn3_prepost_frame_bypass(p)
- *     }                                                      // dfn3_model_run_frame() wraps the three calls
+ *     }
  *     dfn3_prepost_post_process_freq(p, out_re, out_im, NULL);
- *     ac_istft_push_planar(istft, out_re, out_im, out_samples);   // every hop (AC_OLA_ACCUMULATE)
- * The first M hops after init or reset have no complete graph window: the accelerator is not called for them and
- * the post-processed spectrum is zero with valid 0. M == 0: every hop runs. */
+ *     ac_istft_push_planar(istft, out_re, out_im, out_samples);   // every hop (AC_OLA_ACCUMULATE) */
 
 #ifndef DFN3_PREPOST_H
 #define DFN3_PREPOST_H
@@ -62,14 +60,14 @@ typedef struct DFN3PrepostConfig {
     size_t       df_convp_history_elements;
 } DFN3PrepostConfig;
 
-/* Fixed 32-byte descriptor; _init_ex refuses a pool sized for another grid or build (registration is not part). */
+/* Fixed 32-byte descriptor; _init_ex refuses a pool sized for another grid or build (the registration is not part). */
 typedef struct DFN3PrepostMemReq {
     uint32_t descriptor_version;  /* DFN3_PREPOST_DESCRIPTOR_VERSION */
     uint32_t layout_version;      /* DFN3_MODEL_IO_LAYOUT_VERSION */
-    uint32_t reserved0;           /* must be 0: _init_ex refuses another value */
+    uint32_t reserved0;           /* 0: _init_ex refuses another value */
     uint32_t build_flags_hash;    /* FNV-1a-32 over the grid, layout, carve and feature versions */
     uint32_t alignment;
-    uint32_t reserved;            /* 0 */
+    uint32_t reserved;            /* 0: _init_ex refuses another value */
     uint64_t bytes;
 } DFN3PrepostMemReq;
 
@@ -119,7 +117,7 @@ DFN3Prepost *dfn3_prepost_create(const DFN3PrepostConfig *cfg);
 void dfn3_prepost_destroy(DFN3Prepost *p);
 
 /* Zero every ring and the registered state, drop any open frame, restart the normalisers and the enhance clock;
- * advances the generation. The application resets its own AcStft / AcIstft. */
+ * advances the generation. Reset your own AcStft / AcIstft too. */
 void dfn3_prepost_reset(DFN3Prepost *p);
 
 /* State generation (see DFN3ModelIOState): 1 after init, +1 per reset and per refused frame_finish(); 0 for NULL.
@@ -135,8 +133,7 @@ int dfn3_prepost_set_atten_lim(DFN3Prepost *p, float atten_lim_db);
 
 /* One analysed frame (n_bins bins). Returns 1 with a frame open from hop M on, 0 for the first M hops (no frame
  * open: the clock advances without heads, no job runs), -1 on NULL args, a non-finite spectrum or with a frame open.
- * Through an AcStft / AcIstft pair the audio trails the input by output_delay + 1 hops (frame t is ready after hop t +
- * output_delay, plus one framing hop). */
+ * Through an AcStft / AcIstft pair the audio trails the input by output_delay + 1 hops. */
 int dfn3_prepost_pre_process_freq(DFN3Prepost *p, const float *spec_re, const float *spec_im);
 
 /* Publish the open frame's accelerator boundary and NaN-fill the heads. Returns 0, or -1 if no frame is open. */

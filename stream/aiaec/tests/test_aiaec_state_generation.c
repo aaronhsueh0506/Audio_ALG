@@ -32,13 +32,12 @@ static long long energy16(const int16_t *x, size_t n) {
     return e;
 }
 
-/* A failed block contributes silence, never the mic: with an identity accelerator every hop returns the input of the hop
- * before it (the one hop of framing delay), except the samples the failed job owns. The failed job's N frames are zero
- * spectra; in the PCM family that is the failing block itself: its first hop (half of it still the previous frame's
- * overlap) and then N - 1 hops that are exactly zero; the next block's first hop is again half. Everything else is the
- * delayed mic. The failure is made unmistakable: valid finite taps with a dirty status (the library must act on
- * the status), non-finite taps with status OK (the library must refuse them), both, and a run that never started
- * (the same silent batch, but the state generation must not move). */
+/* A failed block contributes silence, never the mic: with an identity accelerator every hop returns the previous hop's
+ * input (one hop of framing delay) except the samples the failed job owns, whose N frames are zero spectra. In the PCM
+ * family that is the failing block's first hop (half still the previous overlap), then N - 1 exactly zero hops; the next
+ * block's first hop is again half. Failures: a dirty status with valid taps (the library must act on the status),
+ * non-finite taps with status OK (must be refused), both, and a run that never started (same silent batch, generation
+ * unchanged). */
 static int test_fail_closed_one(FailKind kind) {
     enum { N = 4, HOP = 256, BS = N * HOP, BLOCKS = 6, FAILED = 2 };
     AiaecConfig cfg = make_cfg(2 * HOP, N);
@@ -128,8 +127,8 @@ static int test_fail_closed(void) {
 #endif
 
 #if MODEL_HYBRID
-/* The run status must be truly ignored on a bypass hop, not just conventionally 0: two contexts get
- * the same hops; at the bypass hop one is closed with 0 and one with garbage. */
+/* The run status is ignored on a bypass hop: two contexts get the same hops and at the bypass hop one is closed with 0,
+ * the other with garbage. */
 static int test_bypass_ignores_run_status(void) {
     AiaecConfig cfg = make_cfg(256, 1);
     void *pool_a = NULL, *pool_b = NULL;

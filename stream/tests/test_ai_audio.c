@@ -183,7 +183,7 @@ static void capacity_take(Capacity *c, const StreamWiring *w) {
 }
 
 /* The port capacities of the shared headers are exactly the largest graph of either library: every model id over the
- * registered grids and N 1..64 through get_graph_info (21 graphs). */
+ * registered grids and N 1..64 through get_graph_info. */
 static void capacities(void) {
     static const int ainr_ids[] = { AINR_MODEL_ID_FULL, AINR_MODEL_ID_LITE, AINR_MODEL_ID_FULL_L0 };
     static const int aiaec_ids[] = { AIAEC_MODEL_ID_E2E, AIAEC_MODEL_ID_HYBRID };

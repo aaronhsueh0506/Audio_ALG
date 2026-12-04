@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-/* Power-law compression exponent (model.py compression_exponent); every tool on compressed-domain tensors uses it. */
+/* Power-law compression exponent (model.py compression_exponent). */
 #define ULCNET_COMPRESSION_EXP 0.3f
 
 static inline float ulcnet_signed_pow(float value, float exponent) {

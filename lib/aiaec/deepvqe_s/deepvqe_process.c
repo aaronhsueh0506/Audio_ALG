@@ -23,8 +23,7 @@ void deepvqe_ccm_reset(DeepVqeCcmState *state) {
     memset(state->spectrum_im, 0, bytes);
 }
 
-/* Edge bins: taps outside the spectrum are skipped, not multiplied by zero (a non-finite tap
- * times zero is NaN). */
+/* Edge bins: out-of-range taps are skipped, not multiplied by zero (non-finite times zero is NaN). */
 static void ccm_edge_bin(const DeepVqeCcmState *state, int bin, const float *taps,
                          float *out_re, float *out_im) {
     float sum_re = 0.0f;

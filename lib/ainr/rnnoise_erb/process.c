@@ -17,8 +17,6 @@
 
 #define LOG_FLOOR 1e-10f
 
-/* ---- Grid ---- */
-
 /* The sizes audiolib's AcStft accepts are the only n_fft range. */
 static int fft_size_valid(int n_fft)
 {
@@ -27,9 +25,9 @@ static int fft_size_valid(int n_fft)
     return ac_stft_get_mem_size(&sc) != 0u;
 }
 
-/* Python's round(x, digits) for 0 < x < 1: the decimal nearest the exact binary value of x,
- * a tie to the even last digit, as the nearest double. x * scale rounds as a double, so the
- * tests against t and t + 1/2 use fma(), which rounds once. */
+/* Python's round(x, digits) for 0 < x < 1: the decimal nearest the exact binary value of x, a tie
+ * to the even last digit, returned as the nearest double. The sign of x * scale - (t + 1/2) comes
+ * from fma(), which rounds once (x * scale alone is already rounded). */
 static double round_decimals(double x, int digits)
 {
     double scale = 1.0;
@@ -44,11 +42,11 @@ static double round_decimals(double x, int digits)
     return t / scale;
 }
 
-/* train.py make_norm_alpha(): exp(-(hop / sample_rate) / tau_sec) rounded to 3 decimals (one
- * more digit while it reaches 1.0) as float32, half to even on the exact value. 0 if invalid. */
+/* train.py make_norm_alpha(): exp(-(hop / sample_rate) / tau_sec) rounded half to even to three
+ * decimals (one more while it reaches 1.0), as float32. 0 for an invalid argument. */
 static float rnnoise_norm_alpha(int sample_rate, int hop, double tau_sec)
 {
-    /* train.py make_norm_alpha: three decimals, one more while it reaches 1.0 (at most 17). */
+    /* The loop is bounded at 17 digits. */
     double exact;
     double alpha = 1.0;
     if (sample_rate <= 0 || hop <= 0 || !(tau_sec > 0.0) || !isfinite(tau_sec)) return 0.0f;
@@ -105,13 +103,12 @@ int rnnoise_grid_make(RNNoiseGrid *grid, const RNNoiseGridSpec *spec)
     g.spec_norm_init_lo = spec->spec_norm_init_lo;
     g.spec_norm_init_hi = spec->spec_norm_init_hi;
     g.spec_norm_eps = spec->spec_norm_eps;
-    /* EMA coefficient 0 or 1: the hop is far longer (or absurdly shorter) than tau. */
+    /* An EMA coefficient of 0 or 1 is a tau (or a rate) the filter cannot run. */
     if (!(g.erb_norm_alpha > 0.0f && g.erb_norm_alpha < 1.0f))
         return RNNOISE_GRID_ERR_ERB_NORM;
     if (!(g.spec_norm_alpha > 0.0f && g.spec_norm_alpha < 1.0f))
         return RNNOISE_GRID_ERR_SPEC_NORM;
-    /* float32 division and square root are correctly rounded, so these are the float32
-     * values of 1/sqrt(n_fft) and sqrt(n_fft) on every compiler. */
+    /* Correctly rounded float32 division and square root: the same values on every compiler. */
     g.stft_scale = 1.0f / sqrtf((float)spec->n_fft);
     g.stft_unscale = sqrtf((float)spec->n_fft);
     *grid = g;
@@ -151,8 +148,6 @@ static int rnnoise_grid_validate(const RNNoiseGrid *grid)
         return RNNOISE_GRID_ERR_INCONSISTENT;
     return RNNOISE_GRID_OK;
 }
-
-/* ---- Pool arithmetic ---- */
 
 /* Reserve `count` elements of `elem` bytes at *cursor, aligned; base==NULL sizes only. An
  * overflow saturates the cursor to SIZE_MAX (audiolib's helpers), caught by MEM_SIZE_INVALID. */
@@ -207,8 +202,6 @@ static int state_layout(RNNoiseState *st, unsigned char *base, const RNNoiseGrid
     return 0;
 }
 
-/* ---- Build identity ---- */
-
 static uint32_t fnv1a_u32(uint32_t h, uint32_t v)
 {
     int i;
@@ -244,8 +237,7 @@ static uint32_t fnv1a_str(uint32_t h, const char *s)
 }
 
 /* Everything a pool depends on: the whole grid, the layout, carve and feature versions and the
- * graph's input window, so a pool from another grid or checkpoint contract is refused. The
- * state registration is not in it: the buffers are borrowed and change no pool byte. */
+ * graph's input window. The state registration is not in it (borrowed buffers change no pool byte). */
 static uint32_t build_hash(const RNNoiseGrid *g)
 {
     uint32_t h = 2166136261u;
@@ -278,8 +270,6 @@ static uint32_t build_hash(const RNNoiseGrid *g)
     h = fnv1a_str(h, RNNOISE_FEATURE_VERSION);
     return ac_memreq_abi_hash(h);
 }
-
-/* ---- Config / sizing ---- */
 
 int rnnoise_config_defaults(RNNoiseConfig *cfg, const RNNoiseGrid *grid)
 {
@@ -325,9 +315,7 @@ int rnnoise_get_mem_size(const RNNoiseConfig *cfg, RNNoiseMemReq *req)
     return 0;
 }
 
-/* ---- Lifecycle ---- */
-
-/* Nonzero span [lo, hi) of each of `lines` matrix lines, line i being m[i*line_step +
+/* Nonzero span [first, past-the-last) of each of `lines` matrix lines: line i holds m[i*line_step +
  * j*elem_step], j < len (all-zero line: [0, 0)). Columns of the bin-major forward matrix:
  * (bands, bins, 1, bands); rows of the band-major inverse: (bands, bins, bins, 1). */
 static void erb_spans(const float *m, int lines, int len, int line_step,
@@ -443,12 +431,9 @@ unsigned int rnnoise_state_generation(const RNNoiseState *st)
     return st ? st->state_generation : 0u;
 }
 
-/* ---- Pre-processing ---- */
-
-/* erb_db[b] = sum over k in [k0[b], k1[b]) ascending of power[k] * fwd[k * n_bands + b],
- * from 0.0f: the sum of the dense product with its exact zeros left out. Four adjacent
- * bands advance together with local accumulators; the remaining bands run one at a time.
- * Every power must be finite (a non-finite one takes the dense walk below). */
+/* erb_db[b] = sum over k in [k0[b], k1[b]) ascending of power[k] * fwd[k * n_bands + b], from 0.0f
+ * (the dense product with its exact zeros left out). Every power must be finite (a non-finite one
+ * takes the dense walk below). */
 static void erb_forward_banded(const float *power, const float *fwd,
                                const uint16_t *k0, const uint16_t *k1, int n_bands,
                                float *erb_db)
@@ -613,8 +598,6 @@ int rnnoise_compute_features(RNNoiseState *st,
     return 1;
 }
 
-/* ---- Accelerator boundary ---- */
-
 /* The registered tensors, whole buffers: all finite, or nothing registered. */
 static int registered_finite(const RNNoiseState *st)
 {
@@ -634,8 +617,6 @@ int rnnoise_frame_finish(RNNoiseState *st, const float *band_gains)
     ++st->state_generation;
     return -1;
 }
-
-/* ---- Post-processing ---- */
 
 int rnnoise_apply_atten_lim(const RNNoiseState *st, float *band_gains,
                             float atten_lim_db)

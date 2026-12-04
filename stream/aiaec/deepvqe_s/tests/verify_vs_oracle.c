@@ -1,21 +1,10 @@
-/* Verifies deepvqe_stream.c (deepvqe_stream_pre_process/post_process) against an independent
- * re-implementation of the same per-hop lifecycle (driver A below): int16->float mic+far (no
- * HPF) -> ac_stft_push_planar x2 -> deepvqe_prepost_pre_frame -> deepvqe_prepost_views
- * -> NPU -> deepvqe_prepost_validate_run / zero_state -> deepvqe_prepost_post_frame ->
- * ac_istft_push_planar -> int16 saturate, built directly against
- * lib/aiaec/deepvqe_s/deepvqe_prepost.h and audiolib, never
- * against deepvqe_stream.c itself -- the same lib-level core deepvqe_stream.c wraps, called by
- * hand instead of through the wrapper. Both drivers run the SAME deterministic fake accelerator
- * (pure function of a global hop counter + a run status) and must produce byte-identical
- * PCM and an identical (pre_rc, ai_rc, post_rc, written, generation) trace, hop for hop, at
- * frames_per_call == 1 -- an independent-implementation cross-check of the wrapper, not a
- * comparison against any specific caller's source file (a product calls
- * aiaec_preprocess()/aiaec_postprocess(), one layer up, not deepvqe_stream_*
- * directly; stream/aiaec/tests/test_aiaec_block.c covers that layer, including
- * frames_per_call > 1).
- *
- * --inject-shift: delays the comparison's view of driver B's PCM by one hop, to prove this
- * harness's comparison can actually detect a divergence.Injects nothing into deepvqe_stream.c. */
+/* Checks deepvqe_stream_pre_process/post_process against a hand-written per-hop loop (driver A) built on
+ * deepvqe_prepost.h and audiolib, never on deepvqe_stream.c: int16->float mic+far -> ac_stft_push_planar x2 ->
+ * pre_frame -> views -> accelerator -> validate_run / zero_state -> post_frame -> ac_istft_push_planar -> int16 saturate.
+ * Both drivers run the same deterministic fake accelerator at frames_per_call == 1 and must give byte-identical PCM and
+ * an identical (pre_rc, ai_rc, post_rc, written, generation) trace, hop for hop. frames_per_call > 1 is covered by
+ * stream/aiaec/tests/test_aiaec_block.c.
+ * --inject-shift delays the compared view of driver B's PCM by one hop, to show the comparison can fail. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -29,9 +18,7 @@
 #include "stream_run.h"
 #include "tests/s16_oracle.h"
 
-/* DEEPVQE_TIME_ORDER itself comes from deepvqe_process.h via deepvqe_stream.h ->
- * deepvqe_prepost.h -> deepvqe_process.h; used directly below instead of a local, driftable
- * copy. */
+/* DEEPVQE_TIME_ORDER comes from deepvqe_process.h. */
 
 /* ---- shared deterministic fake accelerator: pure function of (global hop, status, poison) ---- */
 static int shared_fake(long long ghop, int status, int poison, DeepVqePrepostOutputs *out) {
@@ -140,8 +127,8 @@ static int oracle_pre(OracleDriver *d, const int16_t *mic_in, const int16_t *far
 
 /* Returns 1 (full hop synthesized), 0 (ENV_NORM's first-push-emits-nothing case, or any mode
  * where the push legitimately returns < hop). *written_out carries ac_istft_push_planar's own
- * return value for the trace. The close is the contract in deepvqe_prepost.h, written out by hand:
- * a clean run is validated and its frame computed, anything else is a frame of zeros. */
+ * return value for the trace. The close follows deepvqe_prepost.h: a clean run is validated and its frame computed,
+ * anything else is a frame of zeros. */
 static int oracle_post(OracleDriver *d, int ai_rc, int16_t *pcm_out, int *written_out) {
     int hop = d->grid.hop, k, written = 0, ok = 0;
     if (ai_rc == STREAM_RUN_OK) {
@@ -277,8 +264,7 @@ static int run_matrix(int inject_shift) {
 
             post_rc_a = oracle_post(&A, ai_rc, pcm_out_a, &written_a);
             post_rc_b = deepvqe_stream_post_process(B, ai_rc, pcm_out_b);
-            /* B doesn't expose `written` directly; infer it from post_rc_b (1 => written==hop; -1 => contract
-             * error, written undefined/not applicable). */
+            /* B does not expose `written`: post_rc_b 1 means written == hop, -1 a contract error. */
             written_b = (post_rc_b == 1) ? hop : -1;
 
             if (post_rc_a != post_rc_b) {
@@ -289,9 +275,7 @@ static int run_matrix(int inject_shift) {
                 fprintf(stderr, "hop %lld: written mismatch A=%d B=%d\n", ghop, written_a, written_b);
                 st.mismatches++;
             }
-            /* Explicit assertion of the documented return-code pattern, not just "PCM happens to
-             * be zero": AC_OLA_ACCUMULATE has no first-push special case, so every non-faulted
-             * hop from hop 0 onward must be post_rc == 1 on both sides. */
+            /* AC_OLA_ACCUMULATE has no first-push special case: every non-faulted hop is post_rc == 1 on both sides. */
             if (!fault) {
                 if (post_rc_a != 1 || post_rc_b != 1) {
                     fprintf(stderr, "hop %lld: expected post_rc==1 on BOTH sides, got A=%d B=%d\n",
@@ -348,13 +332,11 @@ static int run_matrix(int inject_shift) {
             st.generation_trace_wrong == 0) ? 0 : 1;
 }
 
-/* ---- fail-closed oracle: the stream against an STFT -> ISTFT chain that never sees the stream's close ----
- * An identity accelerator (CCM taps = 1 + 0j at delay 0, centre frequency) makes the stream's output the mic one hop
- * late. The oracle is that chain built by hand from ac_stft/ac_istft: mic spectrum in, the same spectrum out, except a
- * ZERO spectrum at the failed hop. The stream must equal it sample for sample (+-1 LSB, int16 conversion), so a failed
- * hop that kept the mic spectrum (a passthrough), or one that ignored a reported run status, differs from the oracle
- * by thousands of LSB. Three failures: a reported run status != 0 with valid finite taps, non-finite taps with
- * run status 0 (refused), and both. The oracle never takes a close from the stream: it zero-fills its own frame. */
+/* ---- fail-closed oracle: the stream against an ac_stft -> ac_istft chain built by hand ----
+ * An identity accelerator (taps 1 + 0j at delay 0) makes the stream's output the mic one hop late. The oracle passes the
+ * mic spectrum through but a ZERO spectrum at the failed hop; the stream must equal it within 1 LSB, so a passthrough
+ * or an ignored run status differs by thousands. Failures: run status != 0 with finite taps, non-finite taps with
+ * status 0 (refused), and both. */
 static void identity_taps(DeepVqePrepostOutputs *out) {
     const size_t tapn = 9, bins = out->taps_elements / (tapn * 2u);
     size_t b;

@@ -19,10 +19,10 @@ extern "C" {
 #define DFN3_GRID_MASK_LOOKAHEAD_MAX  2    /* the graph's input window holds three frames */
 #define DFN3_GRID_DF_ORDER_MAX        16
 
-#define DFN3_FEATURE_VERSION  "dfn2_libdf_wnorm_upstream_init_no_eps_v5"   /* train.py's feature-contract tag */
+#define DFN3_FEATURE_VERSION  "dfn2_libdf_wnorm_upstream_init_no_eps_v5"   /* train.py's tag */
 
 #define DFN3_ERB_LOG_FLOOR    1e-10f   /* added to the band power before log10, as in train.py */
-#define DFN3_SPEC_NORM_EPS    1e-12f   /* C only: keeps x/sqrt(0) finite where denormals flush to zero */
+#define DFN3_SPEC_NORM_EPS    1e-12f   /* keeps x/sqrt(0) finite where denormals flush */
 
 /* What a trained and exported model fixes (config.ini [signal], [model], [feature]). ERB starts are a linspace
  * over the bands (dB), spec starts a linspace over bins 0..df_bins-1 (magnitudes). */
@@ -86,18 +86,16 @@ enum {
 
 /* Derive a grid from the spec and validate it: DFN3_GRID_OK (grid written) or the first failing check (grid
  * untouched). sample_rate > 0; n_fft a size audiolib's framing builds, with bins that fit 16-bit ERB spans; n_erb a
- * positive multiple of 4 (the ERB kernel needs 4; the trainer requires 8) with at least two bins per band; df_bins in
- * [2, n_bins); df_order in [1, DFN3_GRID_DF_ORDER_MAX]; mask_lookahead in [0, DFN3_GRID_MASK_LOOKAHEAD_MAX] and
- * df_lookahead in [0, df_order - 1] (any pair, both run-time); each normaliser a finite tau > 0 with an alpha
+ * positive multiple of 4 with at least two bins per band; df_bins in [2, n_bins); df_order in [1, DFN3_GRID_DF_ORDER_MAX];
+ * mask_lookahead in [0, DFN3_GRID_MASK_LOOKAHEAD_MAX], df_lookahead in [0, df_order - 1] (any pair); each normaliser a finite tau > 0 with an alpha
  * strictly in (0, 1) and finite starts (spec starts and ERB scale > 0). */
 int dfn3_grid_make(DFN3Grid *grid, const DFN3GridSpec *spec);
 
 /* The same checks on an existing grid, whose derived fields must equal what dfn3_grid_make() derives. */
 int dfn3_grid_validate(const DFN3Grid *grid);
 
-/* ---- State ----
- * A header over arrays that dfn3_state_init() carves out of a caller block of dfn3_state_mem_size(grid) bytes,
- * kept alive and unchanged while the state is used. Rows are flat floats of the lengths noted per field. */
+/* A header over arrays that dfn3_state_init() carves out of a caller block, kept alive and unchanged while
+ * the state is used. Rows are flat floats of the lengths noted per field. */
 typedef struct DFN3State {
     DFN3Grid grid;
     const float *erb_fwd;       /* borrowed, bin-major [n_bins][n_erb]; kept by dfn3_state_reset() */
@@ -119,12 +117,12 @@ typedef struct DFN3State {
     const float **src_im;
 
     float *scratch_power;       /* [n_bins]; scratch, overwritten before each use */
-    float *scratch_erb_db;      /* [n_erb] */
+    float *scratch_erb_db;      /* [n_erb]: the linear band power */
 
-    /* Nonzero spans of the ERB matrices, derived by dfn3_set_erb_matrices(): bin k's forward row lies in bands
-     * [erb_fwd_lo[k], erb_fwd_hi[k]), band b's inverse row in bins [erb_inv_lo[b], erb_inv_hi[b]), band b is fed by
-     * bins [erb_fwd_k0[b], erb_fwd_k1[b]). Sums visit only these spans (skipped terms are finite values times +-0);
-     * a non-finite power or band gain takes its whole row. Re-publish a matrix rewritten in place. */
+    /* Nonzero spans of the ERB matrices (dfn3_set_erb_matrices()): bin k's forward row lies in bands [erb_fwd_lo,
+     * erb_fwd_hi)[k], band b's inverse row in bins [erb_inv_lo, erb_inv_hi)[b], band b is fed by bins [erb_fwd_k0,
+     * erb_fwd_k1)[b]. Sums visit only these (skipped terms are finite times +-0); a non-finite power or gain takes
+     * its whole row. */
     uint16_t *erb_fwd_lo;       /* [n_bins] */
     uint16_t *erb_fwd_hi;       /* [n_bins] */
     uint16_t *erb_fwd_k0;       /* [n_erb] */
@@ -163,21 +161,22 @@ void dfn3_compute_features(DFN3State *st,
                            const float *spec_re, const float *spec_im,
                            float *feat_erb, float *feat_spec);
 
-/* Network heads -> enhanced spectrum (C twin of model.py compose()): the deep filter on the raw spectrum owns bins
- * below df_bins, the ERB mask the rest. erb_mask [n_erb] in [0,1]; coefs [df_bins][df_order][2]; spec_re/spec_im the
- * current frame at the framing scale, pushed into the ring; out_re/out_im the enhanced spectrum, df_lookahead frames
- * behind. Returns 1 when out is valid, 0 during warm-up (skip the ISTFT) or on invalid input. The heads are those of
- * the spectrum passed in the same call, but a live accelerator delivers heads[t] only after frame t + mask_lookahead:
- * on a live stream use this entry only with mask_lookahead 0, else dfn3_enhance_spectrum_stream(). */
+/* Network heads -> enhanced spectrum (model.py compose()): the deep filter on the raw spectrum owns bins below
+ * df_bins, the ERB mask the rest. erb_mask [n_erb] in [0,1]; coefs [df_bins][df_order][2]; spec_* the current frame,
+ * pushed into the ring; out_* the enhanced spectrum, df_lookahead frames behind. Returns 1 when out is valid, 0 during
+ * warm-up (skip the ISTFT) or on invalid input. The heads are those of the spectrum passed in the same call, but a
+ * live accelerator delivers heads[t] only after frame t + mask_lookahead: on a live stream use this entry only with
+ * mask_lookahead 0, else dfn3_enhance_spectrum_stream(). */
 int dfn3_enhance_spectrum(DFN3State *st,
                           const float *spec_re, const float *spec_im,
                           const float *erb_mask, const float *coefs,
                           float *out_re, float *out_im);
 
-/* Streaming handoff, one CURRENT spectrum per call: heads_valid 1 = the heads of current_frame - mask_lookahead (0 for the first
- * mask_lookahead calls, heads may be NULL); call t returns frame t - output_delay. Every spectrum and active head must be finite
- * (refused before any state changes, so the frame can be retried); atten_lim_db 0 disables the mix. 1 = valid out, 0 = warm-up (or
- * the first output frame still incomplete, df_lookahead > mask_lookahead), -1 = invalid input or clock contract; not to be mixed with dfn3_enhance_spectrum() without dfn3_state_reset(). */
+/* Streaming handoff, one CURRENT spectrum per call: heads_valid 1 = the heads of current_frame - mask_lookahead (0 for
+ * the first mask_lookahead calls, heads may be NULL); call t returns frame t - output_delay. Every spectrum and active
+ * head must be finite (refused before any state changes, so the frame can be retried); atten_lim_db 0 disables the mix.
+ * Returns 1 valid out, 0 warm-up (or the first output frame still incomplete, df_lookahead > mask_lookahead), -1 invalid
+ * input or clock contract. Not to be mixed with dfn3_enhance_spectrum() without dfn3_state_reset(). */
 int dfn3_enhance_spectrum_stream(DFN3State *st,
                                  const float *current_spec_re,
                                  const float *current_spec_im,

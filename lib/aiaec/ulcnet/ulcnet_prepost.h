@@ -1,19 +1,12 @@
 /* Align-ULCNet pre/post class, frequency domain only: per-frame functions between the caller's spectra and the
- * accelerator's tensors. Per run (one frame, or a packet of N): pre_frame for every slot, views, the NPU run,
- * validate_run, then post_frame for every slot (zero_state after a failed run or a non-finite frame). The call
- * lifecycle, the staging of what must survive to post (the error spectrum, the events) and the identity frames belong
- * to the stream. The recurrent state is outside the pool: it belongs to the application and is optionally registered
- * in the config.
+ * accelerator's tensors. Per run (one frame or a packet of N): pre_frame per slot, views, the NPU run, validate_run,
+ * post_frame per slot (zero_state after a failed run or a non-finite frame). The call lifecycle, staging for post and
+ * identity frames belong to the stream; the recurrent state belongs to the application (optionally registered).
  *
- * Framing (the application's, with audiolib on the run-time UlcnetGrid; Python reference aiaec_streaming). Trained
- * against: sqrt-Hann (ac_window_build default); analysis AcStft from ac_stft_config_default(&sc, grid.n_fft),
- * hop = grid.hop, spec_scale 1, center 0 (one frame per push; the Python reference is centered: 0, 2, then 1);
- * synthesis AcIstft, same config, ola AC_OLA_ACCUMULATE, ispec_scale 1, every push emits a full hop (hop #0
- * included), latency grid.hop. FftHandle and window table: caller-owned, shareable.
- *
- * Packet boundary (grid.frames_per_call N >= 2, model layout ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION): the same
- * sequence over N slots, one NPU run for the N frames. A frame marked as an alignment event is reset in the graph and
- * bypassed there; the host does not restart the state for it and fills the frame with the error spectrum. */
+ * Framing (audiolib on the run-time UlcnetGrid; Python reference aiaec_streaming): sqrt-Hann (ac_window_build default);
+ * analysis AcStft from ac_stft_config_default(&sc, grid.n_fft), spec_scale 1, center 0, one frame per push; synthesis
+ * AcIstft, same config, ola AC_OLA_ACCUMULATE, ispec_scale 1, every push emits a full hop, latency grid.hop. FftHandle
+ * and window table: caller-owned, shareable. */
 
 #ifndef ULCNET_PREPOST_H
 #define ULCNET_PREPOST_H
@@ -27,8 +20,8 @@
 extern "C" {
 #endif
 
-#define ULCNET_PREPOST_ALIGNMENT 16u
-/* Bumped on any change of pool size or carve order that isn't already a function of the grid; the stream folds it into
+#define ULCNET_PREPOST_ALIGNMENT 16u   /* required alignment of the pool address */
+/* Bump on any change of pool size or carve order that is not already a function of the grid; the stream folds it into
  * its pool identity. */
 #define ULCNET_PREPOST_CARVE_VERSION 11u
 
@@ -64,9 +57,9 @@ typedef struct UlcnetPrepostConfig {
 
 typedef struct UlcnetPrepost UlcnetPrepost;
 
-/* Flat pointers, sizes in *_elements. The state views are the registered buffers: NULL and 0 elements when none. In the
- * packet boundary the four signal tensors hold N frames (spectrum_bins_elements = N * BINS each) and frame_reset points
- * at the N control values; both are NULL / 0 in the one-frame boundary. */
+/* Flat pointers, sizes in *_elements. The state views are the registered buffers (NULL / 0 when none). The four signal
+ * tensors hold N frames (spectrum_bins_elements = N * BINS each); frame_reset points at the N control values, NULL /
+ * 0 at one frame. */
 typedef struct UlcnetPrepostInputs {
     const float *error_mag;
     const float *far_mag;
@@ -85,9 +78,9 @@ typedef struct UlcnetPrepostInputs {
     size_t frame_reset_elements;
 } UlcnetPrepostInputs;
 
-/* `output` is planar: BINS real, then BINS imaginary (packet: N * BINS real, then N * BINS imaginary). Each state *_out sits at
- * the address of the input it continues (NULL and 0 when none), fixed for the state's life; the runtime reads all state inputs
- * before writing any output. views() NaN-fills it, so validate_run() refuses an unwritten mask and zeroes the state (generation +1). */
+/* `output` is planar: N * BINS real, then N * BINS imaginary. Each state *_out sits at the address of the input it
+ * continues (NULL / 0 when none), fixed for the state's life; the runtime reads all state inputs before writing any
+ * output. views() NaN-fills `output`, so validate_run() refuses an unwritten mask and zeroes the state. */
 typedef struct UlcnetPrepostOutputs {
     float *output;
     float *key_history_out;
@@ -134,11 +127,9 @@ unsigned int ulcnet_prepost_state_generation(const UlcnetPrepost *p);
 /* The grid the instance runs (its own copy); NULL for NULL. */
 const UlcnetGrid *ulcnet_prepost_grid(const UlcnetPrepost *p);
 
-/* Features of frame `slot` (0 <= slot < N): the four spectra (n_bins floats each, the unnormalised rfft of a sqrt-Hann
- * n_fft block, center 0; read here, not kept) into that slot of the feature tensors, the compressed error kept for
- * post_frame(), and frame_reset[slot] = event != 0 (event must be 0 at one frame). The error spectrum is
- * AecResidualView.error_spec (never base_spec), the far spectrum the raw far of the same hop. Call it for every slot
- * before views(). OK or ERR_ARG (nothing written). */
+/* Features of frame `slot` (0 <= slot < N) from four n_bins spectra (unnormalised rfft of a sqrt-Hann block, read not
+ * kept; error = the AEC residual's error_spec, not base_spec). Sets frame_reset[slot] = event != 0 (0 at one frame).
+ * Call for every slot before views(). OK or ERR_ARG (nothing written). */
 int ulcnet_prepost_pre_frame(UlcnetPrepost *p, int slot,
                              const float *error_re, const float *error_im,
                              const float *far_re, const float *far_im, int event);

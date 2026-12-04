@@ -1,6 +1,6 @@
-# The DFN2 model stream and the lib core it runs (lib/ainr/dfn2), one archive for the full and the mask-only model:
-# DFN2GridSpec.mask_only picks the model at run time. The tests take the grid's model from -DDFN2_TEST_MASK_ONLY (0 / 1)
-# and run once per model.
+# DFN2 stream archive: lib/ainr/dfn2 (grid, process, model_io, prepost) and the stream, one archive for the full and the
+# mask-only model (DFN2GridSpec.mask_only picks it at run time). `make test` runs each test once per model
+# (-DDFN2_TEST_MASK_ONLY=0 / 1).
 STREAM_ROOT := ../..
 LIB_NAME := libdfn2_stream.a
 CORE := ../../../lib/ainr/dfn2
@@ -17,18 +17,17 @@ TEST_DEPS := $(LIB) $(wildcard tests/*.h) ../ainr_erb_file.h ../../common/tests/
 .PHONY: test test-check-erb-file verify-vs-oracle test-lifecycle test-freq-only test-freq-entries test-pool-size \
 	test-packet-equiv test-lookahead-blocks test-erb-partition check-header-cxx
 
-# The sample-side ERB file reader (../ainr_erb_file.h) against dfn2_stream_init.
+# The ERB file reader (../ainr_erb_file.h) against dfn2_stream_init.
 test-check-erb-file: tests/check_erb_file.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,check_erb_file,,,)
-# dfn2_stream against an independent re-implementation of its per-hop loop (the oracle), built directly against
-# lib/ainr/dfn2 + audiolib (never against dfn2_stream.c's internals); --inject-shift proves the comparison can fail.
+# The stream against an independent re-implementation of its per-hop loop (the oracle); the second run shifts one frame.
 verify-vs-oracle: tests/verify_vs_oracle.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,verify_vs_oracle,,,)
 	$(call RUN_PER_MODEL,verify_vs_oracle,,,--inject-shift)
-# The call lifecycle: gates, refused runs per tensor, range refusals, generation table, warm-up, run-status table, grid identity.
+# The call lifecycle: guards, refused runs per tensor, range refusals, generation table, warm-up, run-status table, grid identity.
 test-lifecycle: tests/lifecycle.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,lifecycle,,,)
-# The freq_only context against a full one.
+# The spectrum-only stream against a full one.
 test-freq-only: tests/freq_only.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,freq_only,,,)
 # The spectrum entries: latency matrix, stale-pool gate, refusals, warm-up and generation.
@@ -49,8 +48,8 @@ test-erb-partition: tests/erb_partition.c $(TEST_DEPS) | _cfg_guard
 test: verify-vs-oracle test-freq-entries test-freq-only test-lifecycle test-check-erb-file test-pool-size test-packet-equiv \
 	test-lookahead-blocks test-erb-partition check-header-cxx
 
-# check-header-cxx: a C++ consumer of the DFN2 headers (tests/cxx_consumer.cpp) must reference no mangled symbol;
-# a generated probe calling one C++-linkage function must show one, so the scan is shown able to fail.
+# check-header-cxx: a C++ consumer of the DFN2 headers (tests/cxx_consumer.cpp) must reference no mangled symbol; a probe
+# calling one C++-linkage function must show one, so the scan is shown able to fail.
 CXX_PROBE_FLAGS = -std=c++11 -Wall -Wextra -Werror $(filter -I% -D%,$(CFLAGS))
 check-header-cxx: tests/cxx_consumer.cpp $(HEADERS)
 	@mkdir -p "$(OBJ_DIR)"

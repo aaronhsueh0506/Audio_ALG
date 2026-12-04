@@ -15,9 +15,8 @@ extern "C" {
 /* Denominator of ainr_bridge_added_delay_exact(): sixths of a host sample. */
 #define AINR_BRIDGE_DELAY_DENOMINATOR 6
 
-/* The added delay without the floor, *numerator / *denominator host samples (denominator always
- * AINR_BRIDGE_DELAY_DENOMINATOR). Host rate sr: numerator = (prefill + up latency) * 6 +
- * ((L + 1) * 512 + down latency in 48 kHz frames) * sr / 8000, an exact division. 0, or -1 on NULL. */
+/* The added delay without the floor: *numerator / *denominator host samples (denominator always
+ * AINR_BRIDGE_DELAY_DENOMINATOR, the division exact). 0, or -1 on NULL. */
 int ainr_bridge_added_delay_exact(const AinrBridge *b, int *numerator, int *denominator);
 /* 48 kHz frames run in total and in the last hop. */
 void ainr_bridge_get_counters(const AinrBridge *b, long long *frames_48k, int *last_hop_frames);

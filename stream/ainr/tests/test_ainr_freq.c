@@ -1,18 +1,11 @@
-/* Host-only regression suite for ainr.h/ainr.c's spectrum-delivering family ("_freq": spectrum in, enhanced
- * spectrum out) against the PCM family, with a stand-in accelerator (no NPU) -- same convention as
- * tests/test_ainr_block.c. The analysis and synthesis are the caller's: an audiolib AcStft (default config,
- * scale 1.0, PCM as int16 / 32768) feeds E == P, and an AcIstft (the same config, AC_OLA_ACCUMULATE) turns the
- * enhanced spectra back into PCM. Covers:
- *
- *   1. N=1, both shipped grid-table rows (16kHz/256, 48kHz/1024): ainr_preprocess()/ainr_postprocess() (PCM
- *      family) vs ainr_preprocess_freq()/ainr_postprocess_freq() through the test's own AcStft and AcIstft on
- *      the same PCM and the same fake-accelerator fill -- the PCM written back is bit-exact, with a forced
- *      bypass hop (run_status != 0) mixed into the run.
- *   2. N > 1 packet ordering through the public _freq API on the graph table's 16 kHz/256 N=8 row: a committed block
- *      followed by a bypassed one, and the PCM family against _freq + AcIstft bit-exact over the same blocks.
- *
- * The lite model's missing coefs/alpha outputs are already covered by ainr.h's own StreamWork contract
- * (unused outputs have 0 elements), so fill_accel() needs no model switch. The suite runs the full model. */
+/* Host regression suite for ainr.h's spectrum-delivering family (_freq) against the PCM family, with a stand-in
+ * accelerator. The caller's side is an audiolib AcStft (default config, scale 1.0, int16 / 32768) feeding E == P and an
+ * AcIstft (AC_OLA_ACCUMULATE) turning the enhanced spectra back into PCM.
+ *   1. N=1, both grid rows (16k/256, 48k/1024): PCM family vs _freq on the same PCM and fill; PCM bit-exact, with a
+ *      forced bypass hop (run_status != 0) mixed in.
+ *   2. N > 1 on the 16k/256 N=8 row: a committed block then a bypassed one, packet order kept, and the PCM family
+ *      against _freq + AcIstft bit-exact over the same blocks.
+ * fill_accel() needs no model switch (unused outputs have 0 elements); the suite runs the full model. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -28,11 +21,8 @@
 /* ---- synthetic ERB file, same convention as tests/test_ainr_block.c ---- */
 
 
-/* Deterministic, non-constant fake accelerator fill: varies with hop_idx and element index, so an
- * indexing bug (wrong frame, wrong bin, cross-family data confusion) shows up as a mismatch
- * instead of being hidden behind constant values. Operates on StreamWork directly -- the same
- * tensor binding regardless of family (ainr.h's own documented contract), so one function serves
- * the PCM and _freq paths alike. */
+/* Deterministic fake accelerator fill, varying with hop_idx and element index so an indexing bug shows as a mismatch.
+ * It writes StreamWork directly; the binding is the same in both families. */
 static void fill_accel(StreamWork *io, int hop_idx) {
     size_t i;
     for (i = 0; i < io->outputs[0].elements; ++i)
@@ -142,7 +132,7 @@ static int test_family_consistency(int sr, int fft, int n_erb, int hops,
         rc = ainr_postprocess(ctx_pcm, run_status, pcm_ref + (size_t)i * (size_t)hop);
         if (rc != AINR_OK) { CHECK(0, "%s: pcm postprocess rc=%d at hop %d", label, rc, i); bad = 1; break; }
 
-        /* _freq family, E == P from the caller's AcStft of the SAME PCM hop, same fill -- then the caller's ISTFT. */
+        /* _freq family: E == P from the caller's AcStft of the same PCM hop, same fill, then the caller's ISTFT. */
         audio_analyse(&audio, pcm_in + (size_t)i * (size_t)hop, 1, af_re, af_im);
         rc = ainr_preprocess_freq(ctx_freq, af_re, af_im, af_re, af_im, &io_freq);
         if (rc != 0) { CHECK(0, "%s: freq preprocess rc=%d at hop %d", label, rc, i); bad = 1; break; }
@@ -157,8 +147,7 @@ static int test_family_consistency(int sr, int fft, int n_erb, int hops,
         bad = 1;
     }
 
-    /* Success is exactly 0, every refusal a negative AINR_ERR_*: a second preprocess while a block is
-     * still open is refused in both families. */
+    /* Success is exactly 0, every refusal a negative AINR_ERR_*: a second preprocess on an open block is refused in both families. */
     if (!bad) {
         StreamWork io;
         int r1 = ainr_preprocess(ctx_pcm, pcm_in, &io), r2 = ainr_preprocess(ctx_pcm, pcm_in, &io);
@@ -188,10 +177,8 @@ static int test_family_consistency(int sr, int fft, int n_erb, int hops,
 #define T2_N 8
 #define T2_ERB 24
 
-/* Two consecutive blocks through the _freq family: block 1 committed, block 2 BYPASSED
- * (run_status != 0). Confirms (a) block 2's oldest frame is not block 1's newest frame repeated
- * (the ordering bug a packet delivery is prone to) and (b) a bypassed block still
- * delivers a full N-frame output of real (non-silent) spectra, not an error or a short block. */
+/* Two _freq blocks, the second BYPASSED (run_status != 0): block 2's oldest frame is not block 1's newest repeated, and a
+ * bypassed block still delivers N frames of real (non-silent) spectra. */
 static int test_core_ordering_and_bypass(void) {
     const int n = T2_N, hop = T2_FFT / 2, n_bins = T2_FFT / 2 + 1;
     AinrConfig cfg = { T2_SR, T2_FFT, T2_N * (T2_FFT / 2), AINR_TEST_MODEL_ID, NULL, NULL, 0 };
@@ -257,9 +244,8 @@ static int test_core_ordering_and_bypass(void) {
     return 0;
 }
 
-/* The PCM family at N=8 against _freq (E == P from the caller's AcStft) + the caller's AcIstft, bit-exact over
- * two consecutive blocks (block 1 committed, block 2 bypassed) -- exercises the packet entries of both families
- * (the N-frame scaling scratch and the block staging that the N=1 coverage never reaches). */
+/* The PCM family at N=8 against _freq + the caller's AcIstft, bit-exact over a committed and a bypassed block: reaches the
+ * N-frame scaling scratch and block staging that N=1 never does. */
 static int test_freq_core_matches_pcm_core(void) {
     const int n = T2_N, hop = T2_FFT / 2, n_bins = T2_FFT / 2 + 1;
     AinrConfig cfg = { T2_SR, T2_FFT, T2_N * (T2_FFT / 2), AINR_TEST_MODEL_ID, NULL, NULL, 0 };
@@ -298,7 +284,7 @@ static int test_freq_core_matches_pcm_core(void) {
         rc = ainr_postprocess(ctx_p, run_status, pcm_ref);
         REQUIRE(rc == AINR_OK, "test_freq_core_matches_pcm_core: pcm post rc=%d (block %d)", rc, block);
 
-        /* Audio-scale E == P spectra for this block's N frames, oldest first, from the SAME PCM. */
+        /* Audio-scale E == P spectra for this block's N frames, oldest first, from the same PCM. */
         audio_analyse(&audio, pcm_in, n, est_re, est_im);
         rc = ainr_preprocess_freq(ctx_f, est_re, est_im, est_re, est_im, &io_f);
         REQUIRE(rc == AINR_OK, "test_freq_core_matches_pcm_core: freq pre rc=%d (block %d)", rc, block);

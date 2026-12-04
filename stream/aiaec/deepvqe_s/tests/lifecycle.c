@@ -1,17 +1,11 @@
-/* The per-call lifecycle of deepvqe_stream (the library keeps no per-call latch): the open-call guards, the failure table
- * (generation effect and output of every run status), the NaN-filled head before every run, the range refusal of the
- * _freq entries and the all-N-frames-or-none output of a call whose enhanced spectrum overflows in a later frame. Once,
- * before the rows: the pool descriptor gates.
- * Per grid row (N = 1 and a batched N), on a full stream (PCM and _freq entries) and on a freq_only stream:
+/* The per-call lifecycle of deepvqe_stream (the library keeps no per-call latch), per grid row (N = 1 and a batched N), on a
+ * full stream (PCM and _freq entries) and a freq_only stream; the pool descriptor gates run once, before the rows:
  *   - pre twice, post without pre, post twice and a reset with a call open are STREAM_ERR_CONTRACT and change nothing;
- *   - a clean run commits: generation unchanged; STREAM_RUN_NOT_STARTED leaves the state and the generation alone and
- *     gives N zero frames; any other status, a refused validate_run and a non-finite enhanced bin each advance the
- *     generation exactly once and give N zero frames;
- *   - the frames of a committed call equal hand-driven CCM calls in slot order over the raw mic spectra passed in;
- *   - an overflow in frame k > 0 of a PCM call gives the PCM of a twin whose call failed (no frame < k reaches the ISTFT);
- *   - the head is NaN before every run, whatever the previous run wrote;
- *   - a NaN, +Inf or -Inf bin in any of the four _freq planes (first and last position) is STREAM_ERR_RANGE with
- *     the pool, the generation and the io untouched, and the stream goes on equal to a twin that never saw the call. */
+ *   - a clean run commits, generation unchanged; STREAM_RUN_NOT_STARTED leaves state and generation alone (N zero frames); any
+ *     other status, a refused validate_run and a non-finite enhanced bin advance the generation once and give N zero frames;
+ *   - a committed call's frames equal hand-driven CCM calls in slot order; a PCM overflow in frame k > 0 equals a failed twin;
+ *   - a NaN, +Inf or -Inf bin in any _freq plane is STREAM_ERR_RANGE with pool, generation and io untouched; the stream goes
+ *     on equal to a twin that never saw the call. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -63,8 +57,8 @@ static void rig_free(Rig *r) {
 }
 
 /* Device kinds: 0 clean, 1 a NaN tap, 2 an overflowing enhanced bin in frame `frame`, 3 nothing written, 4 as 2 with the
- * overflow only in the imaginary plane. The overflow is a taps value of 3e38 on PCM input and a mic bin of 3e38 under a tap of 2 on _freq input (make_call); kind 4
- * has the _freq input only: the mic bin is imaginary, so the real plane stays finite. */
+ * overflow only in the imaginary plane (_freq input only). The overflow is a taps value of 3e38 on PCM input and a 3e38 mic
+ * bin under a tap of 2 on _freq input (make_call). */
 enum { DEV_OK, DEV_NAN_TAP, DEV_OVERFLOW, DEV_UNWRITTEN, DEV_OVERFLOW_IM };
 
 static void dev(const Rig *r, DeepVqeHopIO *io, int kind, int frame, int pcm) {
@@ -216,9 +210,8 @@ static void status_table(const Row *row, int freq_only, int pcm, const char *lab
     free(buf); free(pc);
 }
 
-/* The N output frames of a committed call equal N hand-driven CCM calls, in slot order, over the raw mic spectra the caller
- * passed in (the ring carries across calls): a stream that ran the slots out of order, or took another spectrum as the raw
- * mic, differs. */
+/* The N output frames of a committed call equal N hand-driven CCM calls, in slot order, over the raw mic spectra passed in
+ * (the ring carries across calls). */
 static void commit_equals_ccm(const Row *row, int freq_only, const char *label) {
     Rig r;
     Call c;
@@ -345,8 +338,8 @@ static void range_refusal(const Row *row, int freq_only, const char *label) {
     free(buf);
 }
 
-/* The pool descriptor: 32 bytes, the shared alignment 16, every field compared by init, the hash moved by the grid
- * (D and N included) and by freq_only; a NULL desc, an undersized or a misaligned pool is refused. */
+/* The pool descriptor: 32 bytes, alignment 16, every field compared by init, the hash moved by the grid (D, N) and by
+ * freq_only; a NULL desc, an undersized or a misaligned pool is refused. */
 static void gates(void) {
     DeepVqeGridSpec spec = { 16000, 256, 63, 1 };
     DeepVqeStreamConfig cfg, other;

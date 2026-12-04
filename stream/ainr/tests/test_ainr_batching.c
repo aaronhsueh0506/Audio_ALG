@@ -1,6 +1,7 @@
-/* The ainr.h API at N > 1 against N == 1, the mask_lookahead 0 model (AINR_MODEL_ID_FULL_L0, the configs' id), one stateful
- * stand-in accelerator: PCM and _freq equal hop for hop, bit for bit, through a failed run, a non-finite head and a reset; N + 2
- * frame windows, N heads, queue_frames 0, N times fewer jobs; a wrong window slice is detected. Rows 16 kHz N 8, 32 kHz N 4, 48 kHz N 2. */
+/* The ainr.h API at N > 1 against N == 1 on the mask_lookahead 0 model (AINR_MODEL_ID_FULL_L0) with one stateful stand-in
+ * accelerator: PCM and _freq equal hop for hop, bit for bit, through a failed run, a non-finite head and a reset; windows of
+ * N + 2 frames, N heads, queue_frames 0, N times fewer jobs; a wrong window slice is detected. Rows 16 kHz N 8, 32 kHz N 4,
+ * 48 kHz N 2. */
 
 #include <math.h>
 #include <stdint.h>

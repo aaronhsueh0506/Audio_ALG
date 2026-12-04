@@ -1,13 +1,10 @@
-/* dfn2_stream init refuses an inverse ERB table that is not a partition of unity: a unit band mask
- * must expand to exactly 1.0f in every bin (summed band-ascending in float32), the property the
- * fail-open identity is exact under. Per grid row:
+/* dfn2_stream init refuses an inverse ERB table that is not a partition of unity: a unit band mask must expand to exactly
+ * 1.0f in every bin (summed band-ascending in float32). Per grid row:
  *   - the two partition tables (band 0 owns every bin; every bin split 0.75 / 0.25) are accepted;
- *   - each broken table is refused by init and init_ex with NULL: every band owning every bin, all
- *     zero, one bin summing to 0 / 1 + ulp / 1 - ulp / 1.5, a NaN, an Inf, and two bins that sum to exactly 1.0f
- *     with entries outside [0, 1] (1e30 + -1e30 + 1, 2 + -1);
+ *   - each broken table is refused by init and init_ex with NULL: every band owning every bin, all zero, one bin summing to
+ *     0 / 1 + ulp / 1 - ulp / 1.5, a NaN, an Inf, and two bins summing to exactly 1.0f with entries outside [0, 1];
  *   - a forward table with a NaN, an Inf or a negative entry is refused;
- *   - get_mem_size() is the same for a good and a broken table (the table is not part of the pool
- *     ABI), and the pool a refusal left behind takes a good table at once. */
+ *   - get_mem_size() is the same for a good and a broken table, and the pool a refusal left takes a good table at once. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>

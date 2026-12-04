@@ -1,6 +1,6 @@
-/* Reads fb_<sample_rate>_<n_erb>.bin (sizes AinrGraphInfo.n_bins / n_erb), the ERB matrices of one grid, into buffers for
- * AinrConfig.erb_fwd / erb_inv. Sample-side and header-only: no library archive reads a file. The file is int32
- * n_bins, int32 n_erb, then n_bins * n_erb float32 forward and inverse, both bin-major, and nothing after. */
+/* Loads the ERB tables of one grid (sizes AinrGraphInfo.n_bins / n_erb) from their file into buffers for
+ * AinrConfig.erb_fwd / erb_inv. Sample-side and header-only: no library archive reads a file.
+ * File: int32 n_bins, int32 n_erb, then n_bins * n_erb float32 forward and inverse, both bin-major. */
 
 #ifndef AINR_ERB_FILE_H
 #define AINR_ERB_FILE_H
@@ -13,9 +13,8 @@
 extern "C" {
 #endif
 
-/* erb_fwd gets the forward table bin-major [n_bins][n_erb], erb_inv the inverse band-major [n_erb][n_bins], each
- * n_bins * n_erb floats. 0, or -1 on an open failure, a header of other dimensions, a short read or a byte after the
- * tables. The values are checked by the library's init. */
+/* erb_fwd gets [n_bins][n_erb], erb_inv [n_erb][n_bins], each n_bins * n_erb floats. 0, or -1 on an open failure, a file
+ * of other dimensions or size. The values are checked by the library's init. */
 static inline int ainr_erb_file_load(const char *path, int n_bins, int n_erb, float *erb_fwd, float *erb_inv)
 {
     FILE *fp;
@@ -31,7 +30,7 @@ static inline int ainr_erb_file_load(const char *path, int n_bins, int n_erb, fl
     if (fread(hdr, sizeof(int32_t), 2, fp) != 2 || hdr[0] != (int32_t)n_bins || hdr[1] != (int32_t)n_erb ||
         fread(erb_fwd, sizeof(float), want, fp) != want)
         rc = -1;
-    while (rc == 0 && done < want) {   /* the stored bin-major inverse, transposed in place a chunk at a time */
+    while (rc == 0 && done < want) {   /* the inverse is stored bin-major: transposed a chunk at a time */
         size_t n = want - done < 64u ? want - done : 64u;
         if (fread(chunk, sizeof(float), n, fp) != n) { rc = -1; break; }
         for (k = 0; k < n; ++k) {

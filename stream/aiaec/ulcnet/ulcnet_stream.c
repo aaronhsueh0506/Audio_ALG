@@ -1,5 +1,4 @@
-/* Align-ULCNet PCM stream: everything. No <stdio.h>, no malloc/calloc/posix_memalign anywhere
- * in this TU -- it links into a NO_STDIO target. See ulcnet_stream.h for the public contract. */
+/* Align-ULCNet stream (ulcnet_stream.h). No stdio, no heap in this TU: it links into a NO_STDIO target. */
 
 #include "ulcnet_stream.h"
 
@@ -14,7 +13,7 @@
 #include <stdint.h>
 #include <string.h>
 
-/* Largest accepted |sample| of a PCM entry (2^112), as IEEE bits. */
+/* Largest accepted |sample| of a PCM entry: 2^112, as IEEE bits. */
 #define PCM_LIMIT_BITS 0x77800000u
 
 struct UlcnetStream {
@@ -27,9 +26,9 @@ struct UlcnetStream {
     AcIstft   *istft;
     UlcnetPrepost *prepost;
 
-    /* Per-call scratch, one slab: err_re / err_im [N * n_bins] (this call's error spectrum, the source of every
-     * identity frame), events [N] (N > 1 only: 1 = alignment-event hop), then the PCM half: far_re / far_im
-     * [n_bins] (one far frame), enh_re / enh_im [N * n_bins], hop_out [hop]. */
+    /* Per-call scratch, one slab: err_re, err_im [N * n_bins] (the error spectrum, the source of every identity frame);
+     * events [N] (N > 1 only, 1 = event hop); then the PCM half: far_re, far_im [n_bins]; enh_re, enh_im [N * n_bins];
+     * hop_out [hop]. */
     float *err_re;
     float *err_im;
     int   *events;
@@ -39,8 +38,8 @@ struct UlcnetStream {
     float *enh_im;
     float *hop_out;
 
-    int open;                    /* 1: a job is out, post_process validates its heads */
-    int pending;                 /* 1: a pre_process succeeded and the post_process is due (a bypass hop included) */
+    int open;                    /* 1: a job is out (SUBMIT), post_process validates its heads */
+    int pending;                 /* 1: a pre_process succeeded and its post_process is due (a BYPASS call included) */
     int prev_solid;              /* solid of the previous hop; 1 after init and reset */
     unsigned reprime_remaining;  /* identity hops still owed after an alignment-edge restart */
 };
@@ -64,8 +63,9 @@ static int cfg_valid(const UlcnetStreamConfig *cfg) {
     return 1;
 }
 
-/* The framing config both the layout and init use: the stream's one FFT handle is borrowed when `fft` is non-NULL; the
- * regions are sized with `fft` NULL less the FFT table (stream_borrowed_fft_size()). */
+/* Framing config shared by layout and init. The stream's one FFT handle is borrowed when `fft` is non-NULL; regions are
+ * sized with `fft` NULL less the FFT table (stream_borrowed_fft_size()), and init refuses a region that is not exactly the
+ * borrowed-handle size. */
 static void stft_config(AcStftConfig *scfg, int n_fft, FftHandle *fft) {
     ac_stft_config_default(scfg, n_fft);
     scfg->ola = AC_OLA_ACCUMULATE;
@@ -98,7 +98,6 @@ static int stream_layout(const UlcnetStreamConfig *cfg, unsigned char *base, Ulc
         if (fft_bytes == 0 || stream_carve(base, &cursor, fft_bytes, &ptr) != 0) return -1;
         out->fft_mem = ptr;
 
-        /* The framing objects borrow the stream's FFT: their regions are the own-FFT sizes less the FFT field. */
         stft_config(&scfg, cfg->grid.n_fft, NULL);
         out->stft_bytes = stream_borrowed_fft_size(ac_stft_get_mem_size(&scfg), cfg->grid.n_fft);
         out->istft_bytes = stream_borrowed_fft_size(ac_istft_get_mem_size(&scfg), cfg->grid.n_fft);
@@ -118,8 +117,7 @@ static int stream_layout(const UlcnetStreamConfig *cfg, unsigned char *base, Ulc
     out->prepost_mem = ptr;
     out->prepost_bytes = pp_bytes;
 
-    /* err_re, err_im [N * n_bins] + events [N] (N > 1 only), then for the PCM half far_re, far_im [n_bins],
-     * enh_re, enh_im [N * n_bins], hop_out [hop]: one slab, only its base is part of the pool ABI. */
+    /* The per-call scratch, one slab: only its base is part of the pool ABI. */
     scratch_units = ck_add_size(ck_mul_size(2u, plane), ulcnet_prepost_frame_reset_elements(&cfg->grid));
     if (!cfg->freq_only) {
         scratch_units = ck_add_size(scratch_units,
@@ -247,22 +245,22 @@ void ulcnet_stream_reset(UlcnetStream *s) {
     s->open = 0;
     s->pending = 0;
     s->reprime_remaining = 0;
-    s->prev_solid = 1;   /* the next hop reads like the first hop after init: no rising edge */
+    s->prev_solid = 1;   /* the next hop reads like the first after init: no rising edge */
 }
 
 unsigned int ulcnet_stream_state_generation(const UlcnetStream *s) {
     return s ? ulcnet_prepost_state_generation(s->prepost) : 0u;
 }
 
-/* The edge rule of one hop: a new alignment generation, or `solid` turning true after a hop where it was false.
- * prev_solid is 1 after init and reset, so a first hop only restarts on `changed`. */
+/* Edge rule of one hop: `changed`, or `solid` turning true after a hop where it was false (prev_solid is 1 after init
+ * and reset, so a first hop restarts only on `changed`). */
 static int is_edge(const UlcnetStream *s, UlcnetStreamEvent ev) {
     return ev.changed || (!s->prev_solid && ev.solid);
 }
 
-/* Before the call's analysis. N == 1: an edge restarts the model only (state, generation, reprime) and a pending
- * reprime hop makes the call a bypass (returns 1). N > 1: events[k] = the edge rule per hop, with no restart (the graph
- * resets and bypasses an event hop); returns 0. */
+/* Before the call's analysis. N == 1: an edge restarts the model (state, generation, reprime) and a pending reprime hop
+ * makes the call a bypass (returns 1). N > 1: events[k] = the edge rule per hop, no restart here (the graph resets and
+ * bypasses an event hop); returns 0. */
 static int begin_call(UlcnetStream *s, const UlcnetStreamEvent *events) {
     const int n = s->grid.frames_per_call;
     int k;
@@ -310,9 +308,8 @@ static int open_call(UlcnetStream *s, int bypass, UlcnetHopIO *io) {
     return 1;
 }
 
-/* Closes the call: re / im (N * n_bins each) get the enhanced frames of a good run, else the error spectrum of
- * every frame. Every post_frame completes before the caller emits anything, so a bad frame k turns all frames
- * identity with one restart. A bypass call has no job: its ai_rc is not read. */
+/* Closes the call into re / im (N * n_bins each): the enhanced frames of a committed run, else the error spectrum of
+ * every frame (a bad frame k turns all N identity, with one restart). A BYPASS call has no job and ignores ai_rc. */
 static void close_call(UlcnetStream *s, int ai_rc, float *re, float *im) {
     const int n = s->grid.frames_per_call;
     const size_t nb = (size_t)s->grid.n_bins;
@@ -336,7 +333,7 @@ static void close_call(UlcnetStream *s, int ai_rc, float *re, float *im) {
                 if (!ok) ulcnet_prepost_zero_state(s->prepost);
             }
         } else {
-            /* An event hop restarts the model in the graph; without the run, restart it here. */
+            /* an event hop restarts the model in the graph; without the run, restart it here */
             int restart = ai_rc != STREAM_RUN_NOT_STARTED;
             for (k = 0; !restart && s->events && k < n; ++k) restart = s->events[k] != 0;
             if (restart) ulcnet_prepost_zero_state(s->prepost);
@@ -362,7 +359,6 @@ int ulcnet_stream_pre_process(UlcnetStream *s, const float *err_in, const float 
 
     bypass = begin_call(s, events);
     for (k = 0; k < s->grid.frames_per_call; ++k) {
-        /* err_in and far_in are read once here and not stored. */
         ac_stft_push_planar(s->stft_err, err_in + (size_t)k * hop, s->err_re + (size_t)k * nb, s->err_im + (size_t)k * nb);
         ac_stft_push_planar(s->stft_far, far_in + (size_t)k * hop, s->far_re, s->far_im);
         if (!bypass && !pre_frame(s, k, s->far_re, s->far_im)) return STREAM_ERR_CONTRACT;
@@ -379,8 +375,8 @@ int ulcnet_stream_post_process(UlcnetStream *s, int ai_rc, int16_t *pcm_out) {
     nb = (size_t)s->grid.n_bins;
     close_call(s, ai_rc, s->enh_re, s->enh_im);   /* all N frames before the first synthesis */
 
-    /* AC_OLA_ACCUMULATE always emits a full hop with no first-push suppression: the first real hop out of a fresh
-     * init/reset/reprime is the model's actual half-window synthesis result (may be non-zero), not forced silence. */
+    /* AC_OLA_ACCUMULATE emits a full hop on every push: the first hop after init, reset or reprime is the half-window
+     * synthesis result (may be non-zero), not forced silence. */
     for (k = 0; k < s->grid.frames_per_call; ++k) {
         ac_istft_push_planar(s->istft, s->enh_re + (size_t)k * nb, s->enh_im + (size_t)k * nb, s->hop_out);
         sk_clip_scale_to_s16_arr(pcm_out + (size_t)k * (size_t)hop, s->hop_out, hop);

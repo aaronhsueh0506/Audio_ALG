@@ -37,10 +37,9 @@ void deepvqe_ccm_process(DeepVqeCcmState *state,
                          const float *taps,
                          float *output_re, float *output_im);
 
-/* x * |x|^(e-1), |x| = sqrt(re^2 + im^2 + 1e-12), for one frame of n_bins bins: vector sqrt, powf per element, vector
- * scale. out_im is scratch for |x| and then the scale; the caller places each frame's real and imaginary destinations
- * itself (planar packing: all N real planes, then all N imaginary planes). Unfused products (-ffp-contract=off).
- * Python reference: aiaec_common.compressed_ri_feature. */
+/* x * |x|^(e-1), |x| = sqrt(re^2 + im^2 + 1e-12), for one frame of n_bins bins. out_im is scratch for |x|, then the
+ * scale; the caller places each frame's destinations (planar packing: all N real planes, then all N imaginary planes).
+ * Unfused products (-ffp-contract=off). Python reference: aiaec_common.compressed_ri_feature. */
 void deepvqe_compress_planar(const float *re, const float *im,
                              float *out_re, float *out_im, int n_bins);
 

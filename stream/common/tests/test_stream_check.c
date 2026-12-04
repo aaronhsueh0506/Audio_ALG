@@ -1,10 +1,8 @@
-/* stream_check_ports(): the opened-graph check shared by ainr and aiaec, with synthetic device
- * descriptors (no SDK, no accelerator) over synthetic wirings shaped like the graphs it serves:
- * DFN2 full (2 signals + 2 states / 3 heads + 2 states), DFN2 lite (2 + 1 / 1 + 1), DeepVQE-S
- * (2 + 16 / 1 + 16), Align-ULCNet (4 or 5 + 4 / 1 + 4; frame_reset is the last signal at N > 1).
- * The valid set is derived from the wiring itself (ONNX [b,c,h,w] -> the SDK's w,h,c,b, contiguous)
- * and every defect is one edit of that set; each must be refused with its own code and a message
- * naming the port by position. */
+/* stream_check_ports(): the opened-graph check shared by ainr and aiaec, over synthetic device descriptors (no SDK, no
+ * accelerator) and wirings shaped like the graphs it serves: DFN2 full (2 signals + 2 states / 3 heads + 2 states), DFN2
+ * lite (2 + 1 / 1 + 1), DeepVQE-S (2 + 16 / 1 + 16), Align-ULCNet (4 or 5 + 4 / 1 + 4; frame_reset is the last signal at
+ * N > 1). The valid set is derived from the wiring (ONNX [b,c,h,w] -> the SDK's w,h,c,b, contiguous) and every defect is
+ * one edit of it; each must be refused with its own code and a message naming the port by position. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -292,7 +290,7 @@ static void run_profile(const StreamWiring *w, const char *name) {
         s = valid_set(w, 0);
         if (shift_first_axis(&s.out[oi])) expect(w, &s, STREAM_PORT_ERR_STATE_PAIR, "state in/out dims differ in slot", "axes");
         else CHECK(0, "%s: state %d has no axis to shift", name, k);
-        /* strides differing between pair ends while each is individually valid: unreported vs reported channel/batch */
+        /* strides differing between pair ends while each is valid: unreported vs reported channel/batch */
         s = valid_set(w, 0); s.out[oi].channel_ofs = 0u; s.out[oi].batch_ofs = 0u;
         expect(w, &s, STREAM_PORT_ERR_STATE_PAIR, "state strides reported on one end only", "strides");
         s = valid_set(w, 0); s.in[ii].channel_ofs = 0u; s.in[ii].batch_ofs = 0u;
@@ -314,7 +312,7 @@ static void run_profile(const StreamWiring *w, const char *name) {
     if (n_state >= 2) {
         s = valid_set(w, 1);
         s.out[head + 0].scale_ratio = 0.25f; s.out[head + 1].scale_ratio = 0.25f;
-        s.in[sig + 0].scale_ratio = 0.25f;   /* pair 0 now agrees; pair 1 does not */
+        s.in[sig + 0].scale_ratio = 0.25f;   /* pair 0 agrees; pair 1 does not */
         expect(w, &s, STREAM_PORT_ERR_STATE_PAIR, "pair 1 broken only", "state 1 (");
     }
     CHECK(li == sig + n_state - 1, "%s: last state input", name);

@@ -45,8 +45,8 @@ typedef struct PpBlocks {
     size_t io_bytes;
 } PpBlocks;
 
-/* One region of the pool: `count` elements of `type` into `dest`; a zero count (the deep-filter heads and identity coefficients of
- * the mask-only model) is not carved and leaves `dest` NULL. A region of opaque bytes is (bytes, unsigned char). */
+/* One region of the pool: `count` elements of `type` into `dest`; a zero count (the mask-only model's
+ * deep-filter heads and identity coefficients) is not carved and leaves `dest` NULL. */
 #define CARVE(dest, count, type)                                                        \
     do {                                                                                \
         void *ptr = NULL;                                                               \
@@ -95,7 +95,7 @@ int dfn2_prepost_config_defaults(DFN2PrepostConfig *cfg, const DFN2Grid *grid) {
 static int pp_check_config(const DFN2PrepostConfig *cfg) {
     if (!cfg) return -1;
     if (dfn2_grid_validate(&cfg->grid) != DFN2_GRID_OK) return -1;
-    /* Mask expansion and the ERB feature branch run on the spectrum side. */
+    /* Both ERB matrices are required (features and mask expansion). */
     if (!cfg->erb_fwd || !cfg->erb_inv) return -1;
     if (!isfinite(cfg->atten_lim_db)) return -1;
     return dfn2_registration_check(cfg->grid.mask_only, cfg->h_gru, cfg->h_gru_elements, cfg->df_convp_history,
@@ -122,7 +122,7 @@ DFN2Prepost *dfn2_prepost_init(const DFN2PrepostConfig *cfg, void *pool, size_t 
     if (((uintptr_t)pool % (uintptr_t)PP_ALIGN) != 0u) return NULL;
     if (!dfn2_erb_tables_valid(&cfg->grid, cfg->erb_fwd, cfg->erb_inv)) return NULL;
 
-    /* Zero the whole pool first, the control region included. */
+    /* Zero the whole pool first, so a poisoned pool initialises like a zeroed one. */
     memset(pool, 0, want);
     p = (DFN2Prepost *)pool;
     if (pp_layout(p, (unsigned char *)pool, &cfg->grid, &total, &blocks) != 0) return NULL;
@@ -174,8 +174,6 @@ int dfn2_prepost_set_atten_lim(DFN2Prepost *p, float atten_lim_db) {
     return DFN2_PREPOST_OK;
 }
 
-/* ---- per-frame stages ------------------------------------------------ */
-
 int dfn2_prepost_pre_frame(DFN2Prepost *p, const float *est_re, const float *est_im) {
     if (!p || !est_re || !est_im) return DFN2_PREPOST_ERR_ARG;
     dfn2_compute_features(p->dsp, est_re, est_im, p->feat_erb, p->feat_spec);
@@ -221,8 +219,8 @@ int dfn2_prepost_validate_run(DFN2Prepost *p) {
     int ok;
     if (!p) return DFN2_PREPOST_ERR_ARG;
 
-    /* The accelerator overwrote the recurrent state in place: a non-finite head or state element
-     * zeroes both registered tensors and advances the state generation once. */
+    /* A non-finite head or state element (the accelerator overwrote the state in place) zeroes
+     * both registered tensors and advances the state generation once. */
     ok = skn_all_within_f32(p->head_erb_mask, dfn2_prepost_erb_mask_elements(&p->grid), DFN2_PREPOST_HEAD_LIMIT) &&
         skn_all_within_f32(p->head_coefs, dfn2_prepost_coefs_elements(&p->grid), DFN2_PREPOST_HEAD_LIMIT) &&
         skn_all_finite_f32(p->head_alpha, dfn2_prepost_alpha_elements(&p->grid)) &&   /* 0 elements pass */

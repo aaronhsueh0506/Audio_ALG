@@ -1,6 +1,6 @@
-/* The DFN2 checkpoints' grids: which (sample_rate, n_fft) maps to which n_erb, df_bins, df_order and lookahead pair
- * (AINR/DeepFilterNet2/config.ini [signal], [model]) for each model of ainr.h (AINR_MODEL_ID_*). The one table of
- * ainr.c and the pipeline example mains; header-only. frames_per_call is the caller's (1 here). */
+/* The DFN2 checkpoints' grids per model of ainr.h (AINR_MODEL_ID_*): which (sample_rate, n_fft) has which n_erb,
+ * df_bins, df_order and lookahead pair (AINR/DeepFilterNet2/config.ini [signal], [model]). Header-only; the one table of
+ * ainr.c and the pipeline examples. frames_per_call is the caller's (1 here). */
 
 #ifndef DFN2_GRIDS_H
 #define DFN2_GRIDS_H
@@ -17,9 +17,8 @@ typedef struct Dfn2GridEntry {
     DFN2GridSpec spec;
 } Dfn2GridEntry;
 
-/* sample_rate, n_fft, n_erb, df_bins, df_order, mask_lookahead, df_lookahead, frames_per_call, mask_only. The lite model
- * is the mask-only one (mask_only 1: no deep filter, df_order 0, df_lookahead 0); the mask_lookahead 0 model's 16 kHz grid
- * is the full model's. */
+/* Columns: sample_rate, n_fft, n_erb, df_bins, df_order, mask_lookahead, df_lookahead, frames_per_call, mask_only. The
+ * lite model is mask-only (no deep filter: df_order 0, df_lookahead 0); FULL_L0 at 16 kHz has FULL's grid. */
 static const Dfn2GridEntry DFN2_GRIDS[] = {
     { AINR_MODEL_ID_FULL,    { 16000, 256,  24, 96, 5, 0, 0, 1, 0 } },
     { AINR_MODEL_ID_FULL,    { 48000, 1024, 32, 96, 5, 1, 1, 1, 0 } },

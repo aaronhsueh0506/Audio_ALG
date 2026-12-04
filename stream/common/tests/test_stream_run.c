@@ -1,6 +1,5 @@
-/* stream_run.h: constants, struct layout and constness of the run contract (no model tables, no SDK). Each CHECK
- * counts one assertion; the exit status is non-zero on any failure. Built as C99 -Wpedantic; stream_run.h comes first
- * and twice, so it includes what it needs and its guard holds. */
+/* stream_run.h: constants, struct layout and constness of the run contract (no model tables, no SDK). Built as C99
+ * -Wpedantic; stream_run.h comes first and twice, so it includes what it needs and its guard holds. */
 
 #define _POSIX_C_SOURCE 200112L   /* posix_memalign of stream_test.h under -std=c99 */
 
@@ -66,8 +65,8 @@ static void test_layout(void)
     CHECK(w.action == STREAM_WORK_BYPASS && w.input_count == 0 && w.output_count == 0 && w.state_generation == 0u,
           "an all-zero work is an empty BYPASS block");
 
-    /* the input view is read-only, the output view is written by the accelerator: a pointer to each member of exactly
-     * this type compiles without a diagnostic only while the member has that type (-Werror in the Makefile) */
+    /* the input view is read-only, the output view is written by the accelerator: a pointer to each member of exactly this
+     * type compiles (-Werror) only while the member has that type */
     {
         const float **in_data = &w.inputs[0].data;
         float **out_data = &w.outputs[0].data;

@@ -1,5 +1,4 @@
-/* DeepVQE-S PCM stream: everything. No <stdio.h>, no malloc/calloc/posix_memalign anywhere in
- * this TU -- it links into a NO_STDIO target. See deepvqe_stream.h for the public contract. */
+/* DeepVQE-S stream (deepvqe_stream.h). No stdio, no heap in this TU: it links into a NO_STDIO target. */
 
 #include "deepvqe_stream.h"
 
@@ -24,11 +23,11 @@ struct DeepVqeStream {
     AcIstft   *istft;
     DeepVqePrepost *prepost;
 
-    /* Raw mic spectra of the open call [N * n_bins], kept from pre to post for the CCM (both families). */
+    /* Raw mic spectra of the call [N * n_bins], kept from pre_process to post_process for the CCM (both families). */
     float *mic_re;
     float *mic_im;
 
-    /* PCM scratch, one slab: mic_f / far_f / hop_out [hop], far_re / far_im [n_bins], enh_re / enh_im [N * n_bins]. */
+    /* PCM scratch, one slab: mic_f, far_f, hop_out [hop]; far_re, far_im [n_bins]; enh_re, enh_im [N * n_bins]. */
     float *mic_f;
     float *far_f;
     float *hop_out;
@@ -37,8 +36,8 @@ struct DeepVqeStream {
     float *enh_re;
     float *enh_im;
 
-    int open;    /* 1: a job is out, post_process validates its heads */
-    int pending; /* 1: a pre_process succeeded and the post_process is due */
+    int open;    /* 1: a job is out (SUBMIT), post_process validates its heads */
+    int pending; /* 1: a pre_process succeeded and its post_process is due (a BYPASS call included) */
 };
 
 typedef struct DeepVqeStreamLayout {
@@ -59,8 +58,9 @@ static int cfg_valid(const DeepVqeStreamConfig *cfg) {
     return cfg && deepvqe_grid_validate(&cfg->grid) == DEEPVQE_GRID_OK;
 }
 
-/* The framing config both the layout and init use: the stream's one FFT handle is borrowed when `fft` is non-NULL; the
- * regions are sized with `fft` NULL less the FFT table (stream_borrowed_fft_size()). */
+/* Framing config shared by layout and init. The stream's one FFT handle is borrowed when `fft` is non-NULL; regions are
+ * sized with `fft` NULL less the FFT table (stream_borrowed_fft_size()), and init refuses a region that is not exactly the
+ * borrowed-handle size. */
 static void stft_config(AcStftConfig *scfg, int n_fft, FftHandle *fft) {
     ac_stft_config_default(scfg, n_fft);
     scfg->ola = AC_OLA_ACCUMULATE;
@@ -93,7 +93,6 @@ static int stream_layout(const DeepVqeStreamConfig *cfg, unsigned char *base, De
         if (fft_bytes == 0 || stream_carve(base, &cursor, fft_bytes, &ptr) != 0) return -1;
         out->fft_mem = ptr;
 
-        /* The framing objects borrow the stream's FFT: their regions are the own-FFT sizes less the FFT field. */
         stft_config(&scfg, cfg->grid.n_fft, NULL);
         out->stft_bytes = stream_borrowed_fft_size(ac_stft_get_mem_size(&scfg), cfg->grid.n_fft);
         out->istft_bytes = stream_borrowed_fft_size(ac_istft_get_mem_size(&scfg), cfg->grid.n_fft);
@@ -113,13 +112,12 @@ static int stream_layout(const DeepVqeStreamConfig *cfg, unsigned char *base, De
     out->prepost_mem = ptr;
     out->prepost_bytes = pp_bytes;
 
-    /* mic_re, mic_im [N * n_bins] of the open call. */
+    /* mic_re, mic_im [N * n_bins] of the call. */
     scratch_bytes = ck_mul_size(2u, ck_mul_size(plane, sizeof(float)));
     if (MEM_SIZE_INVALID(scratch_bytes) || stream_carve(base, &cursor, scratch_bytes, &ptr) != 0) return -1;
     out->stage_mem = ptr;
 
-    /* mic_f, far_f, hop_out [hop] + far_re, far_im [n_bins] + enh_re, enh_im [N * n_bins], one slab;
-     * only the slab base is part of the pool ABI. */
+    /* The PCM scratch, one slab: only its base is part of the pool ABI. */
     if (!cfg->freq_only) {
         scratch_bytes = ck_add_size(
             ck_mul_size(3u, ck_mul_size(hop, sizeof(float))),
@@ -248,13 +246,13 @@ unsigned int deepvqe_stream_state_generation(const DeepVqeStream *s) {
     return s ? deepvqe_prepost_state_generation(s->prepost) : 0u;
 }
 
-/* Runs pre_frame on frame k: the mic spectrum sr / si (its slot of the call's staging) and the far spectrum fr / fi. */
+/* pre_frame of frame k: its mic spectrum is in mic_re / mic_im, the far spectrum is fr / fi. */
 static int pre_frame(DeepVqeStream *s, int k, const float *fr, const float *fi) {
     const size_t o = (size_t)k * (size_t)s->grid.n_bins;
     return deepvqe_prepost_pre_frame(s->prepost, k, s->mic_re + o, s->mic_im + o, fr, fi) == DEEPVQE_PREPOST_OK;
 }
 
-/* Publishes the views after the last pre_frame of the call and opens it. */
+/* Opens the call after its last pre_frame: the views of the job. */
 static int open_call(DeepVqeStream *s, DeepVqeHopIO *io) {
     memset(io, 0, sizeof(*io));
     if (deepvqe_prepost_views(s->prepost, &io->inputs, &io->outputs) != DEEPVQE_PREPOST_OK) return STREAM_ERR_CONTRACT;
@@ -265,9 +263,9 @@ static int open_call(DeepVqeStream *s, DeepVqeHopIO *io) {
     return 1;
 }
 
-/* Closes the open call into re / im (N * n_bins each): commit on a clean run, else N zero frames. A run that left the
- * device state dirty restarts the state (once); a refused validate_run restarted it already; so does a non-finite
- * enhanced bin, which discards the frames computed before it. */
+/* Closes the call into re / im (N * n_bins each): the enhanced frames of a committed run, else N zero frames. A dirty
+ * status restarts the state (once; a refused validate_run did already), and so does a non-finite enhanced bin, which
+ * discards the frames computed before it. */
 static void close_call(DeepVqeStream *s, int ai_rc, float *re, float *im) {
     DeepVqePrepost *p = s->prepost;
     const int n = s->grid.frames_per_call;

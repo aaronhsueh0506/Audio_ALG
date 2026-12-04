@@ -1,10 +1,10 @@
-/* Blocks of N > 1 frames on a grid with mask_lookahead M > 0, PCM entries and spectrum entries, against a reference that feeds the
- * same stand-in accelerator one frame at a time from the first input frame (the heads of frames -M .. -1 included, no warm-up
- * skip) through the lib's per-frame functions. The stand-in is stateful and input dependent (head i from window slots i .. i + 2
- * and its running state, which is zeroed when the generation changes), so a block of N heads equals N single-frame runs. A call
- * is the newest N + 2 input frames and its heads are the frames T - N + 1 - M .. T - M; the first block's first M heads are before
- * the stream start and come out as silence. The script has a failed run, a run that never started, a non-finite head and a reset;
- * the generation moves once per refused or failed block. A stand-in reading its window one slot off must be caught. */
+/* Blocks of N > 1 frames on a grid with mask_lookahead M > 0, PCM and spectrum entries, against a reference that feeds the
+ * same stand-in accelerator one frame at a time from the first input frame (frames -M .. -1 included, no warm-up skip)
+ * through the lib's per-frame functions. The stand-in is stateful and input dependent (head i from window slots i .. i + 2
+ * and a running state zeroed on a generation change), so a block of N heads equals N single-frame runs. A call is the newest
+ * N + 2 input frames and its heads are frames T - N + 1 - M .. T - M; the first block's first M heads precede the stream
+ * start and are silence. The script has a failed run, a run that never started, a non-finite head and a reset; the
+ * generation moves once per refused or failed block. A stand-in reading its window one slot off must be caught. */
 
 #include <math.h>
 #include <stdint.h>

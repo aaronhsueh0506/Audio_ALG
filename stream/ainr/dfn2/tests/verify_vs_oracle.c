@@ -1,14 +1,10 @@
-/* Verifies dfn2_stream_pre_process/post_process against a hand-written per-hop loop (the oracle): dfn2_prepost_pre_frame ->
- * dfn2_prepost_views -> accelerator -> dfn2_prepost_validate_run / zero_state -> dfn2_prepost_post_frame[_identity] ->
- * ac_istft_push_planar -> int16 saturate. The oracle is built directly against lib/ainr/dfn2/dfn2_prepost.h and
- * audiolib, never against dfn2_stream.c. The two drivers run the SAME deterministic fake accelerator (a pure
- * function of a global hop counter, ignoring its own input argument so its output cannot depend on which driver
- * is calling it) and must produce byte-identical PCM and an identical (pre_rc, generation, valid) trace, hop for
- * hop.
- *
- * INJECT_BUG_SHIFT (compile-time, off by default): delays the comparison's view of driver B's PCM by one hop, to
- * prove this harness's comparison can detect a divergence. It injects nothing into dfn2_stream.c; it only mis-feeds
- * the comparator, which is what a one-hop OLA bug in the implementation would look like to this harness. */
+/* Checks dfn2_stream_pre_process/post_process against a hand-written per-hop loop (the oracle) built on
+ * lib/ainr/dfn2/dfn2_prepost.h and audiolib, never on dfn2_stream.c: dfn2_prepost_pre_frame -> views -> accelerator ->
+ * validate_run / zero_state -> post_frame[_identity] -> ac_istft_push_planar -> int16 saturate. Both drivers run the same
+ * deterministic fake accelerator (a pure function of a global hop counter) and must give byte-identical PCM and an
+ * identical (pre_rc, generation, valid) trace, hop for hop.
+ * INJECT_BUG_SHIFT (compile-time, off by default) delays the compared view of driver B's PCM by one hop, to show the
+ * comparison can fail; it mis-feeds the comparator only. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -160,8 +156,8 @@ static int cmp_floats_exact(const float *a, const float *b, size_t n) {
     return memcmp(a, b, n * sizeof(float)) == 0;
 }
 
-/* inject_shift: 0 = correct comparison; 1 = deliberately compare driver B's PCM against the
- * PREVIOUS hop's buffer (simulating a one-hop synthesis delay) to prove this harness detects it. */
+/* inject_shift: 0 compares correctly; 1 compares driver B's PCM against the previous hop's buffer (a one-hop delay) to show
+ * the harness detects it. */
 static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_shift,
                       int hpf_enable, float hpf_cutoff_hz) {
     DFN2Grid grid;
@@ -279,12 +275,11 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
                     }
                 }
 
-                /* Same fake, called once per side, both with the identical (ghop, force_fail); a hop
-                 * without a job runs nothing and posts STREAM_RUN_NOT_STARTED. */
+                /* The same fake runs once per side with the same (ghop, force_fail); a hop without a job runs nothing and
+                 * posts STREAM_RUN_NOT_STARTED. */
                 if (job_a && job_b) {
                     ai_rc = shared_fake(ghop, force_fail, &out_a);
-                    /* Re-run the identical deterministic fake against B's own output views too --
-                     * same ghop/force_fail, so both sides get field-for-field identical values. */
+                    /* Run the fake against B's own output views too: both sides get identical values. */
                     int ai_rc_b = shared_fake(ghop, force_fail, &io_b.outputs);
                     if (ai_rc_b != ai_rc) { fprintf(stderr, "[%s] hop %lld: fake rc mismatch\n", label, ghop); st.mismatches++; }
                 }
@@ -354,12 +349,11 @@ int main(int argc, char **argv) {
 
     failures += (run_matrix(&row16k, "16k/256 L0D0", inject_shift, 0, 0.0f) != 0);
     failures += (run_matrix(&row48k, "48k/1024 L1D(0or1)", inject_shift, 0, 0.0f) != 0);
-    /* HPF-enabled coverage of dfn2_stream's carve, hpf_init, hpf_process and hpf_reset path; 80 Hz is a
-     * typical HPF cutoff. */
+    /* HPF-enabled coverage of the carve, hpf_init, hpf_process and hpf_reset path (80 Hz cutoff). */
     failures += (run_matrix(&row48k, "48k/1024 L1D(0or1) hpf80", inject_shift, 1, 80.0f) != 0);
 
     if (inject_shift) {
-        /* This run is EXPECTED to fail -- it proves the comparator has teeth. */
+        /* This run is expected to fail: it shows the comparator can detect a shift. */
         if (failures == 0) {
             fprintf(stderr, "INJECT-SHIFT CHECK FAILED: harness stayed green under a deliberately "
                             "injected one-hop comparison shift -- the comparison has no teeth\n");

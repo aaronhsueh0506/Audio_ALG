@@ -1,9 +1,8 @@
 /* The PCM entries of ulcnet_stream through alignment events. An event restarts only the model (state, generation, one
- * identity hop): the stream's analysis and synthesis keep running, so the PCM of every hop, the event hops included,
- * equals the spectrum entries driven by an AcStft / AcIstft pair of the caller's. Checked here sample for sample on two
- * grids, for the one-hop f32 entry and for the packet entry (N = 8, against the one-hop stream), through
- * changed events, a solid false -> true edge, an event on hop #0 and two events in a row. The stand-in accelerator's mask
- * depends on the hops since the last model restart, so a model that was not restarted (or restarted twice) shows. */
+ * identity hop): analysis and synthesis keep running, so every hop's PCM, event hops included, equals the spectrum entries
+ * driven by the caller's AcStft / AcIstft. Checked sample for sample on two grids, for the one-hop f32 entry and the packet
+ * entry (N = 8, against the one-hop stream), through changed events, a solid false -> true edge, an event on hop #0 and two
+ * in a row. The stand-in mask depends on the hops since the last model restart, so a missed or doubled restart shows. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>

@@ -151,9 +151,9 @@ static int resolve(const AinrBridgeConfig *cfg, Resolved *r) {
     ADD_REGION((size_t)FIFO48_CAP * sizeof(float));      /* fifo_e  */
     ADD_REGION((size_t)FIFO48_CAP * sizeof(float));      /* fifo_p  */
     ADD_REGION((size_t)B48_HOP * sizeof(float));         /* chunk48 */
-    ADD_REGION((size_t)OUT_FIFO_CAP * sizeof(float));    /* out_fifo*/
-    ADD_REGION((size_t)B48_BINS * sizeof(Complex));      /* spec_e48*/
-    ADD_REGION((size_t)B48_BINS * sizeof(Complex));      /* spec_p48*/
+    ADD_REGION((size_t)OUT_FIFO_CAP * sizeof(float));    /* out_fifo */
+    ADD_REGION((size_t)B48_BINS * sizeof(Complex));      /* spec_e48 */
+    ADD_REGION((size_t)B48_BINS * sizeof(Complex));      /* spec_p48 */
     ADD_REGION((size_t)B48_BINS * sizeof(Complex));      /* out48   */
 #undef ADD_REGION
     r->bytes = value;

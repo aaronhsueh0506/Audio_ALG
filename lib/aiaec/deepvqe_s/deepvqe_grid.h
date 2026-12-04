@@ -8,12 +8,11 @@
 extern "C" {
 #endif
 
-/* frames_per_call upper bound, same as the exporter's (AIAEC/_streaming_export.py
- * MAX_FRAMES_PER_CALL) and DFN2's DFN2_MODEL_MAX_FRAMES_PER_CALL. */
+/* frames_per_call upper bound: the exporter's MAX_FRAMES_PER_CALL. */
 #define DEEPVQE_MODEL_MAX_FRAMES_PER_CALL 64
 
-/* Sanity bounds for the delay depth D (exporter max_delay_frames). D has no default: the
- * application supplies the value its model is exported with; it sizes nothing here. */
+/* Sanity bounds for the delay depth D (exporter max_delay_frames); the application supplies the exported value;
+ * it sizes nothing here. */
 #define DEEPVQE_GRID_MIN_D 1
 #define DEEPVQE_GRID_MAX_D 256
 
@@ -21,7 +20,7 @@ typedef struct DeepVqeGridSpec {
     int sample_rate;
     int n_fft;
     int delay_depth;   /* D, as exported */
-    int frames_per_call;   /* heads per accelerator call, [1, DEEPVQE_MODEL_MAX_FRAMES_PER_CALL] */
+    int frames_per_call;   /* hops per accelerator call, [1, DEEPVQE_MODEL_MAX_FRAMES_PER_CALL] */
 } DeepVqeGridSpec;
 
 typedef struct DeepVqeGrid {
@@ -43,14 +42,12 @@ enum {
     DEEPVQE_GRID_ERR_FRAMES_PER_CALL = -6
 };
 
-/* Build the run-time grid from a spec filled with what the model is exported for (hop = n_fft / 2,
- * n_bins = n_fft / 2 + 1). Returns DEEPVQE_GRID_OK (grid written), or the first failing check
- * (grid untouched): sample_rate > 0; n_fft a size audiolib's framing builds (ac_stft_get_mem_size()
- * of the default config is not 0); delay_depth within [DEEPVQE_GRID_MIN_D, MAX_D];
- * frames_per_call within [1, DEEPVQE_MODEL_MAX_FRAMES_PER_CALL]. */
+/* Build the grid from a spec of the model's export values (hop = n_fft / 2, n_bins = n_fft / 2 + 1). Returns
+ * DEEPVQE_GRID_OK (grid written) or the first failing check (grid untouched): sample_rate > 0; n_fft a size the framing
+ * builds; delay_depth in [DEEPVQE_GRID_MIN_D, MAX_D]; frames_per_call in [1, DEEPVQE_MODEL_MAX_FRAMES_PER_CALL]. */
 int deepvqe_grid_make(const DeepVqeGridSpec *spec, DeepVqeGrid *grid);
 
-/* _make's checks plus consistent hop and n_bins. Returns DEEPVQE_GRID_OK or the failing check. */
+/* deepvqe_grid_make's checks plus consistent hop and n_bins. Returns DEEPVQE_GRID_OK or the failing check. */
 int deepvqe_grid_validate(const DeepVqeGrid *grid);
 
 /* Short text of a status above; never NULL. */

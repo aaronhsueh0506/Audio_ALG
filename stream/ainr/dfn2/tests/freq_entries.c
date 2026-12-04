@@ -1,15 +1,11 @@
 /* The spectrum entries of dfn2_stream (freq_only context). Rows:
- *   latency   16 kHz / 256, 32 kHz / 512 and 48 kHz / 1024, every lookahead pair the model accepts: with the accelerator not
- *             started and with heads that are the identity on the unit ERB partition, the output of hop h is the application
- *             spectrum of hop h - (mask + df) bit for bit (zero and flagged invalid before), and hops before mask_lookahead
- *             have no job; the descriptor of one pair or grid is refused by the others;
- *   gate      every field of the stale-pool descriptor, a short, a misaligned and a NULL pool are refused with the pool
- *             bytes unchanged, and the same pool then initialises and runs, for a full and a freq_only context;
- *   refusal   a bin beyond the limit (or NaN) in any of the four spectra, or a second begin, is refused and leaves the
- *             stream as if it had never been offered: windows and outputs of the next 80 hops equal a stream that never saw it;
- *   warm-up   a device that zeroes its state on a generation change, one that starts zeroed, and one that starts at its
- *             first job give the same output; hops without a job never move the generation; a failed first job and a
- *             reset advance it once each, and after a reset the first mask_lookahead hops have no job again. */
+ *   latency   16 kHz / 256, 32 kHz / 512, 48 kHz / 1024, every accepted lookahead pair: with the accelerator not started and
+ *             identity heads on the unit ERB partition, hop h outputs hop h - (mask + df)'s application spectrum bit for bit
+ *             (zero and flagged invalid before); hops before mask_lookahead have no job; another pair's descriptor is refused;
+ *   gate      every field of a stale-pool descriptor, a short, a misaligned and a NULL pool are refused with the pool bytes unchanged;
+ *   refusal   a bin beyond the limit (or NaN) in any of the four spectra, or a second begin, leaves the stream as if never offered;
+ *   warm-up   devices that zero their state on a generation change, start zeroed or start at the first job give the same output;
+ *             a failed first job and a reset advance the generation once each; after a reset no job for mask_lookahead hops. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -157,7 +153,7 @@ static void run_hop(DFN2Stream *s, const Spec *sp, int mode, HopOut *o, DFN2HopI
     o->valid = dfn2_stream_valid_frames(s);
 }
 
-/* ---- latency --------------------------------------------------------------------------------- */
+/* ---- latency ---- */
 
 static void row_latency(const GridRow *g, int m, int d, int mode, StreamPoolDesc *prev) {
     DFN2Grid grid = make_grid(g, m, d);
@@ -208,7 +204,7 @@ static void row_latency(const GridRow *g, int m, int d, int mode, StreamPoolDesc
     ctx_free(&c);
 }
 
-/* ---- the stale-pool gate -------------------------------------------------------------------- */
+/* ---- the stale-pool gate ---- */
 
 static int refused_untouched(const Ctx *c, void *pool, size_t pool_bytes, const StreamPoolDesc *expected,
                              const unsigned char *snap) {
@@ -267,7 +263,7 @@ static void row_gate(int freq_only) {
     ctx_free(&c);
 }
 
-/* ---- refusals leave no trace ------------------------------------------------------------------ */
+/* ---- refusals leave no trace ---- */
 
 static void row_refusal(void) {
     static const float BAD[2] = { 1.0e21f, (float)NAN };
@@ -324,7 +320,7 @@ static void row_refusal(void) {
         }
 }
 
-/* ---- warm-up, generation, reset ---------------------------------------------------------------- */
+/* ---- warm-up, generation, reset ---- */
 
 typedef struct Device {
     int mode;            /* 0: zeroes on a generation change, 1: zeroed at start only, 2: starts at its first job */

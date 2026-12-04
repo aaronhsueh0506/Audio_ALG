@@ -1,5 +1,4 @@
-/* Host test fixture of the ainr suites: in-memory ERB tables and the aligned
- * pool allocator. Header-only; not part of the library. */
+/* Host test fixture of the ainr suites: in-memory ERB tables and the aligned pool allocator. Header-only; not part of the library. */
 
 #ifndef AINR_TEST_FIXTURE_H
 #define AINR_TEST_FIXTURE_H
@@ -12,8 +11,7 @@
 #include "../dfn2/tests/erb_fixture.h"   /* erb_fixture_split_inv() */
 #include "stream_test.h"
 
-/* The model the test configs carry: the full model unless the build passes -DAINR_TEST_MODEL_ID (the Makefile runs the
- * per-model suites with AINR_MODEL_ID_LITE too, test-batching and test-graph-io with AINR_MODEL_ID_FULL_L0). */
+/* The model the test configs carry: the full model unless the build passes -DAINR_TEST_MODEL_ID. */
 #ifndef AINR_TEST_MODEL_ID
 #define AINR_TEST_MODEL_ID AINR_MODEL_ID_FULL
 #endif
@@ -27,15 +25,14 @@
 #define AINR_TEST_MODEL_TAG "full"
 #endif
 
-/* ERB_PATTERN: fwd[i] = (i % 17) * 0.01 and an inverse that splits bin k 0.75 / 0.25 over bands k % n_erb and
- * (k + 1) % n_erb (ainr_init refuses an inverse that is not a partition of unity). ERB_IDENTITY: every bin in
- * one contiguous band, forward = band mean, inverse = 1, so a unit mask is a unit gain.
- * ERB_NOT_PARTITION: inv at bin-major index i = ((i + 3) % 11) * 0.02, an inverse whose bins do not sum to 1 (refused by init).
- * ERB_BAND0: zero forward table, band 0 owns every bin (a partition of unity). */
+/* ERB_PATTERN: fwd[i] = (i % 17) * 0.01, inverse splitting bin k 0.75 / 0.25 over bands k % n_erb and (k + 1) % n_erb.
+ * ERB_IDENTITY: every bin in one contiguous band, forward = band mean, inverse = 1 (a unit mask is a unit gain).
+ * ERB_NOT_PARTITION: inv at bin-major index i = ((i + 3) % 11) * 0.02, bins not summing to 1 (refused by init).
+ * ERB_BAND0: zero forward table, band 0 owns every bin. */
 typedef enum AinrFixtureErb { ERB_PATTERN = 0, ERB_IDENTITY = 1, ERB_NOT_PARTITION = 2, ERB_BAND0 = 3 } AinrFixtureErb;
 
 /* In-memory ERB tables as AinrConfig takes them: fwd bin-major [n_bins][n_erb], inv band-major [n_erb][n_bins]; n_erb is
- * the band count AinrConfig.n_erb gets (a test may overwrite it to present tables of another count). */
+ * the AinrConfig.n_erb value (a test may overwrite it). */
 typedef struct ErbTables { float *fwd, *inv; int n_erb; } ErbTables;
 
 static inline ErbTables erb_tables(int n_bins, int n_erb, AinrFixtureErb mode)

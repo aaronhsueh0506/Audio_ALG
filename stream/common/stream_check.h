@@ -1,6 +1,6 @@
-/* SDK-free check of an opened graph and of a block's work against the StreamWiring a product reports
- * (ainr_get_graph_info / aiaec_get_graph_info). An optional debug aid (libstream_check.a), not linked by the release
- * board samples. No stdio: messages are assembled by hand (no printf-family reference). */
+/* SDK-free debug check (libstream_check.a) of an opened graph and of a block's work against the StreamWiring a product
+ * reports (ainr_get_graph_info / aiaec_get_graph_info). The release board samples do not link it. No stdio: messages
+ * are assembled by hand, with no printf-family reference. */
 
 #ifndef STREAM_COMMON_CHECK_H
 #define STREAM_COMMON_CHECK_H
@@ -33,7 +33,7 @@ enum {
     STREAM_PORT_ERR_NULL = -101,        /* NULL or invalid argument / wiring (counts, peers, state shapes) */
     STREAM_PORT_ERR_IN_COUNT = -102,    /* wrong number of input ports */
     STREAM_PORT_ERR_OUT_COUNT = -103,   /* wrong number of output ports */
-    STREAM_PORT_ERR_AXES = -104,        /* axes do not match the ONNX logical shape */
+    STREAM_PORT_ERR_AXES = -104,        /* axes do not match the port's shape */
     STREAM_PORT_ERR_FORMAT = -105,      /* unsupported element format */
     STREAM_PORT_ERR_SCALE = -106,       /* fixed-point port with a zero or non-finite scale_ratio */
     STREAM_PORT_ERR_STRIDE = -107,      /* padded / non-contiguous layout */
@@ -43,10 +43,9 @@ enum {
     STREAM_PORT_ERR_WORK = -111                /* a work's tensor count, shape or data differs from the graph */
 };
 
-/* Checks the opened graph (in[n_in], out[n_out]) against w before the first run: 0 or a STREAM_PORT_ERR_*, msg (may
- * be NULL) gets a one-line reason naming the port ("input 3 (state 0)"). The wiring first (counts, peers, state
- * shapes), then the port counts; per port: zero axis, format, scale, axes (size-1 ignored), contiguous stride,
- * capacity; per state pair: same at both ends, zero_point 0 if fixed. */
+/* Checks the opened graph (in[n_in], out[n_out]) against w before the first run: 0 or a STREAM_PORT_ERR_*; msg (may be
+ * NULL) gets a one-line reason naming the port ("input 3 (state 0)"). Checked in order: wiring, port counts, then per
+ * port zero axis, format, scale, axes (size 1 ignored), stride, capacity; a fixed-point state pair needs zero_point 0. */
 int stream_check_ports(const StreamWiring *w,
                        const StreamDeviceDesc in[], int n_in,
                        const StreamDeviceDesc out[], int n_out,
@@ -54,7 +53,7 @@ int stream_check_ports(const StreamWiring *w,
 
 /* One block's work against the graph's signals and heads, before its run: 0, STREAM_PORT_ERR_NULL (NULL argument or
  * signal / head count outside the tables) or STREAM_PORT_ERR_WORK (a count, shape or element count differs, or a
- * tensor has no data). A BYPASS work with no tensors is 0. The wiring itself is checked once, by stream_check_ports(). */
+ * tensor has no data). A BYPASS work with no tensors is 0. The wiring is checked once, by stream_check_ports(). */
 int stream_check_work(const StreamWiring *w, const StreamWork *work);
 
 #ifdef __cplusplus

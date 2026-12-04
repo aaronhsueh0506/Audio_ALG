@@ -1,11 +1,11 @@
-/* GTCRN pre/post-processing (contract: gtcrn_process.h). audio_stft.h is included only to ask
- * audiolib whether an n_fft is valid. Requires -ffp-contract=off. No heap, no globals, no stdio. */
+/* GTCRN pre/post-processing (contract: gtcrn_process.h). Requires -ffp-contract=off. No heap, no
+ * globals, no stdio. */
 
 #include "gtcrn_process.h"
 
 #include <string.h>
 
-#include "audio_stft.h"
+#include "audio_stft.h"            /* ac_stft_get_mem_size(): the n_fft rule is audiolib's */
 #include "utility/mem_align.h"
 #include "utility/simd_kernel_nn.h"
 
@@ -175,9 +175,8 @@ GTCRN_TWIN void mask_expand_scalar(const GTCRNGrid* g, const float* mask_erb,
 }
 
 #if DF_COMMON_HAVE_NEON
-/* The scalar twin's sums with each bin block in registers: MASK_BIN_QUADS quads, then single
- * quads, then single bins. A bin's sum is independent of its neighbours, so tiling changes no
- * value. */
+/* The scalar twin's sums with each bin block in registers (MASK_BIN_QUADS quads, then single quads, then
+ * single bins); a bin's sum is independent of its neighbours, so tiling changes no value. */
 static inline void mask_expand_neon(const GTCRNGrid* g, const float* mask_erb,
                                     const float* erb_inv, float* mask_re, float* mask_im)
 {

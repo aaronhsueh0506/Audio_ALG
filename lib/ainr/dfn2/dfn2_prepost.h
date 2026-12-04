@@ -49,9 +49,8 @@ typedef struct DFN2PrepostConfig {
     const float *erb_fwd;       /* required, borrowed, bin-major [n_bins][n_erb] */
     const float *erb_inv;       /* required, borrowed, band-major [n_erb][n_bins] */
     float        atten_lim_db;  /* |x| dB limit, sign ignored; 0 disables  */
-    /* Optional recurrent-state registration (borrowed, element counts) under the rules of dfn2_registration_check():
-     * all pairs or none, a pointer with count 0 refused, df_convp_history NULL/0 for the mask-only model. Zeroed at
-     * init and reset, finite-checked at every validate_run; not in the pool size. */
+    /* Optional recurrent-state registration (borrowed, element counts) under dfn2_registration_check().
+     * Zeroed at init and reset, finite-checked at every validate_run; not in the pool size. */
     float       *h_gru;
     size_t       h_gru_elements;
     float       *df_convp_history;
@@ -60,10 +59,9 @@ typedef struct DFN2PrepostConfig {
 
 typedef struct DFN2Prepost DFN2Prepost;
 
-/* Accelerator inputs, pointers into the pool valid for the instance's life. State tensors are the registered
- * buffers (NULL and 0 when none), never moving; the `*_out` outputs alias them (read every state input
- * before writing any state output). The windows are read-only. The mask-only model has no df_convp_history
- * (NULL / 0). */
+/* Accelerator inputs: pointers into the pool, valid for the instance's life; the windows are read-only.
+ * State tensors are the registered buffers (NULL / 0 when none, and df_convp_history for the mask-only
+ * model); the `*_out` outputs alias them (read every state input before writing any state output). */
 typedef struct DFN2PrepostInputs {
     const float *erb;               /* 'erb'  (1,1,input_frames,n_erb) */
     const float *spec;              /* 'spec' (1,2,input_frames,df_bins) */
@@ -121,9 +119,8 @@ void dfn2_prepost_reset(DFN2Prepost *p);
  * are untouched when none are registered. NULL is ignored. */
 void dfn2_prepost_zero_state(DFN2Prepost *p);
 
-/* Generation of the recurrent state (dfn2_model_io_state_generation()): 1 after init, plus one per reset, per
- * refused validate_run() and per zero_state(); 0 for NULL. A runtime with its own state copy reloads quantized zeros
- * on every change. */
+/* Generation of the recurrent state: 1 after init, plus one per reset, refused validate_run() and
+ * zero_state(); 0 for NULL. A runtime with its own state copy reloads quantized zeros on every change. */
 unsigned int dfn2_prepost_state_generation(const DFN2Prepost *p);
 
 const DFN2Grid *dfn2_prepost_grid(const DFN2Prepost *p);   /* the grid it runs; NULL for NULL */
@@ -136,9 +133,9 @@ int dfn2_prepost_set_erb_matrices(DFN2Prepost *p, const float *erb_fwd, const fl
  * Read at each post_frame, so it applies to every frame post-processed after the call. */
 int dfn2_prepost_set_atten_lim(DFN2Prepost *p, float atten_lim_db);
 
-/* Pre, one frame: features of est (n_bins bins, MODEL scale) and the graph windows advance. Bins are not checked: each must be
- * finite with |bin| <= 2^63, else the normaliser is corrupt until reset (the stream checks). DFN2_PREPOST_READY when the window
- * of the call's heads is complete (a job is due), NOT_READY not yet (the first L frames at N == 1), ERR_ARG on NULL or no grid. */
+/* Pre, one frame: the features of est (n_bins bins, MODEL scale) advance the graph windows. Bins are not
+ * checked: each must be finite with |bin| <= 2^63, else the normaliser stays corrupt until reset. READY when
+ * the call's window is complete (a job is due), NOT_READY not yet (the first L frames at N == 1), ERR_ARG on NULL or no grid. */
 int dfn2_prepost_pre_frame(DFN2Prepost *p, const float *est_re, const float *est_im);
 
 /* Publish the accelerator boundary once per job, after the last pre_frame: window and head pointers into the pool, state
@@ -153,10 +150,10 @@ int dfn2_prepost_views(DFN2Prepost *p, DFN2PrepostInputs *inputs, DFN2PrepostOut
  * advanced once. ERR_ARG on NULL, nothing touched. */
 int dfn2_prepost_validate_run(DFN2Prepost *p);
 
-/* Post, one frame, with head `slot` of the lib-owned heads; app is this frame's application spectrum, out the enhanced frame (n_bins
- * bins each, never aliasing). READY emitted; NOT_READY no spectrum yet (the first L + D frames, out zero-filled; below L the head is
- * discarded); ERR_ARG on NULL, slot outside [0, N) or non-finite alpha / attenuation limit, nothing advanced. Advances the rings
- * and the clock. */
+/* Post, one frame, with head `slot`: app is this frame's application spectrum, out the enhanced frame (n_bins bins each,
+ * never aliasing). READY emitted; NOT_READY no spectrum yet (the first L + D frames: out zeroed; below L the head is
+ * discarded); ERR_ARG on NULL, slot outside [0, N) or non-finite alpha / attenuation limit, nothing advanced.
+ * Advances the rings and the clock. */
 int dfn2_prepost_post_frame(DFN2Prepost *p, int slot, const float *app_re, const float *app_im,
                             float *out_re, float *out_im);
 
@@ -168,9 +165,9 @@ int dfn2_prepost_post_frame_identity(DFN2Prepost *p, const float *app_re, const 
 /* Source frame (from 0) of the last emission, written to *frame; -1 on NULL or before the first emission. */
 int dfn2_prepost_output_frame_index(const DFN2Prepost *p, long long *frame);
 
-/* Accelerator callbacks: infer() gets the job's views and returns the run status (stream_run.h): 0 once every output is written,
- * STREAM_RUN_NOT_STARTED when it ran nothing, any other value for a run that started and failed; reset() optional; a model that
- * infers must publish an io_descriptor passing dfn2_model_io_descriptor_validate(). */
+/* Accelerator callbacks: infer() gets the job's views and returns the run status (stream_run.h): 0 once every output
+ * is written, STREAM_RUN_NOT_STARTED when it ran nothing, else a started run that failed; reset() is optional; a model
+ * that infers must publish an io_descriptor passing dfn2_model_io_descriptor_validate(). */
 typedef struct DFN2Model {
     void *user;
     int (*infer)(void *user, const DFN2PrepostInputs *inputs, DFN2PrepostOutputs *outputs);

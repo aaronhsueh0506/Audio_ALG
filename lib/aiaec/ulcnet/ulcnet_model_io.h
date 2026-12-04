@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-/* Deployed boundary version; equals LAYOUT_VERSION in export_onnx.py and is the only guard against binding a
+/* Boundary version of the one-frame graph; equals LAYOUT_VERSION in export_onnx.py, the only guard against binding a
  * different boundary with identical tensor names and counts; never reused. Row-major ONNX order, shapes without
  * batch/time, BINS the grid's n_bins; runtimes bind by name, so renaming a tensor is a contract change.
  *   inputs   error_mag, far_mag, error_cos, error_sin [1,1,BINS]; then, in this order and under these names, the
@@ -23,19 +23,19 @@ extern "C" {
  *            value as *_out; post_frame() applies the mask */
 #define ULCNET_MODEL_IO_LAYOUT_VERSION 18u
 
-/* The packet boundary (frames_per_call N in [2, ULCNET_MODEL_MAX_FRAMES_PER_CALL]); equals PACKET_LAYOUT_VERSION in
- * export_onnx.py and is a different number from the one-frame boundary, never interchangeable with it:
+/* Packet boundary (frames_per_call N in [2, ULCNET_MODEL_MAX_FRAMES_PER_CALL]); equals PACKET_LAYOUT_VERSION in
+ * export_onnx.py, never interchangeable with the one-frame version:
  *   inputs   error_mag, far_mag, error_cos, error_sin [1,N,BINS] (frame-major, oldest first), frame_reset [1,N]
- *            (0.0 or 1.0 per frame), then the same four state tensors as layout 18
+ *            (0.0 or 1.0 per frame), then the four state tensors of ULCNET_MODEL_IO_LAYOUT_VERSION
  *   outputs  `output` [1,2,N,BINS]: the real plane of all N frames, then the imaginary plane; then the *_out states
- * A frame_reset frame resets the model state to zero BEFORE that frame and bypasses it inside the graph (identity mask,
- * model not stepped, state stays zero); the frames after it continue from the reset state. The host therefore never
- * restarts the state for such a frame (no generation change) and fills the frame itself with the error spectrum. */
+ * A frame_reset frame zeroes the model state BEFORE that frame and bypasses it inside the graph (identity mask, model
+ * not stepped, state stays zero); later frames continue from the zeroed state. The host never restarts the state for
+ * such a frame (no generation change) and fills it with the error spectrum. */
 #define ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION 19u
 
 /* The checkpoint's linear_aec.version (metadata linear_aec_contract_version): the front end the weights are trained
- * against, error input the AEC analysis seam (metadata error_input_seam = analysis_formed); the layout version does
- * not carry it. The integrator MAY compare it; C never reads it or refuses a graph by front end (Python enforces). */
+ * against, error input the AEC analysis seam (metadata error_input_seam = analysis_formed). The layout version does not
+ * carry it; C never reads it or refuses a graph by front end (Python enforces); an integrator MAY compare it. */
 #define ULCNET_MODEL_IO_FRONTEND_CONTRACT "aiaec-linear-error-v4"
 
 /* The layout version of the boundary `grid` runs: ULCNET_MODEL_IO_LAYOUT_VERSION at one frame per call,
@@ -54,11 +54,11 @@ typedef struct UlcnetModelIoDescriptor {
     int fft_size;
     int hop_size;
     int spectrum_bins;
-    int ta_channels;          /* model interior, never read here */
-    int ta_bins;              /* model interior, never read here */
-    int score_window_frames;  /* model interior, never read here */
-    int gru_layers;           /* model interior, never read here */
-    int gru_hidden;           /* model interior, never read here */
+    int ta_channels;
+    int ta_bins;
+    int score_window_frames;
+    int gru_layers;
+    int gru_hidden;
     int frames_per_call;      /* grid.frames_per_call */
 } UlcnetModelIoDescriptor;
 

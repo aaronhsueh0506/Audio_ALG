@@ -1,11 +1,9 @@
-/* aiaec_front feeding the real Align-ULCNet block entry (graph table): the events the front derives
- * from the AEC drive exactly the block's own restart edges. One delay change is one CHANGED hop and
- * must cost exactly one event: one BYPASS block at N = 1, one frame_reset bit at N = PN -- the LOCKED
- * hop after the CHANGED hop is an ordinary hop. The accelerator is an identity mask, so the PCM the
- * block returns is the front's float residual, one hop late, the event hops included (an event
- * restarts only the model; the analysis and synthesis keep running); N = PN returns the same PCM as
- * N = 1, sample for sample. The grid is 16 kHz / 512 with PN = 4 (test_front_block) or, built through
- * test_front_block_48k.c, 48 kHz / 1024 with PN = 2. */
+/* aiaec_front feeding the real Align-ULCNet block entry: the events the front derives from the AEC drive exactly the
+ * block's own restart edges. One delay change is one CHANGED hop and costs exactly one event (one BYPASS block at N = 1,
+ * one frame_reset bit at N = BLK_PN); the LOCKED hop after it is an ordinary hop. With an identity mask the block returns
+ * the front's float residual one hop late, event hops included (an event restarts only the model), and N = BLK_PN returns
+ * the same PCM as N = 1, sample for sample. Grid: 16 kHz / 512 with BLK_PN = 4, or 48 kHz / 1024 with BLK_PN = 2 through
+ * the Makefile's -DBLK_* overrides. */
 
 #include <math.h>
 #include <stdio.h>
@@ -20,7 +18,7 @@
 #ifndef BLK_SR
 #define BLK_SR 16000
 #define BLK_FFT 512
-#define BLK_PN 4       /* the packet size */
+#define BLK_PN 4         /* packet size */
 #define BLK_BLOCKS 252   /* hops; a multiple of BLK_PN */
 #define BLK_DELAY 480    /* samples */
 #endif
@@ -143,8 +141,7 @@ static void test_block(char *detail, size_t cap) {
     for (b = 1; b < BLOCKS; ++b) CHECK(!(p1.edge[b] && p1.edge[b - 1]), "hops %d and %d are both events", b - 1, b);
     CHECK(p1.submit_blocks == BLOCKS - p1.bypass_blocks, "N=1 submit blocks %d", p1.submit_blocks);
 
-    /* Every hop from 4 on is compared, the event hop included: each returns the residual one hop late (an event hop is an
-     * identity hop through the running analysis and synthesis). */
+    /* Every hop from 4 on, the event hop included, returns the residual one hop late. */
     for (b = 4; b < BLOCKS; ++b) {
         for (i = 0; i < HOP; ++i) {
             const float want = p1.resid[(size_t)(b - 1) * HOP + i] * 32768.0f;

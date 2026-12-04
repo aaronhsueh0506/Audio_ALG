@@ -1,11 +1,10 @@
-# The customer archive of the AI products, one archive for every model: aiaec.o (the AIAEC entries over both AEC
-# models), ainr.o (the AINR entries over the three NR models) and the model streams and cores they call, assembled from the
-# sub-makes' archives (libaiaec.a, libdeepvqe_stream.a, libulcnet_stream.a, libainr.a, libdfn2_stream.a; every member
-# name is distinct). ainr_bridge, aiaec_front and audiolib stay their own archives. `make -C stream` builds it
-# (`print-lib-path` prints it, `print-sources` the sources an SDK makefile compiles for the same archive); `make -C
-# stream test` force-loads the whole archive with audiolib into one program (a duplicate symbol fails the link), links
-# the same set as a shared object, walks every model id of ainr.h and aiaec.h (tests/test_ai_audio.c) and audits the
-# members and exports.
+# The customer archive of the AI products, one archive for every model: aiaec.o and ainr.o with the model streams and
+# cores they call, assembled from the sub-makes' archives (libaiaec.a, libdeepvqe_stream.a, libulcnet_stream.a, libainr.a,
+# libdfn2_stream.a; every member name is distinct). ainr_bridge, aiaec_front and audiolib stay their own archives.
+# `make -C stream` builds it (`print-lib-path` prints it, `print-sources` the sources an SDK makefile compiles for the
+# same archive); `make -C stream test` force-loads the whole archive with audiolib into one program (a duplicate symbol
+# fails the link), links the same set as a shared object, walks every model id of ainr.h and aiaec.h
+# (tests/test_ai_audio.c) and audits the members and exports.
 CC ?= cc
 AR ?= ar
 CFLAGS ?= -O2 -std=c99 -Wall -Wextra -Wpedantic
@@ -36,9 +35,8 @@ $(eval $(call CHECK_01,PIC))
 
 FWD = BACKEND=$(BACKEND) SIMD=$(SIMD) $(TOOLCHAIN_FWD)
 
-# The sub-makes whose archives are merged; each part keeps its own archive for its own tests and lists its sources with
-# `print-sources`, which print-sources below aggregates (an SDK makefile compiles that list into the same archive) and
-# audit-symbols pins the member set to.
+# The sub-makes whose archives are merged; each part lists its sources with `print-sources`, which print-sources below
+# aggregates (an SDK makefile compiles that list into the same archive) and audit-symbols pins the member set to.
 PARTS := aiaec aiaec/deepvqe_s aiaec/ulcnet ainr ainr/dfn2
 
 BUILD_DIR ?= build

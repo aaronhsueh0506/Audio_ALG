@@ -8,15 +8,14 @@ extern "C" {
 #endif
 
 /* Graph contract; must match export_onnx.py. State tensors, each *_out output at the shape and address of its
- * input: h_gru [1, rows, 1, hidden], df_convp_history [1, channels, window, df_bins]. The application owns them and
- * the library knows none of rows, hidden, channels or window: on a board they live in the accelerator's buffers; a
- * float host registers them in dfn3_model_io_init() and the library zeroes and finite-checks them. */
+ * input: h_gru [1, rows, 1, hidden], df_convp_history [1, channels, window, df_bins]. The application owns them (on
+ * a board, in the accelerator's buffers); a float host registers them in dfn3_model_io_init(). */
 #define DFN3_MODEL_IO_LAYOUT_VERSION  9   /* versions 4-8 are never reused */
 /* Frames of the graph's input window; for mask lookahead L the window of heads[t] is [t-(2-L) .. t+L]. */
 #define DFN3_MODEL_INPUT_FRAMES       3
 
-/* A graph's external contract, compared field by field against the DFN3Grid the instance runs. The six interior
- * fields are the adapter's own: 0 from _default(), never validated. */
+/* A graph's external contract, compared field by field against the DFN3Grid. The six interior fields
+ * are the adapter's own: 0 from _default(), never validated. */
 typedef struct DFN3ModelIoDescriptor {
     unsigned int layout_version;
     int sample_rate;
@@ -45,9 +44,9 @@ int dfn3_model_io_descriptor_default(const DFN3Grid *grid,
 int dfn3_model_io_descriptor_validate(const DFN3Grid *grid,
                                       const DFN3ModelIoDescriptor *descriptor);
 
-/* Feature windows (carved by dfn3_model_io_init()) and the registered recurrent state, which the graph updates in
- * place (read every state input before writing any state output). state_generation advances whenever the recurrent
- * state is zeroed, registered or not; a fixed-point copy loads quantized zeros at start and on every change. */
+/* Feature windows (carved by init) and the registered recurrent state, which the graph updates in place (read every
+ * state input before writing any state output). state_generation advances on every zeroing, registered or not; a
+ * fixed-point copy reloads quantized zeros on each change. */
 typedef struct DFN3ModelIOState {
     float *erb_window;              /* packed [3][n_erb]; read-only to the accelerator */
     float *spec_window;             /* packed [2][3][df_bins]; read-only to the accelerator */
@@ -69,9 +68,9 @@ size_t dfn3_model_io_mem_size(const DFN3Grid *grid);
 
 /* Carve the windows out of `block` (16-byte aligned, `bytes` >= dfn3_model_io_mem_size(grid)), zero them and start
  * the generation at 1. Registration is two (pointer, element count) pairs, borrowed for the instance's life: both
- * set, or all four values NULL/0; a pointer with a count of 0 or a count with a NULL pointer is refused.
- * Registered buffers are zeroed. Returns 0, or -1 on NULL, an invalid grid or registration, or a short or misaligned
- * block (the header is then zeroed; the block and the buffers are untouched). */
+ * set, or all four values NULL/0 (a pointer with count 0 or a count with a NULL pointer is refused); the buffers are
+ * zeroed. Returns 0, or -1 on NULL, an invalid grid or registration, or a short or misaligned block (header zeroed;
+ * block and buffers untouched). */
 int dfn3_model_io_init(DFN3ModelIOState *state, void *block, size_t bytes,
                        const DFN3Grid *grid, float *gru_hidden,
                        size_t gru_hidden_elements, float *df_convp_history,
@@ -80,9 +79,8 @@ int dfn3_model_io_init(DFN3ModelIOState *state, void *block, size_t bytes,
 /* mask_lookahead + 1: the feature frames the first accelerator call needs. 0 for NULL or no grid. */
 unsigned int dfn3_model_io_ready_frames(const DFN3ModelIOState *state);
 
-/* Push one feature frame: erb[n_erb] and spec[2][df_bins] (re, then im). Returns 1 when the window of
- * heads[t] is complete and the graph may emit it, 0 for the first mask_lookahead frames, -1 on NULL or no grid.
- * heads[t] is complete with the push of frame t + mask_lookahead. */
+/* Push one feature frame: erb[n_erb] and spec[2][df_bins] (re, then im). Returns 1 when the window of heads[t] is
+ * complete (with the push of frame t + mask_lookahead), 0 for the first mask_lookahead frames, -1 on NULL or no grid. */
 int dfn3_model_io_push_features(DFN3ModelIOState *state, const float *erb,
                                 const float *spec);
 

@@ -1,4 +1,4 @@
-/* Test oracle of the float PCM -> int16 output rule, computed in double and independent of the streams' kernel (sk_clip_scale_to_s16_arr):
+/* Test oracle of the float PCM -> int16 rule, in double and independent of the streams' kernel (sk_clip_scale_to_s16_arr):
  * scale by 32768, NaN is 0, clip to [-32768, 32767], round half away from zero. Header-only; not part of the library. */
 
 #ifndef S16_ORACLE_H

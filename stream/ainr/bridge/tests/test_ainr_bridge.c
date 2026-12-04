@@ -1,20 +1,11 @@
-/* ainr_bridge acceptance test. The bridge embeds no model, so the model here is a delay of L frames
- * that hands back one lane's spectrum (the first L frames are zero, as a stage of lookahead L emits).
- * Rows:
- *   config      the grids and lookahead range accepted, everything else refused; descriptor gate and
- *               untouched pool on refusal;
- *   schedule    frames per hop (0,1,1,1 / 1,2) and the cumulative count; silence in, silence out;
- *   delay       the exact added delay equals the independent sum (prefill + group delays + (L + 1)
- *               frames) and an impulse in the apply lane lands there, for L = 0..3;
- *   lanes       the estimate lane reaches the output only through a model that reads it, and the two
- *               lanes are bit-for-bit symmetric;
- *   tolerance   a band-limited signal comes back as itself, delayed, within the resamplers' error;
- *   reset       N hops, reset, N hops equals a fresh instance;
- *   contract    the phased calls refuse every out-of-order use and change nothing when they do; an
- *               opened frame's out_spec starts zero;
- *   synthesis   ainr_bridge_reset_synthesis(): the host hops equal an independent audiolib synthesis
- *               that clears on that hop, the counters and the later output are untouched.
- * Standalone (audiolib only): no DFN2, no ERB tables. */
+/* ainr_bridge acceptance test, standalone (audiolib only); the model is a delay of L frames on one lane (first L frames zero). Rows:
+ *   config / schedule  grids and lookahead range accepted, all else refused with the pool untouched; frames per hop
+ *               (0,1,1,1 / 1,2) and the cumulative count; silence in, silence out; N hops, reset, N hops = a fresh instance;
+ *   delay / lanes  the added delay equals the independent sum (prefill + group delays + (L + 1) frames); the estimate lane
+ *               reaches the output only through a model that reads it; the lanes are bit-for-bit symmetric; a band-limited
+ *               signal returns delayed within the resamplers' error;
+ *   contract / synthesis  the phased calls refuse every out-of-order use and change nothing; an opened frame's out_spec starts
+ *               zero; ainr_bridge_reset_synthesis() equals an independent synthesis that clears on that hop, counters untouched. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -269,9 +260,8 @@ static int test_grid(const Grid *g, int lookahead, int verbose) {
     }
     for (k = 0; k < n; ++k) REQUIRE(g_out[k] == 0.0f, "%d/%d L=%d row %d", g->sr, g->fft, lookahead, 7);
 
-    /* impulse in the apply lane: lands hop + the exact added delay later (the hop is the host-style
-     * WOLA the bridge performs on the lane); the round trip is a symmetric band-limited kernel, so its
-     * centroid is that position to a fraction of a sample */
+    /* impulse in the apply lane: lands hop + the exact added delay later; the round trip is a symmetric band-limited
+     * kernel, so its centroid is that position to a fraction of a sample */
     ainr_bridge_reset(b); analyzer_reset(&ae); analyzer_reset(&ap); model_reset(&m, LANE_APPLY, lookahead);
     memset(g_signal, 0, sizeof(g_signal));
     g_signal[impulse_at] = 1.0f;
@@ -351,13 +341,11 @@ static int test_grid(const Grid *g, int lookahead, int verbose) {
 }
 
 /* ---- the phased contract -------------------------------------------------------------------- */
-/* Every hop of every grid: finish refuses, and changes nothing, while a due frame is unfetched
- * (before the hop's first frame) and while a frame is open (between a model_begin and its model_end);
- * the same hop then completes normally. `frames_by_hop` is the schedule's count for the hop (pinned in
- * test_grid), so the refusal is checked on exactly the hops where a frame is due. With the calibrated
- * prefill the output FIFO cannot serve a hop while a frame is due or open (probed: out_fill < hop at
- * every one of these points on all three grids), so finish's phase and fill guards and its FIFO guard
- * refuse the same calls; the guards are the contract, the FIFO guard is what a test can tell apart. */
+/* Every hop of every grid: finish refuses, and changes nothing, while a due frame is unfetched (before the hop's first
+ * frame) and while a frame is open (between a model_begin and its model_end); the same hop then completes normally.
+ * `frames_by_hop` is the schedule's count (pinned in test_grid), so the refusal is checked exactly where a frame is due.
+ * With the calibrated prefill the output FIFO cannot serve a hop while a frame is due or open, so finish's phase and fill
+ * guards and its FIFO guard refuse the same calls; the guards are the contract. */
 static int frames_by_hop(const Grid *g, int t) {
     return (g->sr == 16000 && g->fft == 256) ? (t % 4 == 0 ? 0 : 1) : (t % 2 == 0 ? 1 : 2);
 }
@@ -457,8 +445,7 @@ static int test_contract(void) {
     }
     REQUIRE(ainr_bridge_finish(b, out) == 0, "contract row %d", 32);
 
-    /* the diagnostics tap: stable pointers, holding the hops of the last begin() (zero for silence,
-     * the synthesised hop for a nonzero spectrum) */
+    /* the diagnostics tap: stable pointers holding the hops of the last begin() (zero for silence, else the synthesised hop) */
     ainr_bridge_reset(b);
     model_reset(&m, LANE_APPLY, 1);
     REQUIRE(run_hop(b, &m, se, sa, out) == 0, "contract row %d", 33);
@@ -672,9 +659,8 @@ static int test_reset_synthesis(const Grid *g, int verbose) {
             if (first_diff < 0) first_diff = k;
             last_diff = k;
         }
-    /* The bridge is a unit-gain linear path for this band-limited stimulus, so the output difference
-     * carries the energy of the cleared tail and no more: a clear that also drops the 48 kHz synthesis
-     * tail or the resamplers' history adds a second perturbation. */
+    /* The bridge is unit gain and linear for this band-limited stimulus, so the output difference carries the cleared tail's
+     * energy and no more; a clear that also drops the 48 kHz synthesis tail or the resamplers' history adds a second one. */
     for (k = 0; k < RS_HOPS * hop; ++k) {
         double d = (double)rs_run[RS_CLEARED].out[k] - (double)rs_run[RS_NEVER].out[k];
         double dt = (double)rs_run[RS_CLEARED].tap_p[k] - (double)rs_run[RS_NEVER].tap_p[k];

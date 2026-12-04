@@ -1,11 +1,10 @@
 /* The spectrum-only context of dfn2_stream (cfg.freq_only). Per grid row:
- *   - a pool of exactly get_mem_size() bytes between two canary zones initialises, 16 bytes less is refused;
- *   - a run through the _freq entries (model failure, non-finite heads, refused bins, attenuation limit, resets
- *     between hops and inside one) returns, hop for hop, the codes, job tensors, generation, validity flag and
- *     spectra of a full context fed the same;
- *   - the canary zones are intact afterwards: nothing was written outside the pool;
- *   - the PCM entries return -1 and write nothing, hpf_enable is refused, and a descriptor of the
- *     other kind of context is refused in both directions.
+ *   - a pool of exactly get_mem_size() bytes between two canary zones initialises and 16 bytes less is refused;
+ *   - a run through the _freq entries (model failure, non-finite heads, refused bins, attenuation limit, resets between
+ *     hops and inside one) returns, hop for hop, the codes, job tensors, generation, validity flag and spectra of a full
+ *     context fed the same; the canary zones stay intact;
+ *   - the PCM entries return STREAM_ERR_CONTRACT and write nothing, hpf_enable is refused, and a descriptor of the other
+ *     kind of context is refused both ways.
  * A row with N > 1 runs N frames per call (mask_lookahead 0). */
 #include <math.h>
 #include <stdint.h>
@@ -139,7 +138,7 @@ static int run_pair(DFN2Stream *slim, DFN2Stream *full, const DFN2Grid *g, const
     return bad;
 }
 
-/* The PCM entries on a freq_only context: -1, nothing written, and an open _freq hop is left as it was. */
+/* The PCM entries on a freq_only context: STREAM_ERR_CONTRACT, nothing written, and an open _freq hop is left as it was. */
 static void check_pcm_refused(DFN2Stream *slim, const DFN2Grid *g, const char *label) {
     const int nb = g->n_bins * g->frames_per_call, hop = g->hop * g->frames_per_call;   /* one call */
     int16_t *pcm = (int16_t *)malloc((size_t)hop * 2u * sizeof(int16_t));

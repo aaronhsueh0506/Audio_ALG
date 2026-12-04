@@ -1,6 +1,6 @@
 /* The DFN2 graph rows (stream/ainr/graph_io_dfn2.h) against this build's library and the StreamWork a real preprocess
  * returns: every row expands, has a unique key, follows its grid (N + 2 frame windows, N heads, the grid's n_erb) and is
- * owned by a model's grid; for a configuration with a row ainr_get_graph_info() gives exactly that row (n_bins, n_erb,
+ * owned by a model's grid; a configuration with a row gets exactly that row from ainr_get_graph_info() (n_bins, n_erb,
  * queue, every port with its peer) and its blocks pass stream_check_work(); a grid and N without a row is
  * AINR_ERR_NO_GRAPH; every ainr_get_mem_size() refusal comes back from both inits (*ctx NULL) and from
  * ainr_get_graph_info() (info zeroed). Rows against an export: test_dfn2_port_order.py. */
@@ -179,8 +179,7 @@ static void test_family(const AinrConfig *cfg, int family, int n, const StreamWi
     erb_tables_free(&erb);
 }
 
-/* The model ids whose grid table (dfn2_grids.h) has this row's (sr, fft), with the row's n_erb, in the row's table (lite
- * or full): a bitmask over AINR_MODEL_ID_*. */
+/* The model ids whose grid table (dfn2_grids.h) has this row's (sr, fft) with the row's n_erb: a bitmask over AINR_MODEL_ID_*. */
 static unsigned owners_of(const GraphIoRow *r, int lite_table)
 {
     static const int ids[] = { AINR_MODEL_ID_FULL, AINR_MODEL_ID_FULL_L0, AINR_MODEL_ID_LITE };

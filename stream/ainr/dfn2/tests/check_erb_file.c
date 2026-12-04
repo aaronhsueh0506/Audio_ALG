@@ -150,7 +150,7 @@ int main(void) {
     float *lfwd = malloc(elems * sizeof(float));
     float *linv = malloc(elems * sizeof(float));
     size_t i, bin, band;
-    /* PID-suffixed, not a fixed name: concurrent runs must not interleave writes/reads of one /tmp path. */
+    /* PID-suffixed, not a fixed name: concurrent runs must not interleave writes/reads of one scratch path. */
     char path[64];
     DFN2StreamConfig cfg_mem, cfg_file;
     StreamPoolDesc req_mem, req_file;

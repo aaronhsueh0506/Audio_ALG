@@ -1,15 +1,11 @@
-/* Pool size of dfn2_stream: the STFT and ISTFT borrow the stream's one shared FFT handle, so the pool
- * carries a single FFT table, not three. For each grid row:
- *   - get_mem_size() equals the literal byte count below and does not depend on the ERB pointers (the caller's tables
- *     are borrowed): sizing with NULL tables gives the same descriptor, for a full and a freq_only context alike;
- *   - init() succeeds on exactly that many bytes and refuses one aligned unit less, and a descriptor of the
- *     previous DFN2_STREAM_LAYOUT_VERSION;
- *   - a freq_only context (cfg.freq_only) needs the literal freq byte count: the full count less the FFT table,
- *     the STFT, the ISTFT and the hop slab, each taken from audiolib's own size queries;
- *   - 16 hops of a fixed input (N == 1) or 4 packets of N hops (N > 1) through a fixed stand-in accelerator hash to
- *     the golden value of that stream, with a stand-in inverse ERB table in which every bin splits 0.75 / 0.25 between
- *     two bands (a partition of unity, which init requires). The hash is the same for the NEON and the scalar kernels
- *     (a Row can still carry a separate NEON golden); the byte counts do not depend on SIMD. */
+/* Pool size of dfn2_stream: the STFT and ISTFT share the stream's one FFT handle. For each grid row:
+ *   - get_mem_size() equals the literal byte count and does not depend on the borrowed ERB pointers (NULL tables give
+ *     the same descriptor), for a full and a freq_only context alike;
+ *   - init() succeeds on exactly that many bytes, refuses one aligned unit less, and refuses a descriptor with a
+ *     stale layout_version;
+ *   - the freq_only count is the full count less the FFT table, STFT, ISTFT and hop slab (audiolib's size queries);
+ *   - 16 hops (N == 1) or 4 packets of N hops (N > 1) through a fixed stand-in accelerator and a partition-of-unity ERB
+ *     table (each bin split 0.75 / 0.25) hash to the golden value, the same for NEON and scalar kernels; a Row may still carry a separate NEON golden. */
 
 #include <stdint.h>
 #include <stdio.h>

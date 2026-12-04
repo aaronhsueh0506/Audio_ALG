@@ -1,6 +1,6 @@
 /* graph_io.h over small synthetic rows spelled here (no model tables, no SDK): row expansion with the state peers,
  * row and grid lookup, and an expanded row accepted by stream_check's checks (exact device descriptors, a matching
- * work). Each CHECK counts one assertion; the exit status is non-zero on any failure. */
+ * work). */
 
 #include <stdint.h>
 #include <stdio.h>

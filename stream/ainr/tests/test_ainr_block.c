@@ -1,6 +1,5 @@
-/* Host-only regression suite for ainr.h/ainr.c against a stand-in accelerator: ainr_preprocess()/postprocess() versus the
- * same scenario driven through dfn2_stream_pre_process()/post_process(), plus the error paths (post-process failure,
- * sequence misuse). */
+/* Host regression suite for ainr.h/ainr.c against a stand-in accelerator: ainr_preprocess()/postprocess() versus the same
+ * scenario through dfn2_stream_pre_process()/post_process(), plus the error paths (failed post-process, sequence misuse). */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -11,9 +10,7 @@
 #include "ainr_test_fixture.h"
 #include "dfn2_stream.h"
 
-/* ---- deterministic stand-in accelerator, same fill on both the ainr path and the reference
- * path driven directly through dfn2_stream -- the fill values themselves are arbitrary, what
- * matters is that both paths get exactly the same ones. ---- */
+/* ---- deterministic stand-in accelerator: the ainr path and the reference path get the same (arbitrary) fill ---- */
 
 static int raw_fill_accel(DFN2PrepostOutputs *out) {
     size_t i;
@@ -32,8 +29,8 @@ static void ainr_fill_accel(StreamWork *io) {
     for (i = 0; i < io->outputs[2].elements; ++i) io->outputs[2].data[i] = 0.0f;    /* alpha */
 }
 
-/* ---- the 16 kHz grid-table row of the full model (this suite runs the full model only) spelled out independently of
- * dfn2_grids.h, so the reference path is driven through dfn2_stream_* with numbers the library did not supply. ---- */
+/* ---- the 16 kHz grid row of the full model spelled out independently of dfn2_grids.h, so the reference path runs on
+ * numbers the library did not supply ---- */
 
 static DFN2Grid make_grid_16k_256(int frames_per_call) {
     DFN2GridSpec spec;
@@ -130,11 +127,9 @@ static int test_n1_matches_reference(const ErbTables *erb) {
     return 0;
 }
 
-/* 2 & 3. N=8, mask_lookahead=0, df_lookahead=0: one packet job per block, and the PCM is the N=1 stream's, hop
- * for hop with no extra delay. The reference is the same grid at N=1 driven per hop (this stand-in accelerator's
- * heads do not depend on the window, so both reach the same PCM). Two blocks, the first carrying a non-silent
- * signal and the second all zero: block 1 already carries the signal (one hop of framing delay, none for the
- * packet), and the tail of its last hop lands in block 2's first hop. */
+/* 2 & 3. N=8, mask_lookahead=0, df_lookahead=0: one packet job per block, and the PCM is the N=1 stream's hop for hop.
+ * The reference is the same grid at N=1 per hop (the stand-in's heads do not depend on the window). Block 1 carries a
+ * non-silent signal, block 2 is all zero: the tail of block 1's last hop lands in block 2's first hop. */
 static int test_n8_two_blocks_matches_reference(const ErbTables *erb) {
     AinrConfig cfg = {0};
     cfg.model_id = AINR_TEST_MODEL_ID;
@@ -191,10 +186,8 @@ static int test_n8_two_blocks_matches_reference(const ErbTables *erb) {
     return 0;
 }
 
-/* 5. A run that did not succeed (run_status != 0) still closes the block and leaves the next one
- * able to proceed normally -- ainr_postprocess's return value is a contract-success flag, not a
- * pass-through of the model's internal spectral-validity bit. A failed run moves the state
- * generation by one; STREAM_RUN_NOT_STARTED leaves it. */
+/* 5. A run with run_status != 0 still closes the block and the next one proceeds normally (ainr_postprocess's return is a
+ * contract-success flag). A failed run moves the state generation by one; STREAM_RUN_NOT_STARTED leaves it. */
 static int test_postprocess_failure_recovery(const ErbTables *erb) {
     AinrConfig cfg = {0};
     cfg.model_id = AINR_TEST_MODEL_ID;
@@ -224,9 +217,8 @@ static int test_postprocess_failure_recovery(const ErbTables *erb) {
         unsigned int gen_before = ainr_state_generation(ctx);
         int all_zero = 1, i, pass;
 
-        /* The ERB table is a partition of unity, so a bypassed hop is an exact pass-through and the
-         * first output hop is the (zero) history half of the overlap-add; the second hop carries the
-         * first one's samples. */
+        /* The ERB table is a partition of unity, so a bypassed hop is an exact pass-through: the first output hop is the
+         * (zero) history half of the overlap-add, the second carries the first one's samples. */
         for (pass = 0; pass < 2; ++pass) {
             rc = ainr_preprocess(ctx, pcm_in, &io);
             REQUIRE(rc == AINR_OK, "test_postprocess_failure_recovery: preprocess rc=%d", rc);
@@ -235,13 +227,12 @@ static int test_postprocess_failure_recovery(const ErbTables *erb) {
             REQUIRE(rc == AINR_OK, "test_postprocess_failure_recovery: postprocess after failure rc=%d, "
                     "expected AINR_OK (PCM still written)", rc);
         }
-        /* Bypass is a pass-through, not silence -- a nonzero input must come back nonzero, not a
-         * zeroed block (this is what ainr.h's doc comment claims). */
+        /* Bypass is a pass-through, not silence: a nonzero input comes back nonzero. */
         for (i = 0; i < hop; ++i) { if (pcm_out[i] != 0) { all_zero = 0; break; } }
         REQUIRE(!all_zero, "test_postprocess_failure_recovery: bypassed block came back all-zero "
                 "(expected pass-through, not silence)");
-        /* Each failed run (status -1) advanced the generation by one; the library zeroes its side and tells the
-         * sample to reload the device state. */
+        /* Each failed run (status -1) advances the generation by one (the library zeroes its state; the sample reloads the
+         * device state). */
         REQUIRE(ainr_state_generation(ctx) == gen_before + 2u,
                 "test_postprocess_failure_recovery: two failed runs moved state_generation %u -> %u, want +2",
                 gen_before, ainr_state_generation(ctx));
@@ -267,8 +258,7 @@ static int test_postprocess_failure_recovery(const ErbTables *erb) {
     return 0;
 }
 
-/* 6. Sequence misuse: a second preprocess without a matching postprocess must be refused; reset
- * must clear the stuck state so a fresh block works afterwards. */
+/* 6. Sequence misuse: a second preprocess without a postprocess is refused; reset clears it so a fresh block works. */
 static int test_sequence_misuse_and_reset(const ErbTables *erb) {
     AinrConfig cfg = {0};
     cfg.model_id = AINR_TEST_MODEL_ID;
@@ -296,7 +286,7 @@ static int test_sequence_misuse_and_reset(const ErbTables *erb) {
 
     rc = ainr_preprocess(ctx, pcm_in, &io);
     REQUIRE(rc == AINR_OK, "test_sequence_misuse_and_reset: first preprocess rc=%d", rc);
-    rc = ainr_preprocess(ctx, pcm_in, &io);   /* no matching postprocess yet -- must be refused */
+    rc = ainr_preprocess(ctx, pcm_in, &io);   /* no postprocess yet: refused */
     REQUIRE(rc == AINR_ERR_SEQUENCE,
             "test_sequence_misuse_and_reset: second preprocess rc=%d, expected AINR_ERR_SEQUENCE", rc);
 

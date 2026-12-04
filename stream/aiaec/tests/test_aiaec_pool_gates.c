@@ -1,13 +1,12 @@
-/* Pool gates of the PCM and _freq families, for one model (-DAIAEC_TEST_MODEL_ID): a pool smaller than
- * get_mem_size() or misaligned is refused (AIAEC_ERR_POOL) with ctx NULL, the exact size and a larger pool construct and
- * write nothing past the size, a bad hop_in propagates its status through every family, and the pool sizes are pinned:
- * the _freq pool is the pinned size and the PCM pool is larger by the framing (FFT, two STFT, one ISTFT, PCM scratch). */
+/* Pool gates of the PCM and _freq families, for one model (-DAIAEC_TEST_MODEL_ID): a pool smaller than get_mem_size() or
+ * misaligned is refused (AIAEC_ERR_POOL) with ctx NULL; the exact size and a larger pool construct and write nothing past
+ * the size; a bad hop_in propagates its status through every family; the _freq pool size is pinned and the PCM pool is
+ * larger by the framing (FFT, two STFT, one ISTFT, PCM scratch). */
 
 #include "aiaec_test_fixture.h"
 
-/* The pool: init recomputes the size itself. A pool smaller than get_mem_size()'s, a misaligned one and
- * is refused (AIAEC_ERR_POOL) with ctx NULL; the exact
- * size and a larger pool construct, and a larger pool is zeroed only up to the size needed. */
+/* init recomputes the size: a pool smaller than get_mem_size()'s or a misaligned one is refused (AIAEC_ERR_POOL) with ctx
+ * NULL; the exact size and a larger pool construct, and a larger pool is zeroed only up to the size needed. */
 static int test_pool(void) {
     AiaecConfig cfg = make_cfg(256, 1);
     StreamMemReq req;
@@ -42,9 +41,7 @@ static int test_pool(void) {
     return 0;
 }
 
-/* ---------------------------------------------------------------------------------------------
- * delays, pools, gates
- * ------------------------------------------------------------------------------------------- */
+/* ---- delays, pools, gates ---- */
 static int test_bind_and_pool(int fft, int n) {
     const int hop = fft / 2;
     AiaecConfig cfg = make_cfg(fft, n);

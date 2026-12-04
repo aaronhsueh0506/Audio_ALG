@@ -1,14 +1,11 @@
 /* The spectrum-only stream of ulcnet_stream (cfg.freq_only), per grid row, N = 1 and batched:
- *   - a pool of exactly get_mem_size() bytes between two canary zones initialises, 16 bytes less is refused; its size
- *     is the pinned one and the full stream's less the FFT, two STFT, one ISTFT and the PCM half of the scratch slab, as
- *     audiolib's own size queries give them;
- *   - a run through the _freq entries (alignment events and their reprime hops, model failure, NaN / Inf / 3e30 /
- *     unwritten masks, resets between hops and inside one, calls out of order) returns, hop for hop, the codes, job
- *     tensors, generation, restart mask and spectra of a full stream fed the same; a NaN input bin is refused by both
- *     with STREAM_ERR_RANGE and moves nothing;
- *   - the canary zones are intact afterwards;
- *   - every PCM entry returns STREAM_ERR_CONTRACT and changes nothing (pool bytes, generation, io, PCM); an open _freq hop survives it;
- *   - a descriptor of the other kind of stream is refused in both directions; any non-zero freq_only is the same build. */
+ *   - a pool of exactly get_mem_size() bytes between two canary zones initialises and 16 bytes less is refused; the size is
+ *     the pinned one and the full stream's less the FFT, two STFT, one ISTFT and the PCM half of the scratch slab;
+ *   - a run through the _freq entries (alignment events and reprime hops, model failure, NaN / Inf / 3e30 / unwritten masks,
+ *     resets, calls out of order) returns, hop for hop, the codes, job tensors, generation, restart mask and spectra of a
+ *     full stream fed the same; a NaN input bin is STREAM_ERR_RANGE on both and moves nothing; the canaries stay intact;
+ *   - every PCM entry returns STREAM_ERR_CONTRACT and changes nothing (pool bytes, generation, io, PCM); an open _freq hop
+ *     survives it; a descriptor of the other stream kind is refused both ways; any non-zero freq_only is the same build. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>

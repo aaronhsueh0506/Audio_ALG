@@ -8,10 +8,9 @@
 #include <stdint.h>
 #include <string.h>
 
-/* Python's two-argument rounding of 0 < x < 1 to `digits` places: the decimal with `digits` places nearest the
- * exact binary value of x, a tie going to the even last digit, as the nearest double of
- * that decimal. x * scale is first rounded to a double, so the sign of x * scale - (t +
- * 1/2) is taken from fma(), which rounds once. */
+/* Python's round(x, digits) for 0 < x < 1: the decimal nearest the exact binary value of x, a tie
+ * to the even last digit, returned as the nearest double. The sign of x * scale - (t + 1/2) comes
+ * from fma(), which rounds once (x * scale alone is already rounded). */
 static double gr_round_decimals(double x, int digits) {
     double scale = 1.0;
     double t;
@@ -26,8 +25,7 @@ static double gr_round_decimals(double x, int digits) {
 }
 
 float dfn2_norm_alpha(int sample_rate, int hop, float tau_sec) {
-    /* train.py make_norm_alpha: three decimals, one more while the result reaches 1.0.
-     * The loop is bounded: a hop of a few samples at a high rate never gets there. */
+    /* train.py make_norm_alpha; the loop is bounded at 17 digits. */
     double exact;
     double alpha = 1.0;
     if (sample_rate <= 0 || hop <= 0 || !(tau_sec > 0.0f)) return 0.0f;
@@ -103,8 +101,7 @@ int dfn2_grid_make(const DFN2GridSpec *spec, DFN2Grid *grid) {
         g.ring = df_order > noisy_ring ? df_order : noisy_ring;
     }
 
-    /* Both alphas come from the fixed, checkpoint-level taus (dfn2_grid.h) -- only the sample
-     * rate and hop (already validated above) can push either one to 0 or 1. */
+    /* The taus are fixed (dfn2_grid.h): only the sample rate and hop can push an alpha to 0 or 1. */
     g.erb_norm_alpha = dfn2_norm_alpha(spec->sample_rate, g.hop, DFN2_ERB_NORM_TAU_SEC);
     if (!gr_norm_alpha_ok(g.erb_norm_alpha)) return DFN2_GRID_ERR_NORM_ALPHA;
     g.spec_norm_alpha = dfn2_norm_alpha(spec->sample_rate, g.hop, DFN2_SPEC_NORM_TAU_SEC);

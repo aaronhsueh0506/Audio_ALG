@@ -1,10 +1,8 @@
 /* aiaec.h implementation: a block-level (hop_in samples per call) wrapper over deepvqe_stream's and ulcnet_stream's
- * N-generic entries (N model hops per call). graph_io_<model>.h is the only place that knows the model's grids
- * (a (sample_rate, n_fft) with a row) and which N of a grid has a graph, with its ports: every entry refuses an N without
- * one, and aiaec_get_graph_info() reports the ports. Opening the graph and moving tensors are the sample's.
- *
- * One archive holds both models; cfg->model_id (AIAEC_MODEL_ID_*) picks the one a context runs, and every entry refuses
- * 0 or an unknown value with AIAEC_ERR_MODEL_ID before anything else. */
+ * N-generic entries (N model hops per call). cfg->model_id (AIAEC_MODEL_ID_*) picks the model a context runs, and every
+ * entry refuses 0 or an unknown value with AIAEC_ERR_MODEL_ID first; graph_io_<model>.h holds the model's grids and
+ * graph rows with their ports: every entry refuses an N without a row, and aiaec_get_graph_info() reports the ports.
+ * Running the graph and moving tensors are the caller's. */
 
 #include "aiaec.h"
 #include "aiaec_internal.h"
@@ -21,7 +19,7 @@
 
 #define AIAEC_ALIGNMENT 16u
 
-/* The per-model facts: the input kind, the model stream's frames_per_call range and its graph table. */
+/* The per-model facts: the input kind, the model stream's frames_per_call range and its graph rows. */
 typedef struct AiaecModel {
     int               model_id;
     AiaecInputKind    input_kind;
@@ -47,13 +45,13 @@ static const AiaecModel *aiaec_model_find(int model_id)
     return NULL;
 }
 
-/* Physical delay span of every grid; D = ceil(0.5 s * sample_rate / hop): 32 at hop 256, 63 at hop 128, 47 at 48 kHz. */
+/* Physical delay span of every grid: D = ceil(0.5 s * sample_rate / hop) frames. */
 #define AIAEC_MAX_DELAY_SECONDS 0.5f
 
 typedef enum AiaecFamily { AIAEC_FAMILY_PCM = 0, AIAEC_FAMILY_FREQ = 1 } AiaecFamily;
 
-/* One core serves both families; the public context types are thin wrappers so a pool or ctx of
- * one family cannot be handed to the other family's entry at compile time. */
+/* One core serves both families (PCM, _freq); the public context types are one-member wrappers, so a context of one
+ * family cannot be passed to the other family's entry. */
 typedef struct AiaecCore {
     int model_id;
     int frames_per_call;   /* N */
@@ -74,7 +72,7 @@ typedef struct AiaecCore {
 struct AiaecCtx { AiaecCore core; };
 struct AiaecFreqCtx { AiaecCore core; };
 
-/* A configuration resolved for one family: its model and graph row, N, the model's grid and the pool sizes. */
+/* A config resolved for one family: the model and its graph row, N, the model's grid and the pool sizes. */
 typedef struct AiaecPlan {
     const AiaecModel *model;
     const GraphIoRow *graph;
@@ -87,8 +85,8 @@ typedef struct AiaecPlan {
     size_t            total;   /* the AiaecCore header and the inner pool, as aiaec_layout() carves them */
 } AiaecPlan;
 
-/* The inner stream's config, the one sizing and init both use; the _freq family's stream carries no framing. No state
- * registration: the accelerator owns its own state copy. */
+/* The inner stream's config, the one sizing and init both use: freq_only for the _freq family. No state registration:
+ * the accelerator owns its state. */
 static void aiaec_deepvqe_stream_config(AiaecFamily family, const DeepVqeGrid *grid, DeepVqeStreamConfig *scfg)
 {
     memset(scfg, 0, sizeof(*scfg));
@@ -125,9 +123,9 @@ static int aiaec_layout(const AiaecPlan *plan, unsigned char *base, AiaecLayout 
     return 0;
 }
 
-/* cfg to its plan for `family`, the checks in aiaec_get_mem_size()'s order: model_id names a model; a graph row of the
- * model at (sr, fft), any N; hop_in a positive multiple of fft / 2; N within the model stream's range; a graph for
- * (sr, fft, N); then the grid and the pool sizes. */
+/* cfg to its plan for `family`, the checks in aiaec_get_mem_size()'s order: model_id names a model; a grid of the model
+ * at (sr, fft); hop_in a positive multiple of fft / 2; N within the model stream's range; a graph row at (sr, fft, N);
+ * then the grid and the pool sizes. */
 static int aiaec_plan(const AiaecConfig *cfg, AiaecFamily family, AiaecPlan *plan)
 {
     AiaecLayout lay;
@@ -223,7 +221,8 @@ int aiaec_get_graph_info(const AiaecConfig *cfg, AiaecGraphInfo *info)
     return AIAEC_OK;
 }
 
-/* Shared by both families. Writes *core_out only on success; a refused pool is not written. */
+/* Shared by both families. Writes *core_out only on success; the pool is zeroed only once every argument check has
+ * passed. */
 static int aiaec_core_init(const AiaecConfig *cfg, AiaecFamily family, void *pool, size_t pool_bytes,
                            AiaecCore **core_out)
 {
@@ -231,7 +230,7 @@ static int aiaec_core_init(const AiaecConfig *cfg, AiaecFamily family, void *poo
     AiaecLayout lay;
     int rc;
 
-    rc = aiaec_plan(cfg, family, &plan);   /* aiaec_get_mem_size()'s refusals, in its order */
+    rc = aiaec_plan(cfg, family, &plan);   /* the sizing call's refusals, in its order */
     if (rc != AIAEC_OK) return rc;
     if (!pool) return AIAEC_ERR_NULL;
     if (pool_bytes < plan.total) return AIAEC_ERR_POOL;
@@ -275,8 +274,7 @@ static int aiaec_core_init(const AiaecConfig *cfg, AiaecFamily family, void *poo
     return AIAEC_OK;
 }
 
-/* The public contexts are one-member wrappers around AiaecCore, so a core pointer converts to the
- * context pointer. *ctx is NULL on every refusal. */
+/* *ctx is NULL on every refusal; the core pointer converts to the one-member context type. */
 int aiaec_init(const AiaecConfig *cfg, void *pool, size_t pool_bytes, AiaecCtx **ctx)
 {
     AiaecCore *core = NULL;
@@ -333,12 +331,9 @@ unsigned int aiaec_state_generation_freq(const AiaecFreqCtx *ctx)
     return ctx ? aiaec_core_generation(&ctx->core) : 0u;
 }
 
-/* ---------------------------------------------------------------------------------------------
- * StreamWork views: the per-hop signal and head tensors, in graph order.
- * ------------------------------------------------------------------------------------------- */
-
-/* mic/far are [1, 2 (real plane, imaginary plane), N, n_bins]; the CCM taps are
- * [1, N, n_bins, TIME_ORDER * FREQ_TAPS * 2], oldest frame first along the second axis. */
+/* The block's work: the call's action and, on SUBMIT, the tensors and the state generation; else an all-zero work.
+ * Inputs mic, far [1, 2 (real plane, imaginary plane), N, n_bins]; output taps [1, N, n_bins, TIME_ORDER * FREQ_TAPS *
+ * 2], the frames oldest first along the second axis. */
 static void aiaec_block_fill_deepvqe(const DeepVqeGrid *grid, const DeepVqeHopIO *hio, StreamWork *work)
 {
     const unsigned int nn = (unsigned int)grid->frames_per_call, bins = (unsigned int)grid->n_bins;
@@ -355,9 +350,9 @@ static void aiaec_block_fill_deepvqe(const DeepVqeGrid *grid, const DeepVqeHopIO
     work->state_generation = hio->state_generation;
 }
 
-/* Four signals [1, 1, N, n_bins] (error_mag, far_mag, error_cos, error_sin; N frames, oldest first); at N > 1 a
- * fifth, frame_reset [1, 1, 1, N], the last signal; one head, the complex mask planar [1, 2, N, n_bins] (the real
- * plane of all N frames, then the imaginary). A BYPASS hop (N = 1 event) is an all-zero work. */
+/* The block's work, as above: inputs error_mag, far_mag, error_cos, error_sin [1, 1, N, n_bins] (frames oldest first)
+ * and, at N > 1, frame_reset [1, 1, 1, N] last; output the complex mask planar [1, 2, N, n_bins] (the real plane of all
+ * N frames, then the imaginary). A BYPASS hop (N = 1 event) is an all-zero work. */
 static void aiaec_block_fill_ulcnet(const UlcnetGrid *grid, const UlcnetHopIO *hio, StreamWork *work)
 {
     const unsigned int nn = (unsigned int)grid->frames_per_call, bins = (unsigned int)grid->n_bins;
@@ -376,13 +371,9 @@ static void aiaec_block_fill_ulcnet(const UlcnetGrid *grid, const UlcnetHopIO *h
     work->state_generation = hio->state_generation;
 }
 
-/* ---------------------------------------------------------------------------------------------
- * Block entries
- * ------------------------------------------------------------------------------------------- */
-
 /* The per-model open helpers: `pin` (PCM in) or `fin` (spectra in) is non-NULL, the other NULL. The kind, size and NULL
- * gates run here; the stream refuses a non-finite or over-limit input (STREAM_ERR_RANGE) before it moves. On AIAEC_OK
- * the stream's call is open and `work` is filled. */
+ * gates run here; the stream refuses non-finite or over-limit input (AIAEC_ERR_NONFINITE_INPUT) before any state moves.
+ * On AIAEC_OK the stream's call is open and `work` is filled. */
 static int aiaec_open_deepvqe(AiaecCore *c, const AiaecInput *pin, const AiaecFreqInput *fin, StreamWork *work)
 {
     const AiaecInputKind kind = pin ? pin->kind : fin->kind;
@@ -446,7 +437,7 @@ static int aiaec_open_ulcnet(AiaecCore *c, const AiaecInput *pin, const AiaecFre
     return AIAEC_OK;
 }
 
-/* Shared by both families: the sequence gate, the model's open helper, then the block is open. */
+/* Shared by both families: the sequence gate, the model's open helper, then the block is open and `work` filled. */
 static int aiaec_prepare_work(AiaecCore *c, const AiaecInput *pin, const AiaecFreqInput *fin, StreamWork *work)
 {
     int rc;

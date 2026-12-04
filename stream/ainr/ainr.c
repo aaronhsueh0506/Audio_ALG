@@ -1,7 +1,8 @@
-/* ainr.h implementation: a block-level (hop_in samples per call) wrapper over dfn2_stream, which runs N = hop_in /
- * model_hop frames per call. cfg->model_id (AINR_MODEL_ID_*) picks the model, all in one archive; its grid comes from
- * dfn2_grids.h (mask_only for the lite model), its graphs from graph_io_dfn2.h (every entry refuses an N without one);
- * the ERB tables are the caller's, and the library reads no file. */
+/* ainr.h implementation: a block-level (hop_in samples per call) wrapper over dfn2_stream's N-generic entries (N model
+ * hops per call). cfg->model_id (AINR_MODEL_ID_*) picks the model a context runs; dfn2_grids.h holds its grids and
+ * graph_io_dfn2.h its graph rows with their ports: every entry refuses an N without a row, and ainr_get_graph_info()
+ * reports the ports. Running the graph, moving tensors and the ERB tables are the caller's; the library reads no
+ * file. */
 
 #include "ainr.h"
 
@@ -17,10 +18,7 @@
 
 #define AINR_ALIGNMENT 16u
 
-/* The recurrent state is never host-registered: the accelerator owns it, so StreamWork lists only the
- * per-hop tensors (erb and spec windows in; mask, coefs, alpha out). */
-
-/* The models of this library and the graph rows of each. */
+/* The per-model facts: the model stream's frames_per_call range and its graph rows. */
 typedef struct AinrModel {
     int               model_id;
     int               max_frames_per_call;
@@ -49,8 +47,8 @@ static const AinrModel *ainr_model_find(int model_id)
 
 typedef enum AinrFamily { AINR_FAMILY_PCM = 0, AINR_FAMILY_FREQ = 1 } AinrFamily;
 
-/* One context for both families (PCM, _freq): the public Ainr*Ctx types are one-member wrappers around
- * it. The _freq family's inner stream is freq_only. */
+/* One core serves both families (PCM, _freq); the public context types are one-member wrappers, so a context of one
+ * family cannot be passed to the other family's entry. */
 typedef struct AinrCore {
     DFN2Stream  *inner;
     DFN2Grid     grid;
@@ -60,18 +58,19 @@ typedef struct AinrCore {
 struct AinrCtx { AinrCore core; };
 struct AinrFreqCtx { AinrCore core; };
 
-/* What a config resolves to: the model, its graph row, N, the grid, the inner stream's pool and the whole pool. */
+/* A config resolved for one family: the model and its graph row, N, the model's grid and the pool sizes. */
 typedef struct AinrPlan {
     const AinrModel  *model;
     const GraphIoRow *graph;
     int               frames_per_call;
     DFN2Grid          grid;
-    StreamPoolDesc    inner;
-    size_t            total;
+    StreamPoolDesc    inner;   /* the model stream's own pool, as its get_mem_size gave it */
+    size_t            total;   /* the AinrCore header and the inner pool, as ainr_layout() carves them */
 } AinrPlan;
 
-/* The inner stream's config: no HPF, attenuation limit off (ainr_set_atten_lim), freq_only for _freq. The ERB pointers
- * may be NULL for sizing. */
+/* The inner stream's config, the one sizing and init both use: freq_only for the _freq family, no HPF, attenuation
+ * limit off (ainr_set_atten_lim()). No state registration: the accelerator owns its state. The ERB pointers may be NULL
+ * for sizing. */
 static void ainr_stream_config(AinrFamily family, const DFN2Grid *grid, const float *erb_fwd, const float *erb_inv,
                                DFN2StreamConfig *scfg)
 {
@@ -82,8 +81,8 @@ static void ainr_stream_config(AinrFamily family, const DFN2Grid *grid, const fl
     scfg->erb_inv = erb_inv;
 }
 
-/* The pool: the core header, then the inner DFN2Stream's own region (stream_mem.h's overflow-checked stream_carve()).
- * base NULL only sizes. */
+/* The pool: the core header, then the model stream's own region (stream_mem.h's overflow-checked stream_carve()). base
+ * NULL only sizes: the one walk of both, so size and carve cannot disagree. */
 typedef struct AinrLayout {
     AinrCore *core;
     void     *inner_pool;
@@ -104,8 +103,9 @@ static int ainr_layout(const AinrPlan *plan, unsigned char *base, AinrLayout *ou
     return 0;
 }
 
-/* cfg to the plan. Order: cfg->model_id names a model; a grid for (sr, fft); hop_in divisibility; N within
- * the model's maximum; a graph for (sr, fft, N); a pool size. */
+/* cfg to its plan for `family`, the checks in ainr_get_mem_size()'s order: model_id names a model; a grid of the model
+ * at (sr, fft); hop_in a positive multiple of fft / 2; N within the model stream's range; a graph row at (sr, fft, N);
+ * then the grid and the pool sizes. */
 static int ainr_plan(const AinrConfig *cfg, AinrFamily family, AinrPlan *plan)
 {
     const DFN2GridSpec *grid_row;
@@ -117,7 +117,7 @@ static int ainr_plan(const AinrConfig *cfg, AinrFamily family, AinrPlan *plan)
     if (!cfg) return AINR_ERR_NULL;
     memset(plan, 0, sizeof(*plan));
     plan->model = ainr_model_find(cfg->model_id);
-    if (!plan->model) return AINR_ERR_MODEL_ID;   /* 0 or an unknown id: before the grid */
+    if (!plan->model) return AINR_ERR_MODEL_ID;
     grid_row = dfn2_grids_find(cfg->model_id, cfg->sr, cfg->fft);
     if (!grid_row) return AINR_ERR_GRID;
 
@@ -169,7 +169,7 @@ int ainr_get_graph_info(const AinrConfig *cfg, AinrGraphInfo *info)
 
     if (!info) return AINR_ERR_NULL;
     memset(info, 0, sizeof *info);
-    rc = ainr_plan(cfg, AINR_FAMILY_PCM, &plan);
+    rc = ainr_plan(cfg, AINR_FAMILY_PCM, &plan);   /* the sizing call's refusals, in its order */
     if (rc != AINR_OK) return rc;
     if (graph_io_expand(plan.graph, &info->ports) != GRAPH_IO_OK) return AINR_ERR_NO_GRAPH;
     info->model_id = plan.model->model_id;
@@ -180,7 +180,8 @@ int ainr_get_graph_info(const AinrConfig *cfg, AinrGraphInfo *info)
     return AINR_OK;
 }
 
-/* Shared by both families. Writes *core_out only on success; a refused pool is not written. */
+/* Shared by both families. Writes *core_out only on success; the pool is zeroed only once every argument check has
+ * passed. */
 static int ainr_core_init(const AinrConfig *cfg, AinrFamily family, void *pool, size_t pool_bytes,
                           AinrCore **core_out)
 {
@@ -189,7 +190,7 @@ static int ainr_core_init(const AinrConfig *cfg, AinrFamily family, void *pool, 
     AinrLayout lay;
     int rc;
 
-    rc = ainr_plan(cfg, family, &plan);
+    rc = ainr_plan(cfg, family, &plan);   /* the sizing call's refusals, in its order */
     if (rc != AINR_OK) return rc;
     if (!pool) return AINR_ERR_NULL;
     if (pool_bytes < plan.total) return AINR_ERR_POOL;
@@ -211,8 +212,7 @@ static int ainr_core_init(const AinrConfig *cfg, AinrFamily family, void *pool, 
     return AINR_OK;
 }
 
-/* The public contexts are one-member wrappers around AinrCore, so a core pointer converts to the
- * context pointer. *ctx is NULL on every refusal. */
+/* *ctx is NULL on every refusal; the core pointer converts to the one-member context type. */
 int ainr_init(const AinrConfig *cfg, void *pool, size_t pool_bytes, AinrCtx **ctx)
 {
     AinrCore *core = NULL;
@@ -277,13 +277,9 @@ unsigned int ainr_state_generation_freq(const AinrFreqCtx *ctx)
     return ctx ? ainr_core_generation(&ctx->core) : 0u;
 }
 
-/* ---------------------------------------------------------------------------------------------
- * The block's StreamWork, from the stream's open call: shapes (ONNX logical [b,c,h,w], w innermost) from the grid,
- * data pointers and element counts from the authoritative DFN2Prepost views.
- * ------------------------------------------------------------------------------------------- */
-
-/* The block's work: the call's action, with the tensors on SUBMIT, else an all-zero work (generation 0). Every model's
- * graph takes the erb and spec windows and gives the band mask; the full models add the deep-filter heads. */
+/* The block's work: the call's action and, on SUBMIT, the tensors and the state generation; else an all-zero work.
+ * Inputs erb [1, 1, win, n_erb] and spec [1, 2, win, df_bins], win = N + 2; outputs erb_mask [1, 1, N, n_erb] and,
+ * unless mask_only, coefs [1, N, df_bins, df_order * 2] and alpha [1, 1, N, 1]. */
 static void ainr_block_fill(const DFN2Grid *grid, const DFN2HopIO *hio, StreamWork *work)
 {
     const unsigned int nn = (unsigned int)grid->frames_per_call, bins = (unsigned int)grid->df_bins;
@@ -298,22 +294,16 @@ static void ainr_block_fill(const DFN2Grid *grid, const DFN2HopIO *hio, StreamWo
     stream_set_out(&work->outputs[0], hio->outputs.erb_mask, 1u, 1u, nn, erb);
     work->output_count = 1;
     if (!grid->mask_only) {
-        /* (B, T, df_bins, df_order * 2) of the exported graph, innermost first. */
         stream_set_out(&work->outputs[1], hio->outputs.coefs, 1u, nn, bins, (unsigned int)grid->df_order * 2u);
-        /* (B, T, 1) of the exported graph. */
         stream_set_out(&work->outputs[2], hio->outputs.alpha, 1u, 1u, nn, 1u);
         work->output_count = 3;
     }
     work->state_generation = hio->state_generation;
 }
 
-/* ---------------------------------------------------------------------------------------------
- * Block entries. N == 1 is the per-hop stream (BYPASS on the first mask_lookahead hops); N > 1 is one call of N hops
- * and one job. AINR_OK with the work filled, AINR_ERR_SEQUENCE on a contract error.
- * ------------------------------------------------------------------------------------------- */
-
-/* Shared by both families: the sequence gate, the stream's pre_process (`pcm_in` set) or pre_process_freq (`spectra`:
- * est_re, est_im, app_re, app_im), then the block is open. */
+/* Shared by both families: the sequence gate (AINR_ERR_SEQUENCE), the stream's pre_process / pre_process_freq
+ * (non-finite or over-limit input: AINR_ERR_NONFINITE_INPUT before any state moves, no block opened), then the block
+ * is open and `work` filled. N == 1 is the per-hop stream (BYPASS on the first mask_lookahead hops); N > 1 one job. */
 static int ainr_prepare_work(AinrCore *c, const int16_t *pcm_in, const float *const spectra[4], StreamWork *work)
 {
     DFN2HopIO hio;
@@ -338,9 +328,6 @@ int ainr_preprocess(AinrCtx *ctx, const int16_t *pcm_in, StreamWork *work)
     return ainr_prepare_work(&ctx->core, pcm_in, NULL, work);
 }
 
-/* Spectrum -> spectrum: the stream checks the whole block before any frame enters, so a refusal leaves the normaliser
- * state, the queue and the generation untouched and opens no block; a bin it refuses as out of range is
- * AINR_ERR_NONFINITE_INPUT. */
 int ainr_preprocess_freq(AinrFreqCtx *ctx, const float *est_re, const float *est_im,
                          const float *app_re, const float *app_im, StreamWork *work)
 {

@@ -1,20 +1,15 @@
-/* Prints, for one {sr, fft, hop_in} of the model this binary is built for, the init result and the StreamWork
- * views of the first real pre call, one line per fact, for AIAEC/tests/test_aiaec_bind_info_pin.py to compare
- * with the ONNX export. Built by `make work-dumper` with
- * -DAIAEC_TEST_MODEL_ID=<id> (the model id the config carries).
- *
+/* Prints, for one {sr, fft, hop_in} of the model this binary is built for (-DAIAEC_TEST_MODEL_ID=<id>, `make work-dumper`),
+ * the init result and the StreamWork views of the first real pre call, one line per fact, for
+ * AIAEC/tests/test_aiaec_bind_info_pin.py to compare with the ONNX export.
  *   dump_work <sr> <fft> <hop_in> [family [event_hop]]
- *       family 0 PCM (default), 1 _freq; event_hop >= 0 (Align-ULCNet) marks that model hop of the block
- *       as an alignment change; all-zero input otherwise.
- *     rc <int>                          first refusal of aiaec_get_mem_size*() / aiaec_init*() / aiaec_preprocess*(),
- *                                       0 when all succeed (a refused config prints this line only)
+ *       family 0 PCM (default), 1 _freq; event_hop >= 0 (Align-ULCNet) marks that model hop as an alignment change
+ *     rc <int>                          first refusal of aiaec_get_mem_size*() / aiaec_init*() / aiaec_preprocess*(), 0 if
+ *                                       none (a refused config prints this line only)
  *     work action <int> inputs <int> outputs <int>   StreamWork.action (0 BYPASS, 1 SUBMIT), input_count, output_count
- *     in <i> <b> <c> <h> <w> <elements>   StreamWork.inputs[i], the signals in graph order (none on a BYPASS block)
+ *     in <i> <b> <c> <h> <w> <elements>   StreamWork.inputs[i], signals in graph order (none on a BYPASS block)
  *     out <i> <b> <c> <h> <w> <elements>  StreamWork.outputs[i], the heads (none on a BYPASS block)
  *     frame_reset <v0> ... <vN-1>         Align-ULCNet at N > 1 only: the last signal's N control values
- *
- * Only the signal and head views a sample binds are printed: the graph's recurrent-state ports are not part of
- * StreamWork (the graph rows hold them, see dump_graph_io.c). N and hop_in are not printed: they are the arguments. */
+ * Recurrent-state ports are not part of StreamWork (see dump_graph_io.c); N and hop_in are the arguments. */
 
 #include <stdio.h>
 #include <stdlib.h>

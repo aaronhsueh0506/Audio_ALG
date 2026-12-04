@@ -1,18 +1,11 @@
-/* A NaN/Inf bin, or a finite bin too large for the feature power (|bin| * 1/sqrt(fft) > 2^63), in the
- * caller's spectra to the spectrum-in family. ainr_preprocess_freq() must refuse the whole block
- * (AINR_ERR_NONFINITE_INPUT) before any frame enters the stream: no block open, generation unchanged,
- * the feature normaliser and frame queue exactly as if the block had never been offered. Checked two
- * ways per injection, bit for bit:
- *
- *   skip   the refused block is never fed again; the windows handed to the accelerator and the
- *          delivered spectra afterwards equal a run that never saw the block.
- *   retry  the same block is re-offered clean right after the refusal; the whole run equals a
- *          clean run.
- *
- * Every window handed out and every delivered spectrum must also be finite. N = 1 and N = 8 (full
- * 16 kHz/256), 48 kHz/1024 N = 1 (full or lite by AINR_TEST_MODEL_ID). A second part drives the
- * DFN2Stream freq entry directly: its own guard returns STREAM_ERR_RANGE with the stream untouched. A third part
- * pins the limit: a bin at exactly 2^63 (model scale) is accepted, the next float up refused. */
+/* A NaN/Inf bin, or a finite bin too large for the feature power (|bin| * 1/sqrt(fft) > 2^63), in the caller's spectra to
+ * the spectrum-in family: ainr_preprocess_freq() refuses the whole block (AINR_ERR_NONFINITE_INPUT) before any frame enters
+ * the stream (no block open, generation unchanged, feature normaliser and frame queue as if never offered). Two ways per
+ * injection, bit for bit: skip (never offered again; windows and delivered spectra equal a run that never saw the block)
+ * and retry (re-offered clean right after; the run equals a clean run). Every window handed out and every delivered
+ * spectrum is finite. Rows: N = 1 and N = 8 (full 16 kHz/256), 48 kHz/1024 N = 1 (full or lite by AINR_TEST_MODEL_ID).
+ * Then the DFN2Stream freq entry directly (STREAM_ERR_RANGE, stream untouched), and the limit: exactly 2^63 at model scale
+ * is accepted, the next float up refused. */
 
 #include <math.h>
 #include <stdint.h>

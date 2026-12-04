@@ -1,4 +1,4 @@
-/* DeepFilterNet2 model stream (dfn2_stream.h). Reads no file: the ERB tables are the caller's. */
+/* DFN2 stream (dfn2_stream.h). No stdio, no heap, no file read in this TU: it links into a NO_STDIO target. */
 
 #include "dfn2_stream.h"
 
@@ -15,44 +15,42 @@
 #include <stdint.h>
 #include <string.h>
 
-/* Largest accepted |bin| of a MODEL-scale spectrum, as IEEE bits: 2^63, so the feature power re^2 + im^2 stays
- * <= 2^127 < FLT_MAX. A larger or non-finite bin would put Inf/NaN into the feature normaliser until reset. */
+/* Largest accepted |bin| of a model-scale spectrum, as IEEE bits: 2^63, so re^2 + im^2 stays below FLT_MAX. A larger or
+ * non-finite bin would put Inf / NaN into the feature normaliser until reset. */
 #define BIN_LIMIT_BITS 0x5F000000u
 
 struct DFN2Stream {
     DFN2Grid grid;
 
-    /* hpf, fft, stft, istft: the PCM half, NULL in a freq_only context (the entries test stft / istft). */
+    /* hpf, fft, stft, istft and the hop scratch: the PCM half, NULL in a freq_only stream. */
     Hpf        *hpf;     /* NULL unless the config enables the input high-pass */
-    FftHandle  *fft;     /* carved once, shared by stft and istft */
+    FftHandle  *fft;     /* shared by stft / istft */
     AcStft     *stft;
     AcIstft    *istft;
     DFN2Prepost *prepost;
 
-    /* The application spectra of the call, [N][n_bins] each: the STFT output (PCM) or the caller's app at model scale
-     * (freq), read again at post. */
+    /* [N][n_bins] each: the application spectra of the call (STFT output, or the caller's app at model scale), kept from
+     * pre to post. */
     float *spec_re;
     float *spec_im;
-    /* [N][n_bins] each: the model-scale est of a _freq call, and the enhanced frames of a PCM call on their way to the
-     * ISTFT. */
+    /* [N][n_bins] each: the model-scale est of a _freq call, and the enhanced frames of a PCM call on their way to the ISTFT. */
     float *work_re;
     float *work_im;
 
-    /* PCM scratch: hop_in, hop_out [hop] each. NULL when freq_only. */
+    /* PCM scratch: hop_in, hop_out [hop] each. */
     float *hop_in;
     float *hop_out;
 
-    int open;    /* 0 closed, 1: a job is out, post validates its heads */
-    int pending; /* 0 closed, 1: pre succeeded and post is due (every call, independent of `open`: a hop before the
-                  * first window opens no frame) */
-    int valid_frames;   /* frames of the last post with a spectrum */
+    int open;    /* 1: a job is out (SUBMIT), post_process validates its heads */
+    int pending; /* 1: a pre_process succeeded and its post_process is due (a BYPASS call included) */
+    int valid_frames;   /* frames of the last post_process with a spectrum */
     float scale, unscale;   /* dfn2_stft_scale / dfn2_stft_unscale: the _freq entries take and give audio scale */
 };
 
 typedef struct DFN2StreamLayout {
     DFN2Stream *self;
     /* hpf_mem .. istft_mem and hop_mem: NULL in a freq_only layout. */
-    void       *hpf_mem;      /* NULL region when !cfg->hpf_enable */
+    void       *hpf_mem;      /* NULL unless cfg->hpf_enable */
     void       *fft_mem;
     void       *stft_mem;
     size_t      stft_bytes;
@@ -67,15 +65,15 @@ typedef struct DFN2StreamLayout {
     void       *hop_mem;      /* the hop_in/hop_out slab */
 } DFN2StreamLayout;
 
-/* Never dereferenced: dfn2_prepost_get_mem_size()'s byte count depends only on cfg->grid and on
- * whether erb_fwd/erb_inv are NULL, never on the pointer values, so sizing does not need the caller's tables. */
+/* Stands in for the caller's ERB tables when sizing, never read: the byte count depends on whether they are NULL, not on
+ * their values. */
 static const float SIZING_ERB_DUMMY = 0.0f;
 
 static int cfg_valid(const DFN2StreamConfig *cfg) {
     if (!cfg) return 0;
     if (dfn2_grid_validate(&cfg->grid) != DFN2_GRID_OK) return 0;
     if (!isfinite(cfg->atten_lim_db)) return 0;
-    /* hpf_init()'s own accepted range (hpf.h): finite, > 0, < 0.45 * sample_rate. */
+    /* hpf_init()'s accepted range: finite, > 0, < 0.45 * sample_rate. */
     if (cfg->hpf_enable &&
         (!isfinite(cfg->hpf_cutoff_hz) || cfg->hpf_cutoff_hz <= 0.0f ||
          cfg->hpf_cutoff_hz >= 0.45f * (float)cfg->grid.sample_rate))
@@ -85,9 +83,9 @@ static int cfg_valid(const DFN2StreamConfig *cfg) {
     return 1;
 }
 
-/* STFT and ISTFT borrow the stream's one FftHandle (carved once, handed to both as cfg.fft), so each is sized with
- * cfg.fft NULL less the FFT table (stream_borrowed_fft_size()); init asks the borrowed configuration again and refuses
- * a region that is not exactly that. */
+/* Framing config shared by layout and init. The stream's one FFT handle is borrowed when `fft` is non-NULL; regions are
+ * sized with `fft` NULL less the FFT table (stream_borrowed_fft_size()), and init refuses a region that is not exactly the
+ * borrowed-handle size. */
 static void stft_config(AcStftConfig *scfg, int n_fft, FftHandle *fft) {
     ac_stft_config_default(scfg, n_fft);
     scfg->ola = AC_OLA_ACCUMULATE;
@@ -96,12 +94,9 @@ static void stft_config(AcStftConfig *scfg, int n_fft, FftHandle *fft) {
     scfg->fft = fft;
 }
 
-/* One carve walk: sizing (base == NULL, every pointer in *out stays NULL) or carving (base !=
- * NULL, *out holds real addresses into `base`); get_mem_size()/init() agreement is `*total`
- * matching across both calls with the same cfg. -1 on a bad config or an overflowing carve.
- * Carve order (part of DFN2_STREAM_LAYOUT_VERSION/build_flags_hash -- bump both if this changes):
- * self, hpf (if enabled), fft, stft, istft, prepost, spec_re, spec_im, work_re, work_im, hop slab.
- * freq_only: self, prepost, spec_re, spec_im, work_re, work_im. */
+/* Sizing (base == NULL) or carving; -1 on a bad config or overflow. Carve order (bump LAYOUT_VERSION and build_flags_hash
+ * on a change): self, hpf (if enabled), fft, stft, istft, prepost, spec_re, spec_im, work_re, work_im, hop slab;
+ * cfg.freq_only: self, prepost, spec_re, spec_im, work_re, work_im. */
 static int stream_layout(const DFN2StreamConfig *cfg, unsigned char *base, DFN2StreamLayout *out, size_t *total) {
     size_t cursor = 0;
     void *ptr;
@@ -217,8 +212,8 @@ int dfn2_stream_get_mem_size(const DFN2StreamConfig *cfg, StreamPoolDesc *desc) 
     return 0;
 }
 
-/* Constructs every carved object over the caller's borrowed ERB tables; NULL leaves nothing that looks like a valid
- * instance. Called after the pool, descriptor and carve agreement passed. */
+/* Constructs every carved object over the caller's borrowed ERB tables; NULL leaves no valid instance. Called after
+ * stream_layout() and the caller's descriptor / size / alignment checks. */
 static DFN2Stream *finish_init(const DFN2StreamConfig *cfg, const DFN2StreamLayout *layout) {
     DFN2Stream *s = layout->self;
     AcStftConfig scfg;
@@ -239,7 +234,6 @@ static DFN2Stream *finish_init(const DFN2StreamConfig *cfg, const DFN2StreamLayo
         s->fft = fft_init(layout->fft_mem, fft_get_mem_size(cfg->grid.n_fft), cfg->grid.n_fft);
         if (!s->fft) return NULL;
 
-        /* The constructed handle, borrowed by both: each carved region must be exactly the borrowed-handle size. */
         stft_config(&scfg, cfg->grid.n_fft, s->fft);
         if (ac_stft_get_mem_size(&scfg) != layout->stft_bytes || ac_istft_get_mem_size(&scfg) != layout->istft_bytes)
             return NULL;
@@ -285,7 +279,7 @@ DFN2Stream *dfn2_stream_init(const DFN2StreamConfig *cfg, void *pool, size_t poo
 void dfn2_stream_reset(DFN2Stream *s) {
     if (!s) return;
     if (s->hpf) hpf_reset(s->hpf);
-    if (s->stft) {   /* a freq_only context has no analysis or synthesis */
+    if (s->stft) {   /* a freq_only stream has no framing */
         ac_stft_reset(s->stft);
         ac_istft_reset(s->istft);
     }
@@ -300,7 +294,7 @@ unsigned int dfn2_stream_state_generation(const DFN2Stream *s) {
 }
 
 int dfn2_stream_set_atten_lim(DFN2Stream *s, float atten_lim_db) {
-    if (!s || s->pending) return -1;   /* between calls: a hop without a job has no open frame, pending covers it */
+    if (!s || s->pending) return -1;   /* between calls only */
     return dfn2_prepost_set_atten_lim(s->prepost, atten_lim_db) != DFN2_PREPOST_OK ? -1 : 0;
 }
 
@@ -308,8 +302,8 @@ int dfn2_stream_valid_frames(const DFN2Stream *s) {
     return s ? s->valid_frames : 0;
 }
 
-/* The call's N lib pre_frame calls over est (frame-major), then the job's views. The caller has range-checked the
- * freq entries' bins. */
+/* The call's N pre_frame calls over est (frame-major), then the job's views (SUBMIT) or a bypass hop. The freq entries
+ * have range-checked their bins. */
 static int open_call(DFN2Stream *s, const float *est_re, const float *est_im, DFN2HopIO *io) {
     const int n = s->grid.frames_per_call;
     const size_t nb = (size_t)s->grid.n_bins;
@@ -332,9 +326,9 @@ static int open_call(DFN2Stream *s, const float *est_re, const float *est_im, DF
     return 1;
 }
 
-/* The accelerator verdict, then the N enhanced frames into re/im ([N][n_bins]): each frame's head when the call
- * committed, else the identity (a refused run has already zeroed the state and advanced the generation once; a BYPASS
- * call has no job and ignores ai_rc). Sets valid_frames. */
+/* Closes the call into re / im (N * n_bins each): the enhanced frames of a committed run, else the identity frames (a
+ * refused validate_run restarted the state already; a dirty status restarts it here, once). A BYPASS call has no job and
+ * ignores ai_rc. Sets valid_frames. */
 static int close_call(DFN2Stream *s, int ai_rc, float *re, float *im) {
     const int n = s->grid.frames_per_call;
     const size_t nb = (size_t)s->grid.n_bins;
@@ -399,14 +393,14 @@ int dfn2_stream_pre_process_freq(DFN2Stream *s, const float *est_re, const float
 
     if (!s || !est_re || !est_im || !app_re || !app_im || !io || s->pending) return STREAM_ERR_CONTRACT;
     count = (size_t)s->grid.n_bins * (size_t)s->grid.frames_per_call;
-    /* model scale: est in the work planes, app kept for the post, which reads it again */
+    /* model scale: est in the work planes, app in the spec planes for the post_process */
     for (k = 0; k < count; ++k) {
         s->work_re[k] = est_re[k] * s->scale;
         s->work_im[k] = est_im[k] * s->scale;
         s->spec_re[k] = app_re[k] * s->scale;
         s->spec_im[k] = app_im[k] * s->scale;
     }
-    /* a bin that would poison the normaliser until reset: refused before any frame enters */
+    /* a bin that would poison the normaliser until reset is refused before any frame enters */
     if (!stream_planes_within(s->work_re, s->work_im, s->spec_re, s->spec_im, count, BIN_LIMIT_BITS))
         return STREAM_ERR_RANGE;
     return open_call(s, s->work_re, s->work_im, io);

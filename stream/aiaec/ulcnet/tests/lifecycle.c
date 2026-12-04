@@ -1,16 +1,11 @@
-/* The call lifecycle of ulcnet_stream, through the public entries only: what a run status, a faulty mask, an alignment
- * event or a misordered call does to the hop's frames and to the state generation, one hop and packet (N = 4), on the
- * spectrum entries of a spectrum-only stream and on both entry families of a full stream.
- *
- *   gates     the pool descriptor: 32 bytes, alignment 16, every field compared, hash moved by D, N and freq_only
- *   guards    a post with nothing open, a second pre while a hop is open, a reset with a hop open, NULL arguments
- *   reprime   an alignment edge at one hop: the hop is a BYPASS (the error spectrum, no job, io zeroed, ai_rc ignored), one restart
- *   status_table  every status and mask fault x {one hop, packet without event, packet with an event}: which frames are the
- *             error spectrum, how far the generation moves (once, however many frames are bad), and the next hop
- *   range     the four pre entries refuse a NaN / Inf / over-limit input with STREAM_ERR_RANGE before anything
- *             moves: the next calls are bit for bit those of a twin stream that never saw the refused one; the limits
- *             themselves are accepted, one ulp above is not
- * Every expectation is built here; the mask is an input-dependent stand-in written by the test. */
+/* The call lifecycle of ulcnet_stream through the public entries: what a run status, a faulty mask, an alignment event or a
+ * misordered call does to the hop's frames and the state generation, for one hop and a packet (N = 4), on a spectrum-only
+ * stream and both entry families of a full stream; the mask is an input-dependent stand-in.
+ *   gates / guards  the pool descriptor (32 bytes, alignment 16, every field compared); a post with nothing open, a second pre,
+ *                   a reset with a hop open, NULL arguments
+ *   reprime         an alignment edge: a BYPASS hop (error spectrum, no job, io zeroed, ai_rc ignored), one restart
+ *   status_table / range  every status and mask fault x {hop, packet, packet with an event}: the error-spectrum frames, the
+ *                   generation moves once; the four pre entries refuse NaN / Inf / over-limit input with STREAM_ERR_RANGE first */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -117,7 +112,7 @@ static int run_kind(UlcnetHopIO *io, int kind, int n, int event) {
 
 static int same(const float *a, const float *b, size_t n) { return memcmp(a, b, n * sizeof(float)) == 0; }
 
-/* ---- guards ---------------------------------------------------------------------------------------------- */
+/* ---- guards ---- */
 
 static void guards(void) {
     int n, fam;
@@ -174,7 +169,7 @@ static void guards(void) {
     }
 }
 
-/* ---- the reprime hop ------------------------------------------------------------------------------------- */
+/* ---- the reprime hop ---- */
 
 static void reprime(void) {
     static const int statuses[] = { STREAM_RUN_OK, STREAM_RUN_FAILED, 777, STREAM_RUN_NOT_STARTED };
@@ -213,7 +208,7 @@ static void reprime(void) {
     }
 }
 
-/* ---- outcomes of a closed call --------------------------------------------------------------------------- */
+/* ---- outcomes of a closed call ---- */
 
 typedef struct Outcome {
     const char *name;
@@ -267,7 +262,7 @@ static void status_table(int n, int fam, const Outcome *rows, size_t count) {
     }
 }
 
-/* ---- range ----------------------------------------------------------------------------------------------- */
+/* ---- range ---- */
 
 typedef struct Twin { uint64_t h; } Twin;
 static void fold(Twin *t, const void *p, size_t bytes) {
@@ -404,8 +399,8 @@ static void range_limits(void) {
 }
 
 
-/* The pool descriptor: 32 bytes, the shared alignment 16, every field compared by init, the hash moved by the grid
- * (D and N included) and by freq_only; a NULL desc, an undersized or a misaligned pool is refused. */
+/* The pool descriptor: 32 bytes, alignment 16, every field compared by init, the hash moved by the grid (D, N) and by
+ * freq_only; a NULL desc, an undersized or a misaligned pool is refused. */
 static void gates(void) {
     UlcnetGridSpec spec = { 16000, 256, 8, 1 };
     UlcnetStreamConfig cfg, other;

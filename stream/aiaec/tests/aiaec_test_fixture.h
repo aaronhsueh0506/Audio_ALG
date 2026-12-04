@@ -65,9 +65,7 @@ static inline AiaecCtx *make_ctx(const AiaecConfig *cfg, void **pool_out, const 
     return ctx;
 }
 
-/* Allows 2 LSB of int16 drift: the identity-delay sections compare the pipeline's own float->int16
- * conversion with this test's, which is not guaranteed to round identically; the shift being
- * measured is a whole-hop quantity, far coarser. */
+/* Allows 2 LSB of int16 drift: the library's float->int16 conversion need not round like this test's. */
 static inline int pcm16_close(const int16_t *a, const int16_t *b, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i) {
@@ -77,8 +75,8 @@ static inline int pcm16_close(const int16_t *a, const int16_t *b, size_t n) {
     return 1;
 }
 
-/* Deterministic fakes keyed by a global hop/call counter, for same-N, same-sequence A/B comparisons
- * (two contexts fed bit-identical inputs and outputs in the same order must agree bit for bit). */
+/* Deterministic fakes keyed by a global hop/call counter, for same-N A/B comparisons (equal inputs and outputs in the same
+ * order must agree bit for bit). */
 #if MODEL_E2E
 static inline void fake_taps(long long ghop, float *dst, size_t n) {
     size_t i;
@@ -96,9 +94,8 @@ static inline void fake_mask(long long ghop, float *dst, size_t n) {
 #endif
 
 #if MODEL_E2E
-/* A pure function of the input mic/far spectra, frame by frame: required wherever two drivers run
- * different frames_per_call (frame f of an N=4 batch and the N=1 hop with the same content must
- * produce the same taps). mic/far are [2][N][bins]: real plane, then imaginary plane. */
+/* A pure function of the mic/far spectra, frame by frame, so drivers of different frames_per_call give the same taps for
+ * the same frame. mic/far are [2][N][bins]: real plane, then imaginary plane. */
 static inline void content_taps(const StreamWork *w, int n, float *taps) {
     const size_t bins = w->inputs[0].w;
     const int tapw = 18;

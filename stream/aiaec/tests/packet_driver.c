@@ -1,8 +1,5 @@
-/* Binary stdin/stdout driver around the Align-ULCNet _freq family (aiaec_*_freq), for
- * AIAEC/tests/test_aiaec_packet_ort.py: the host runs the accelerator (ONNX Runtime) between a PRE and a POST
- * request. The hybrid model (Align-ULCNet) at 16 kHz. Native-endian int32 / float32;
- * bins = fft / 2 + 1 of the slot.
- *
+/* Binary stdin/stdout driver for the Align-ULCNet _freq family (aiaec_*_freq), used by AIAEC/tests/test_aiaec_packet_ort.py:
+ * the host runs the accelerator between a PRE and a POST request. 16 kHz; native-endian int32 / float32; bins = fft / 2 + 1.
  *   OPEN  cmd=1, n, fft                       -> rc, state_generation, slot
  *   PRE   cmd=2, slot, err_re err_im far_re far_im [n * bins floats each], changed[n], solid[n] (int32)
  *                                             -> rc, action, work.state_generation, live generation, input_count,

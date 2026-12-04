@@ -19,7 +19,8 @@ extern "C" {
 /* Layout of the graph's state tensors (export_onnx.py). Layout versions 3-7 are never reused. */
 #define GTCRN_MODEL_LAYOUT_VERSION 8
 
-/* Bumped on any change of pool size, carve order or MemReq content; CARVE enters the hash. */
+/* Bump on any change of pool size, carve order or MemReq content; CARVE_VERSION is in the pool hash,
+ * DESCRIPTOR_VERSION is the MemReq field. */
 #define GTCRN_PROCESS_DESCRIPTOR_VERSION 1u
 #define GTCRN_PROCESS_CARVE_VERSION      1u
 
@@ -105,10 +106,9 @@ int gtcrn_process_config_defaults(GTCRNProcessConfig* cfg, const GTCRNGrid* grid
 /* Exact pool size; -1 (req untouched) on NULL, a bad grid, a missing matrix or bad registration. */
 int gtcrn_process_get_mem_size(const GTCRNProcessConfig* cfg, GTCRNProcessMemReq* req);
 
-/* Construct in `pool` (16-byte aligned, `bytes` >= req.bytes); NULL, nothing written, on a bad
- * config or pool. Zeroes the pool and registered state and starts the generation at 1; an
- * instance in use goes through gtcrn_process_reset(). The caller zeroes the accelerator's state
- * once. */
+/* Construct in `pool` (16-byte aligned, `bytes` >= req.bytes); NULL, nothing written, on a bad config or
+ * pool. Zeroes the pool and the registered state and starts the generation at 1 (an instance in use goes
+ * through gtcrn_process_reset(); the caller zeroes the accelerator's state once). */
 GTCRNProcess* gtcrn_process_init(void* pool, size_t bytes, const GTCRNProcessConfig* cfg);
 
 /* As _init; NULL when a non-NULL `expected` differs from the config's own requirement. */
@@ -133,24 +133,22 @@ int gtcrn_process_set_erb_matrices(GTCRNProcess* p, const float* erb_fwd, const 
 void gtcrn_model_input(GTCRNProcess* p, const float* spectrum, float* mag, float* real_part,
                        float* imag_part);
 
-/* Expand the graph's ERB-domain complex mask (interleaved [erb_bands][2]) through the inverse
- * matrix and apply it to the frame the inputs came from. `enhanced` is interleaved [n_bins][2]
- * and may be the spectrum itself. The mask is checked by mask_validate, not here. A NULL
- * argument is a no-op. */
+/* Expand the graph's ERB-domain complex mask (interleaved [erb_bands][2]) through the inverse matrix and
+ * apply it to the frame the inputs came from; `enhanced` is interleaved [n_bins][2] and may be the spectrum
+ * itself. The mask is checked by mask_validate, not here. A NULL argument is a no-op. */
 void gtcrn_model_output(GTCRNProcess* p, const float* mask_erb, const float* spectrum,
                         float* enhanced);
 
-/* Finite-check all eight registered buffers in place after an invocation. Returns 0 when all
- * are finite or nothing is registered, -1 on NULL. A NaN or Inf anywhere zeroes all eight
- * buffers, advances the generation and returns -1; a runtime that holds the state itself
- * refills it when the generation changes. A finite partial write is not detectable. */
+/* Finite-check all eight registered buffers in place after an invocation: 0 when all are finite or
+ * nothing is registered, -1 on NULL. A NaN or Inf anywhere zeroes all eight, advances the generation and
+ * returns -1 (a runtime that holds the state itself refills it then). A finite partial write is not
+ * detectable. */
 int gtcrn_process_state_validate(GTCRNProcess* p);
 
-/* Finite-check the ERB-domain mask (interleaved [erb_bands][2]) after an invocation, state
- * registered or not. A NaN or Inf refuses as state_validate does (-1: pass the spectrum through
- * instead of gtcrn_model_output()); finite: 0; NULL: -1. Call it before
- * gtcrn_process_state_validate() (the pair then advances the generation at most once). To detect
- * a mask the accelerator did not write, fill it with NaN first. */
+/* Finite-check the ERB-domain mask (interleaved [erb_bands][2]) after an invocation, state registered or not.
+ * A NaN or Inf refuses as state_validate does (-1: pass the spectrum through instead of gtcrn_model_output());
+ * finite: 0; NULL: -1. Call it before gtcrn_process_state_validate() (the pair advances the generation at most
+ * once). Fill the mask with NaN first to detect a mask the accelerator did not write. */
 int gtcrn_process_mask_validate(GTCRNProcess* p, const float* mask_erb);
 
 #ifdef __cplusplus

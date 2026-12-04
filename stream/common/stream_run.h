@@ -1,6 +1,5 @@
-/* Run contract of the AI products: the pool request, the reported graph (StreamWiring), the block's work and the run
- * status. Library-internal: ainr.h and aiaec.h carry the guarded block below verbatim, pinned by `make -C stream/common
- * check-public-headers`. Edit here, then paste the block into both. */
+/* Run contract of the AI products. Library-internal: ainr.h and aiaec.h carry the guarded block below verbatim, pinned
+ * by `make -C stream/common check-public-headers`. Edit here, then paste the block into both. */
 
 #ifndef STREAM_COMMON_RUN_H
 #define STREAM_COMMON_RUN_H
@@ -12,8 +11,8 @@
 extern "C" {
 #endif
 
-#define STREAM_WORK_MAX_INPUTS  5   /* largest signal count of a registered graph */
-#define STREAM_WORK_MAX_OUTPUTS 3   /* largest head count of a registered graph */
+#define STREAM_WORK_MAX_INPUTS  5   /* largest signal count of a graph */
+#define STREAM_WORK_MAX_OUTPUTS 3   /* largest head count of a graph */
 #define STREAM_MAX_IN_PORTS     18  /* largest port lists of a graph, states included */
 #define STREAM_MAX_OUT_PORTS    17
 
@@ -23,9 +22,8 @@ typedef struct StreamMemReq {
     uint32_t alignment;
 } StreamMemReq;
 
-/* ONNX logical shape of one graph port (lower rank: leading axes 1); elements = b * c * h * w. peer: for a state
- * port, the index of the same state on the other side (an input's output index, an output's input index); -1 for a
- * signal or a head. */
+/* Shape of one graph port in the order [b][c][h][w] (a lower rank has leading axes 1); elements = b * c * h * w.
+ * peer: for a state port, the index of the same state at the other end; -1 for a signal or a head. */
 typedef struct StreamPortShape {
     unsigned int b, c, h, w;
     size_t       elements;
@@ -43,7 +41,7 @@ typedef struct StreamWiring {
     StreamPortShape outputs[STREAM_MAX_OUT_PORTS];
 } StreamWiring;
 
-/* Row-major float32 view in the ONNX logical order [b][c][h][w], w innermost; elements == b * c * h * w. */
+/* Row-major float32 view in the order [b][c][h][w], w innermost; elements == b * c * h * w. */
 typedef struct StreamTensorIn {
     const float *data;
     size_t elements;
@@ -63,9 +61,8 @@ typedef enum StreamWorkAction {
 } StreamWorkAction;
 
 /* One block: inputs[] are the graph's signals in order, outputs[] its heads (the entries past the counts are zero);
- * the recurrent state stays in the accelerator. The views are valid until the paired postprocess; do not write the
- * inputs. Before a run, zero the accelerator's state when state_generation differs from its value at the last zeroing
- * (0 on a BYPASS block). */
+ * the graph's state stays in the accelerator. The views are valid until the paired postprocess; do not write the
+ * inputs. state_generation: see STREAM_RUN_* (0 on a BYPASS block). */
 typedef struct StreamWork {
     StreamWorkAction action;
     StreamTensorIn   inputs[STREAM_WORK_MAX_INPUTS];
@@ -75,11 +72,9 @@ typedef struct StreamWork {
     unsigned int     state_generation;
 } StreamWork;
 
-/* Status of a SUBMIT block, passed to postprocess (ignored on BYPASS): OK = every head written by a completed
- * run; NOT_STARTED = no run started, the accelerator state untouched; any other value = the state may be dirty.
- * The library advances the state generation whenever the device state may no longer be the one to continue from
- * (reset, refused commit, a dirty status, a model restart); before a run, zero the accelerator's state when the
- * generation differs from the value at the last zeroing. */
+/* Status of a SUBMIT block, passed to postprocess (ignored on BYPASS): OK = every head written by a completed run;
+ * NOT_STARTED = no run started, the accelerator state untouched; any other value = the state may be dirty. Before a
+ * run, zero that state (all-zero bytes) when state_generation differs from its value at the last zeroing. */
 enum {
     STREAM_RUN_OK          = 0,
     STREAM_RUN_NOT_STARTED = 0x4E53,

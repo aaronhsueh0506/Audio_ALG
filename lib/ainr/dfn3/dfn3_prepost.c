@@ -26,9 +26,9 @@ struct DFN3Prepost {
 
     float *spec_re;     /* [n_bins] current frame */
     float *spec_im;
-    float *apply_re;    /* [n_bins] application spectrum of the dual entry */
+    float *apply_re;    /* [n_bins], carved and never used */
     float *apply_im;
-    const float *enhanced_re;   /* what the enhance stage reads this frame: spec_* or apply_* */
+    const float *enhanced_re;   /* what the enhance stage reads this frame (spec_*) */
     const float *enhanced_im;
     float *feat_erb;    /* [n_erb] */
     float *feat_spec;   /* [2][df_bins] */
@@ -150,8 +150,6 @@ static int pp_layout(DFN3Prepost *p, unsigned char *base,
     return MEM_SIZE_INVALID(*total) ? -1 : 0;
 }
 
-/* ---- config / sizing ---- */
-
 int dfn3_prepost_config_defaults(DFN3PrepostConfig *cfg, const DFN3Grid *grid) {
     if (!cfg) return -1;
     if (dfn3_grid_validate(grid) != DFN3_GRID_OK) return -1;
@@ -189,8 +187,6 @@ int dfn3_prepost_get_mem_size(const DFN3PrepostConfig *cfg,
     req->bytes = (uint64_t)total;
     return 0;
 }
-
-/* ---- lifecycle ---- */
 
 /* DFN3State and DFN3ModelIOState (with the registered state) to their init values. */
 static void pp_reset_states(DFN3Prepost *p) {
@@ -309,8 +305,6 @@ unsigned int dfn3_prepost_state_generation(const DFN3Prepost *p) {
     return p ? dfn3_model_io_state_generation(p->io) : 0u;
 }
 
-/* ---- accessors ---- */
-
 int dfn3_prepost_set_erb_matrices(DFN3Prepost *p, const float *erb_fwd,
                                   const float *erb_inv) {
     if (!p || !erb_fwd || !erb_inv) return -1;
@@ -334,11 +328,8 @@ int dfn3_prepost_output_frame_index(const DFN3Prepost *p, long long *frame) {
     return 0;
 }
 
-/* ---- per-frame stages ---- */
-
-/* Features and graph window, shared by both entries. Returns 1 with a frame open; 0 for the first
- * mask_lookahead frames, whose window is incomplete: the enhance clock advances without heads and no frame
- * opens; -1 on error. */
+/* Features and graph window. Returns 1 with a frame open; 0 for the first mask_lookahead frames (incomplete
+ * window: the enhance clock advances without heads, no frame opens); -1 on error. */
 static int pp_begin_frame(DFN3Prepost *p, const float *est_re,
                           const float *est_im) {
     int heads_needed;
@@ -427,9 +418,9 @@ int dfn3_prepost_frame_finish(DFN3Prepost *p) {
     int state_finite;
     if (!p || !p->prepared) return -1;   /* prepared implies frame_open */
 
-    /* A non-finite head or state element, or a head element beyond DFN3_PREPOST_HEAD_LIMIT, zeroes the registered
-     * state, advances the generation and disarms the transaction; the frame stays open. Windows, enhance state and
-     * clocks are untouched. */
+    /* A non-finite head or state element, or a head beyond DFN3_PREPOST_HEAD_LIMIT, zeroes the registered state,
+     * advances the generation and disarms the transaction; the frame stays open, windows, enhance state and clocks
+     * untouched. */
     heads_finite =
         skn_all_within_f32(p->head_erb_mask, dfn3_prepost_erb_mask_elements(&p->grid), DFN3_PREPOST_HEAD_LIMIT) &&
         skn_all_within_f32(p->head_coefs, dfn3_prepost_coefs_elements(&p->grid), DFN3_PREPOST_HEAD_LIMIT);
@@ -460,8 +451,6 @@ int dfn3_prepost_post_process_freq(DFN3Prepost *p, float *re, float *im, int *va
     if (valid) *valid = p->have_output;
     return 0;
 }
-
-/* ---- accelerator callback boundary ---- */
 
 int dfn3_model_run_frame(const DFN3Model *model, DFN3Prepost *p) {
     DFN3PrepostInputs inputs;

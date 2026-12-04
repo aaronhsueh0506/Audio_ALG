@@ -11,8 +11,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* A DFN2Grid (dfn2_grid_make()) goes to every object; grid.mask_only selects the mask-only model (export_onnx.py
- * --mask-only, stage 1 alone, no deep filter) at run time, in the same build as the full model. */
+/* A DFN2Grid (dfn2_grid_make()) goes to every object; grid.mask_only selects the mask-only model
+ * (stage 1 alone, no deep filter) at run time. */
 #include "dfn2_grid.h"
 
 /* The deep filter reads frames [t-(df_order-df_lookahead-1) .. t+df_lookahead]; DFN2Grid.ring is
@@ -99,11 +99,11 @@ void dfn2_apply_atten_lim(int n_bins,
                           float *enh_re, float *enh_im,
                           float atten_lim_db);
 
-/* Network outputs -> enhanced spectrum, model.py compose() (mask-only: noisy * mask, `coefs` and `alpha` ignored), one CURRENT
- * spectrum per call: heads_valid 1 = the heads of frame current - mask_lookahead (0 only for the first mask_lookahead frames,
- * head pointers may then be NULL); a valid out is frame current - mask_lookahead - df_lookahead
- * (output_frame_index may be NULL). alpha clamped to [0, 1]; atten_lim_db 0 = off, else |atten_lim_db| dB (sign ignored).
- * 1 = valid out, 0 = warm-up, -1 = pointer, timing or non-finite alpha / atten_lim_db. */
+/* Network outputs -> enhanced spectrum, model.py compose() (mask-only: noisy * mask; `coefs` and `alpha` ignored), one
+ * CURRENT spectrum per call. heads_valid 1: the heads of frame current - mask_lookahead (0 only for the first
+ * mask_lookahead frames, head pointers may then be NULL); a valid out is frame current - mask_lookahead - df_lookahead
+ * (output_frame_index may be NULL). alpha is clamped to [0, 1]. Returns 1 valid out, 0 warm-up, -1 pointer, timing or
+ * non-finite alpha / atten_lim_db. */
 int dfn2_enhance_spectrum_stream(DFN2State *st,
                         const float *current_spec_re,
                         const float *current_spec_im,

@@ -1,20 +1,11 @@
-/* The state-generation contract the samples reload their accelerator state by, for both
- * families (PCM, _freq): StreamWork.state_generation must equal the live
- * ainr_state_generation*() at the moment it is read (the seed read right after init included), and
- * the counter must move exactly where ainr.h says:
- *
- *   +1 on ainr_reset(); unchanged by the first mask_lookahead blocks after init or reset (48 kHz): they carry no job
- *   (action BYPASS, an all-zero work, generation 0) and ignore the status posted for them;
- *   +1 on a refused commit (postprocess status 0 with the heads left NaN, or one NaN/Inf element in any head);
- *   +1 on a run status that is neither STREAM_RUN_OK nor STREAM_RUN_NOT_STARTED (the device state may be dirty);
- *   unchanged on STREAM_RUN_NOT_STARTED (no run started).
- *
- * test_status_table() closes the same block with each status next to a twin that closes it with NOT_STARTED: the output
- * is the same bypass whatever the status, the heads of a failing run are never committed, and the generation steps by
- * the rule above.
- *
- * A fault that hands the sample a stale or zero generation passes every functional test, so each
- * value is compared against the live counter after it has moved off zero. */
+/* The state-generation contract the samples reload their accelerator state by, for both families (PCM, _freq):
+ * StreamWork.state_generation equals the live ainr_state_generation*() when read (the seed after init included), and the
+ * counter moves exactly where ainr.h says: +1 on ainr_reset(); unchanged by the first mask_lookahead blocks after init or reset
+ * (48 kHz), which carry no job (BYPASS, all-zero work, generation 0) and ignore the status posted for them; +1 on a refused
+ * commit (status 0 with the heads left NaN, or one NaN/Inf element in any head); +1 on a run status that is neither
+ * STREAM_RUN_OK nor STREAM_RUN_NOT_STARTED (the device state may be dirty); unchanged on STREAM_RUN_NOT_STARTED.
+ * test_status_table() pairs each status with a NOT_STARTED twin: same bypass output, a failing run's heads never committed.
+ * Each value is compared against the live counter after it has moved off zero. */
 
 #include <limits.h>
 #include <math.h>
@@ -121,8 +112,7 @@ static int test_generation(Fam *f, int warm, const char *label) {
     REQUIRE(fam_gen(f) == seed,
             "%s/%s: first job moved the generation %u -> %u", label, fam_name(f->family), seed, fam_gen(f));
 
-    /* Reset moves the counter off its initial value; everything below is compared against a live
-     * value that is not zero. */
+    /* Reset moves the counter off its initial value; everything below is compared against a live nonzero value. */
     g = fam_gen(f);
     fam_reset(f);
     REQUIRE(fam_gen(f) == g + 1u, "%s/%s: reset: %u -> %u, want +1", label, fam_name(f->family), g, fam_gen(f));

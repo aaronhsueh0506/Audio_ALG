@@ -1,12 +1,10 @@
-# Shared stream/ helpers: the header-only run contract stream_run.h (StreamMemReq, StreamWiring, StreamWork,
-# STREAM_RUN_* statuses; library-internal, see its top comment), the library-internal stream_mem.h (carve, hash,
-# saturate, input range check, pool descriptor, tensor-view setters), the graph table machinery graph_io.h (row lookup,
-# expansion with state peers; included by ainr.c / aiaec.c), the shared Makefile machinery stream.mk, and the SDK-free
-# debug checker stream_check.{h,c} (opened ports, block work; its own archive libstream_check.a, never part of a
-# product library; the board samples do not link it).
-# Standalone: `make -C stream/common` builds libstream_check.a (`print-lib-path` prints it); `make -C stream/common
-# test` builds and runs the unit tests, the C99 / C++ compile of stream_run.h, the customer header set check and the
-# no-stdio audit.
+# Shared stream/ helpers: the header-only run contract stream_run.h (StreamMemReq, StreamWiring, StreamWork, STREAM_RUN_*
+# statuses), stream_mem.h (carve, input range check, pool descriptor, tensor-view setters), graph_io.h (graph row lookup
+# and expansion), the Makefile machinery stream.mk, and the SDK-free debug checker stream_check.{h,c} (opened ports,
+# block work) in its own archive libstream_check.a, never part of a product library; the release samples
+# do not link it.
+# `make -C stream/common` builds libstream_check.a (`print-lib-path` prints it); `make -C stream/common test` runs the
+# unit tests, the C99 / C++ compile of stream_run.h, the customer header set check and the no-stdio audit.
 STREAM_ROOT := ..
 LIB_NAME := libstream_check.a
 SOURCES := stream_check.c

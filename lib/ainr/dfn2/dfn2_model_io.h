@@ -11,18 +11,14 @@ extern "C" {
 #endif
 
 /* Layout version of the graph's state tensors (h_gru and, for the full model, df_convp_history); it does
- * not change with the frames per call, and 4-7 are never reused. The mask-only model (DFN2Grid.mask_only) has no
- * df_convp_history and its own version, so a graph of the other kind is refused. */
+ * not depend on the frames per call, and 4-7 are never reused. The mask-only model has its own
+ * version, so a graph of the other kind is refused. */
 #define DFN2_MODEL_IO_LAYOUT_VERSION_FULL      8u
 #define DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY 9u
 
 static inline uint32_t dfn2_model_io_layout_version(const DFN2Grid *grid) {
     return grid->mask_only ? DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY : DFN2_MODEL_IO_LAYOUT_VERSION_FULL;
 }
-
-/* Heads per call: N = frames_per_call, L = mask_lookahead. The graph reads the newest N + 2 frames t-N-1 .. t and returns heads
- * [t-N+1-L .. t-L] (head i from the three frames from slot i) plus the state; earlier frames read as zero. N == 1 has its first
- * call after L + 1 frames; N > 1 after every N frames from the first, its first L heads before the stream start. */
 
 /* A graph's external contract, compared field by field. */
 typedef struct DFN2ModelIoDescriptor {
@@ -48,14 +44,15 @@ int dfn2_model_io_descriptor_validate(const DFN2Grid *grid, const DFN2ModelIoDes
 
 /* The registration rule of the recurrent state: the h_gru pair is set and, for the full model, the
  * df_convp_history pair too, or all values are NULL/0; for the mask-only model any df_convp_history value
- * is invalid. Returns 0 when valid, -1 otherwise (also for a count whose byte size overflows). */
+ * is invalid. A pair is set when pointer and count are both nonzero; a pointer with count 0 or a count
+ * without a pointer is refused. Returns 0 when valid, -1 otherwise (also for a count whose byte size overflows). */
 int dfn2_registration_check(int mask_only, const float *h_gru, size_t h_gru_elements,
                             const float *df_convp_history, size_t df_convp_history_elements);
 
-/* Feature windows (CPU-owned, read-only to the accelerator) carved by init, plus the optional registration of
- * the application's recurrent state: borrowed, never allocated here; each *_out output aliases its input (read
- * all state inputs before writing any state output). state_generation advances whenever the state is zeroed,
- * registered or not; a fixed-point runtime copy loads quantized zeros at start and on every change. */
+/* CPU-owned feature windows (read-only to the accelerator) plus the optional recurrent state the
+ * application registers: borrowed, never allocated here; each *_out output aliases its input (read all
+ * state inputs before writing any state output). state_generation advances on every zeroing, registered
+ * or not; a fixed-point runtime copy reloads quantized zeros on each change. */
 typedef struct DFN2ModelIoState {
     float *erb;            /* [input_frames][n_erb] */
     float *spec;           /* [2][input_frames][df_bins] */
@@ -67,7 +64,7 @@ typedef struct DFN2ModelIoState {
     size_t block_bytes;
     unsigned long long feature_frames_seen;
     unsigned int state_generation;
-    int n_erb;             /* this and the next four: from the grid given to init; 0 before it */
+    int n_erb;             /* n_erb .. input_frames: the grid's values; 0 before init */
     int df_bins;
     int mask_lookahead;
     int frames_per_call;
@@ -76,12 +73,10 @@ typedef struct DFN2ModelIoState {
 
 size_t dfn2_model_io_mem_size(const DFN2Grid *grid);   /* init's block bytes, a multiple of 16; 0 if invalid */
 
-/* Carve the windows from `block` (16-byte aligned, `bytes` >= dfn2_model_io_mem_size(grid)), zero them and
- * register the recurrent state: borrowed (pointer, count) pairs for h_gru and df_convp_history, all set or
- * all NULL/0 (refused: a pointer with count 0, a count without a pointer, h_gru alone for the full model,
- * any df_convp_history for the mask-only model); the buffers are zeroed. Returns 0, or -1 on NULL, an invalid
- * grid or registration, or a short or misaligned block (header zeroed, no grid; block and buffers
- * untouched). */
+/* Carve the windows from `block` (16-byte aligned, `bytes` >= dfn2_model_io_mem_size(grid)), zero them
+ * and register the recurrent state as dfn2_registration_check() allows; the registered buffers are
+ * zeroed. Returns 0, or -1 on NULL, an invalid grid or registration, or a short or misaligned block
+ * (header zeroed, no grid; block and buffers untouched). */
 int dfn2_model_io_init(DFN2ModelIoState *state, void *block, size_t bytes,
                        const DFN2Grid *grid, float *h_gru,
                        size_t h_gru_elements, float *df_convp_history,
@@ -90,9 +85,10 @@ int dfn2_model_io_init(DFN2ModelIoState *state, void *block, size_t bytes,
 /* Feature frames the first call needs: mask_lookahead + 1 for N == 1, frames_per_call for N > 1; 0 for NULL or no grid. */
 unsigned int dfn2_model_io_ready_frames(const DFN2ModelIoState *state);
 
-/* Push feature frame f: erb[n_erb], spec[2][df_bins] (re, then im). Returns 1 when the window of
- * heads[f-L-N+1 .. f-L] is complete (after ready_frames() pushes, then every N), 0 otherwise, -1 on NULL or no grid.
- * The newest head trails the pushed frame by L frames, the oldest of the N by L + N - 1. */
+/* Push feature frame f: erb[n_erb], spec[2][df_bins] (re, then im). N = frames_per_call, L = mask_lookahead.
+ * Returns 1 when heads[f-L-N+1 .. f-L] are complete (after ready_frames() pushes, then every N), 0
+ * otherwise, -1 on NULL or no grid. Frames before the stream start read as zero. Head i of a call is
+ * computed from the three input frames starting at slot i of the newest N+2 frames. */
 int dfn2_model_io_push_features(DFN2ModelIoState *state, const float *erb,
                                 const float *spec);
 

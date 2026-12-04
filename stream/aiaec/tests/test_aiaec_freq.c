@@ -1,18 +1,10 @@
-/* Host coverage for the spectrum -> spectrum ("_freq") family against the PCM block family through
- * the real public API, for one model (-DAIAEC_TEST_MODEL_ID, the id its configs carry). Compiled once per model; the accelerator is a host
- * stand-in (deterministic heads, an identity head, or a bypass).
- *
- *   equivalence  the PCM block family and _freq fed by an independent AcStft run in lockstep, neither of them
- *                restarted at an alignment event: the PCM output equals the externally synthesized _freq output
- *                sample for sample, an Align-ULCNet event hop included (where the output is the input error
- *                spectrum unchanged). DeepVQE-S at 16k/256 N=1 and 16k/512 N=1 and N=4 with a forced inference
- *                failure; Align-ULCNet with changed / solid events and a forced failure.
- *   events       Align-ULCNet: per hop SUBMIT or BYPASS (changed and solid false -> true hops bypass,
- *                the next hop submits), in both families.
- *   continuity   Align-ULCNet _freq with never-restarted analysers and ISTFT, bypassing every hop
- *                across alignment events: the output is the input delayed by one hop throughout.
- *   scale        the spectra at the boundary are audio scale: an identity head returns the supplied
- *                spectrum, a fail-open frame returns its input error spectrum bit for bit.
+/* Host coverage of the _freq family against the PCM block family through the public API, for one model
+ * (-DAIAEC_TEST_MODEL_ID; compiled once per model) with a host stand-in accelerator.
+ *   equivalence  the PCM family and _freq fed by an independent AcStft run in lockstep, none restarted at an alignment
+ *                event: PCM equals the externally synthesized _freq sample for sample (the event hop is the error spectrum).
+ *   events       Align-ULCNet: per hop SUBMIT or BYPASS (changed and solid false -> true bypass, the next hop submits).
+ *   continuity   Align-ULCNet _freq bypassing every hop across events: the output is the input delayed by one hop.
+ *   scale        spectra at the boundary are audio scale: an identity head returns them, a fail-open frame returns its input.
  *   gates        kind / size / null / sequence rejections for the _freq entries. */
 
 #include <math.h>
@@ -27,9 +19,7 @@
 
 typedef struct Ev { int changed, solid, fail; } Ev;
 
-/* ---------------------------------------------------------------------------------------------
- * equivalence: block == freq + external ISTFT
- * ------------------------------------------------------------------------------------------- */
+/* ---- equivalence: block == freq + external ISTFT ---- */
 static int test_equivalence(int fft, int n, const Ev *sched, int blocks) {
     const int hop = fft / 2, nb = fft / 2 + 1, hop_in = hop * n;
     AiaecConfig cfg = make_cfg(fft, n);
@@ -140,9 +130,7 @@ static int test_equivalence(int fft, int n, const Ev *sched, int blocks) {
 }
 
 #if MODEL_HYBRID
-/* ---------------------------------------------------------------------------------------------
- * events: SUBMIT / BYPASS per hop, both families
- * ------------------------------------------------------------------------------------------- */
+/* ---- events: SUBMIT / BYPASS per hop, both families ---- */
 static int test_events(void) {
     /* changed hop, solid false -> true hop, and the hop after each. */
     static const struct { int changed, solid, submit; } h[] = {
@@ -250,9 +238,7 @@ static int test_freq_continuity(int fft) {
 }
 #endif
 
-/* ---------------------------------------------------------------------------------------------
- * scale: audio scale at the boundary
- * ------------------------------------------------------------------------------------------- */
+/* ---- scale: audio scale at the boundary ---- */
 static int test_scale(void) {
     const int fft = 256, hop = 128, nb = 129;
     AiaecConfig cfg = make_cfg(fft, 1);
@@ -392,11 +378,10 @@ static float frame_max_diff(const float *a_re, const float *a_im, const float *b
     return d;
 }
 
-/* The _freq entry fails closed too. An identity accelerator returns the mic spectrum; the failed job's N frames are
- * zero spectra: the failed block's own N frames, which must be exactly zero, with a normal frame on either side. The failure is a dirty run status with valid taps,
- * non-finite taps with status OK, both, and STREAM_RUN_NOT_STARTED with valid taps. The state generation each SUBMIT
- * block carries must be the live one, across the failure and a reset: it moves by one for a dirty status or a refused
- * commit (both together count once) and stays for a run that never started. */
+/* The _freq entry fails closed too. An identity accelerator returns the mic spectrum; the failed job's N frames must be
+ * exactly zero, with a normal frame on either side. Failures: a dirty run status with valid taps, non-finite taps with
+ * status OK, both, and STREAM_RUN_NOT_STARTED. Each SUBMIT block carries the live generation across the failure and a
+ * reset: it moves by one for a dirty status or a refused commit (both count once), not for a run that never started. */
 static int test_fail_closed_freq(int fft, int n, FailKind kind) {
     enum { BLOCKS = 6, FAILED = 2 };
     const int hop = fft / 2, nb = fft / 2 + 1, hop_in = hop * n, frames = BLOCKS * n;

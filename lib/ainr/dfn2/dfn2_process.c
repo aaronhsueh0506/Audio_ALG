@@ -38,9 +38,8 @@ static inline void df_common_features(
     float scale2 = analysis_scale * analysis_scale;
     memset(erb_work, 0, (size_t)n_bands * sizeof(float));
     skn_power_scale_f32(power, spec_re, spec_im, (size_t)n_bins, scale2);
-    /* Each band accumulates its bins in ascending k over its nonzero range. A
-     * non-finite power takes its whole row (Inf/NaN times 0 is NaN), walked bin by
-     * bin; other frames run band by band with accumulators in registers. */
+    /* Each band accumulates its bins in ascending k over its nonzero range; a non-finite power
+     * takes its whole row (Inf/NaN times 0 is NaN), walked bin by bin. */
     if (skn_all_finite_f32(power, (size_t)n_bins)) {
         /* n_bands is a multiple of 4 (dfn2_grid_make): the kernel runs bands in fours. */
         skn_erb_forward_banded_f32(power, erb_fwd, band_k0, band_k1, n_bands,
@@ -126,9 +125,8 @@ static inline void df_common_deep_filter(
     sk_ema_f32(out_im, mix_im, alpha, beta, df_bins);
 }
 
-/* Nonzero span of each of `lines` matrix lines: line i holds
- * m[i*line_step + j*elem_step] for j < len; the span is the first nonzero j to one
- * past the last (all-zero line: [0, 0); no matrix: full). Rows of [rows][cols]:
+/* Nonzero span [first, past-the-last) of each of `lines` matrix lines: line i holds m[i*line_step +
+ * j*elem_step], j < len (all-zero line: [0, 0); no matrix: full). Rows of [rows][cols]:
  * (rows, cols, cols, 1); columns: (cols, rows, 1, cols). */
 static void erb_spans(const float *m, int lines, int len, int line_step,
                       int elem_step, uint16_t *lo, uint16_t *hi) {
@@ -146,8 +144,6 @@ static void erb_spans(const float *m, int lines, int len, int line_step,
         hi[i] = (uint16_t)last;
     }
 }
-
-/* ---- State ---- */
 
 /* A state is usable once dfn2_state_init() recorded a grid. */
 static int state_ready(const DFN2State *st) {
@@ -399,8 +395,8 @@ int dfn2_enhance_spectrum_stream(DFN2State *st,
     memcpy(st->noisy_ring_im + (size_t)current_slot * row, current_spec_im,
            row * sizeof(float));
 
-    /* The heads of frame 0 cannot arrive before input frame mask_lookahead; a misaligned mask is
-     * audible but finite, so the alignment is enforced. */
+    /* Frame 0's heads arrive with input frame mask_lookahead; a misaligned mask would still be
+     * finite, so the timing is enforced here. */
     if (current < mask_lookahead) {
         return 0;
     }

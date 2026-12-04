@@ -1,9 +1,9 @@
-/* cfg->model_id picks the model at run time, every model in one archive. 0 and an unknown id are refused
- * with AINR_ERR_MODEL_ID by every entry of both families before the grid or hop_in is read (req untouched, info zeroed,
- * *ctx NULL). Each model resolves {sr, fft, hop_in} against its own grids: at the N of the graph table's rows sized,
- * initialised and given that row as the graph (every port, the model id echoed, the ERB size, the queue); every other N in
- * 1..64 refused by every entry with AINR_ERR_NO_GRAPH, N = 65 and a grid of another model refused; the lite model's work has one head, the full models' three, and the entries past
- * the counts of a SUBMIT block are zero. */
+/* cfg->model_id picks the model at run time, every model in one archive. 0 and an unknown id are refused with
+ * AINR_ERR_MODEL_ID by every entry of both families before the grid or hop_in is read (req untouched, info zeroed, *ctx
+ * NULL). Each model resolves {sr, fft, hop_in} against its own grids: at the N of a graph row it is sized, initialised and
+ * given that row (every port, the model id echoed, the ERB size, the queue); every other N in 1..64 is AINR_ERR_NO_GRAPH,
+ * N = 65 and a grid of another model are refused; the lite model's work has one head, the full models' three, and the
+ * entries past the counts of a SUBMIT block are zero. */
 
 #include <stdint.h>
 #include <stdio.h>

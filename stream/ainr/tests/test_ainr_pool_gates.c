@@ -1,10 +1,9 @@
-/* The init gates of both families (PCM, _freq): init recomputes the size itself. A pool one byte short or
- * misaligned is refused (AINR_ERR_POOL) before anything is written; a larger pool is accepted; NULL
- * arguments are AINR_ERR_NULL; NULL ERB tables (the pool stays unwritten) and tables the init refuses (an
- * inverse that is not a partition of unity, a non-finite or negative forward value) and an n_erb other than the grid's are AINR_ERR_ERB_TABLES. Every refusal leaves *ctx NULL
- * and *info untouched (a pool refusal also leaves the pool bytes unchanged), and the same pool then
- * initialises normally. The size of each family is the literal of its case (_freq: no analysis, synthesis or PCM
- * buffer, so the smaller one), and blocks run on a pool of exactly that size leave the bytes after it alone. */
+/* The init gates of both families (PCM, _freq); init recomputes the size itself. A pool one byte short or misaligned is
+ * refused (AINR_ERR_POOL) before anything is written; a larger pool is accepted; NULL arguments are AINR_ERR_NULL; NULL ERB
+ * tables, tables init refuses (inverse not a partition of unity, a non-finite or negative forward value) and an n_erb other
+ * than the grid's are AINR_ERR_ERB_TABLES. Every refusal leaves *ctx NULL and *info untouched (any refusal leaves the
+ * pool bytes unchanged), and the same pool then initialises normally. Each family's size is the literal of its case (_freq has
+ * no analysis, synthesis or PCM buffer), and blocks run on a pool of exactly that size leave the bytes after it alone. */
 
 #include <math.h>
 #include <stdint.h>
@@ -23,8 +22,8 @@ static int get_size(Fam f, const AinrConfig *cfg, StreamMemReq *req) {
     return f == FAM_PCM ? ainr_get_mem_size(cfg, req) : ainr_get_mem_size_freq(cfg, req);
 }
 
-/* Init through the family's entry over `erb`; the context pointer goes to *ctx_out (NULL when refused).
- * The family's context pointer starts as junk, so a path that forgets to clear it is caught. */
+/* Init through the family's entry over `erb`; the context goes to *ctx_out (NULL when refused). It starts as junk, so a
+ * path that forgets to clear it is caught. */
 static char g_junk;
 
 static int try_init(Fam f, const AinrConfig *cfg, const ErbTables *erb, void *pool, size_t bytes, void **ctx_out) {
@@ -159,8 +158,7 @@ static int test_family(Fam f, const AinrConfig *cfg, const ErbTables *erb, int n
         }
     }
 
-    /* tables the init refuses (an inverse that is not a partition of unity, a NaN / Inf / negative forward value): the
-     * same code, ctx NULL */
+    /* tables the init refuses (inverse not a partition of unity, NaN / Inf / negative forward value): same code, ctx NULL */
     {
         static const char *const WHAT[4] = { "non-partition inverse", "NaN first forward value", "Inf last forward value",
                                              "negative forward value" };

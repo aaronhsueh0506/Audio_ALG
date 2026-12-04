@@ -1,14 +1,9 @@
-/* The stream latency through both families, against a bypassing stand-in accelerator
- * (run_status != 0: unit mask, alpha 0 -- the near-identity pass-through). A single 16000-count
- * sample is placed at input index PULSE_AT; the output carries it back at index PULSE_AT + latency, where
- * latency = (queue_frames + 1) * model_hop is the literal of the grid-table row (ainr.h). The stream is
- * fed real blocks only.
- *
+/* Stream latency through both families against a bypassing stand-in accelerator (run_status != 0: unit mask, alpha 0).
+ * A 16000-count sample at input index PULSE_AT comes back at PULSE_AT + latency, latency = (queue_frames + 1) * model_hop,
+ * the literal of the grid-table row; only real blocks are fed.
  *   PCM family   ainr_preprocess/ainr_postprocess, internal ISTFT.
  *   _freq        an upstream AcStft feeds E == P; an external AcIstft (ACCUMULATE, scale 1) synthesises.
- *
- * Covers full (16 kHz/256 N=1 and N=8, 48 kHz/1024 N=1) or lite (48 kHz/1024 N=1) depending on
- * AINR_TEST_MODEL_ID. */
+ * Rows follow AINR_TEST_MODEL_ID: full (16 kHz/256 N=1 and N=8, 48 kHz/1024 N=1) or lite (48 kHz/1024 N=1). */
 
 #include <math.h>
 #include <stdint.h>
@@ -49,9 +44,8 @@ static int check_pulse(const float *out, size_t n, size_t idx, const char *label
     return 0;
 }
 
-/* want_queue / want_latency are the literal values of the grid-table row (L, D lookahead hops of its grid):
- * queue_frames = L + D (whatever N is), latency = (queue_frames + 1) * hop samples -- spelled out per row,
- * not derived from the library's own formula. */
+/* want_queue / want_latency are the grid row's literals (queue = L + D whatever N is; latency = (queue + 1) * hop samples),
+ * not derived from the library's formula. */
 static int test_latency(int sr, int fft, int n_erb, int n, int want_queue, int want_latency, const char *label) {
     AinrConfig cfg = {0};
     cfg.model_id = AINR_TEST_MODEL_ID;

@@ -1,15 +1,11 @@
-/* The spectrum-only stream of deepvqe_stream (cfg.freq_only), per grid row (N = 1 and a batched N), through the
- * entries (N frames per call):
- *   - a pool of exactly get_mem_size() bytes between two canary zones initialises, 16 bytes less is refused; its size
- *     is the pinned one and the full stream's less the FFT, two STFT, one ISTFT and the scratch slab, as audiolib's own
- *     size queries give them;
- *   - a run through the _freq entries (model failure, NaN / Inf / 3e30 / unwritten taps, an overflowing enhanced bin, resets
- *     between packets and inside one, calls out of order) returns, packet for packet, the codes, job tensors, generation and
- *     spectra of a full stream fed the same; a NaN input bin is STREAM_ERR_RANGE on both, with no job;
- *   - the canary zones are intact afterwards;
- *   - the PCM entries return STREAM_ERR_CONTRACT and change nothing (pool bytes, generation, io, PCM); a due _freq
- *     packet survives them;
- *   - a descriptor of the other kind of stream is refused in both directions; any non-zero freq_only is the same build. */
+/* The spectrum-only stream of deepvqe_stream (cfg.freq_only), per grid row (N = 1 and a batched N):
+ *   - a pool of exactly get_mem_size() bytes between two canary zones initialises and 16 bytes less is refused; the size is
+ *     the pinned one and the full stream's less the FFT, two STFT, one ISTFT and the scratch slab;
+ *   - a run through the _freq entries (model failure, NaN / Inf / 3e30 / unwritten taps, an overflowing enhanced bin, resets,
+ *     calls out of order) returns, packet for packet, the codes, job tensors, generation and spectra of a full stream fed
+ *     the same; a NaN input bin is STREAM_ERR_RANGE on both, with no job; the canary zones stay intact;
+ *   - the PCM entries return STREAM_ERR_CONTRACT and change nothing (pool bytes, generation, io, PCM); a due _freq packet
+ *     survives them; a descriptor of the other stream kind is refused both ways; any non-zero freq_only is the same build. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>

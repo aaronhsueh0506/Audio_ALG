@@ -21,9 +21,8 @@ extern "C" {
 #define DFN2_GRID_DF_ORDER_MAX          16     /* no Python bound; keeps the rings sensible */
 #define DFN2_MODEL_MAX_FRAMES_PER_CALL  64     /* export_onnx.py --frames-per-call */
 
-/* The feature normalisers' time constants and linspace seeds (config.ini [feature]): fixed by
- * the checkpoint, identical for every shipped grid, not a per-call choice -- a new checkpoint
- * that needs different values is a new build of this header, not a run-time parameter. */
+/* The feature normalisers' time constants and linspace seeds (config.ini [feature]): fixed by the
+ * checkpoint and the same for every grid, not a run-time parameter. */
 #define DFN2_ERB_NORM_TAU_SEC      1.0f
 #define DFN2_ERB_NORM_INIT_LO_DB   (-60.0f)    /* band 0 start */
 #define DFN2_ERB_NORM_INIT_HI_DB   (-90.0f)    /* last band start */
@@ -37,9 +36,9 @@ extern "C" {
 static inline float dfn2_stft_scale(int n_fft) { return 1.0f / sqrtf((float)n_fft); }
 static inline float dfn2_stft_unscale(int n_fft) { return sqrtf((float)n_fft); }
 
-/* What a trained and exported model fixes (config.ini [signal], [model]). mask_only 1 is the mask-only model
- * (export_onnx.py --mask-only, stage 1 alone, no deep filter): df_order is only range-checked (stored 0) and
- * df_lookahead must be 0; 0 is the full model. frames_per_call = heads per accelerator call. */
+/* What a trained and exported model fixes (config.ini [signal], [model]). mask_only 1: the mask-only
+ * model (stage 1 alone, no deep filter; df_order is range-checked only and stored 0, df_lookahead must
+ * be 0); 0: the full model. frames_per_call = hops per accelerator call. */
 typedef struct DFN2GridSpec {
     int    sample_rate;
     int    n_fft;
@@ -64,9 +63,9 @@ typedef struct DFN2Grid {
     int    df_lookahead;    /* future deep-filter taps (0..df_order-1; 0 when mask-only) */
     int    df_history;      /* df_order - df_lookahead - 1 past taps; 0 when mask-only */
     int    ring;            /* frames the state rings hold (dfn2_process.h) */
-    int    frames_per_call; /* heads per accelerator call */
+    int    frames_per_call; /* hops per accelerator call */
     int    input_frames;    /* frames_per_call + DFN2_MODEL_INPUT_FRAMES - 1 */
-    int    mask_only;       /* 1: the mask-only model (no deep filter, one state tensor, layout 9) */
+    int    mask_only;       /* 1: the mask-only model (no deep filter, one state tensor) */
     float  erb_norm_alpha;  /* dfn2_norm_alpha() of DFN2_ERB_NORM_TAU_SEC at this grid's hop rate */
     float  spec_norm_alpha; /* dfn2_norm_alpha() of DFN2_SPEC_NORM_TAU_SEC at this grid's hop rate */
 } DFN2Grid;

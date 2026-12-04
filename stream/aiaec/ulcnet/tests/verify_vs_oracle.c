@@ -1,16 +1,11 @@
-/* Verifies ulcnet_stream_pre_process/post_process against a hand-written per-hop loop (the oracle): alignment-edge
- * check -> model restart + armed reprime -> int16->float + two STFT pushes -> reprime identity or pre_frame + views /
- * accelerator / validate_run + post_frame or restart -> ac_istft_push_planar -> int16 saturate. The oracle is built directly against lib/aiaec/ulcnet/ulcnet_prepost.h and audiolib, never against
- * ulcnet_stream.c, on the grid of the shipped model (16 kHz, FFT 512, delay_depth 32). Both drivers run the SAME
- * deterministic fake accelerator and must produce byte-identical PCM and an identical
- * (pre_rc, ai_rc, post_rc, written, generation) trace, hop for hop. One row needs no oracle: a finite mask whose
- * enhanced spectrum overflows is checked in absolute terms on the _freq entries (run_refused_spectrum_row).
- *
- * The model's own AEC is not part of what is verified: the stream's contract starts at "the caller already has a
- * linear-error hop and a far hop", so both drivers take err_in/far_in directly.
- *
- * --inject-shift: delays the comparison's view of driver B's PCM by one hop, to prove this harness's comparison
- * can detect a divergence. Injects nothing into ulcnet_stream.c. */
+/* Checks ulcnet_stream_pre_process/post_process against a hand-written per-hop loop (the oracle) built on
+ * lib/aiaec/ulcnet/ulcnet_prepost.h and audiolib, never on ulcnet_stream.c: alignment-edge check -> model restart + armed
+ * reprime -> int16->float + two STFT pushes -> reprime identity or pre_frame + views / accelerator / validate_run +
+ * post_frame or restart -> ac_istft_push_planar -> int16 saturate, on the shipped grid (16 kHz, FFT 512, delay_depth 32).
+ * Both drivers run the same deterministic fake accelerator and must give byte-identical PCM and an identical
+ * (pre_rc, ai_rc, post_rc, written, generation) trace, hop for hop; both take err_in/far_in directly (the AEC is not under
+ * test). A finite mask whose enhanced spectrum overflows is checked absolutely on the _freq entries (run_refused_spectrum_row).
+ * --inject-shift delays the compared view of driver B's PCM by one hop, to show the comparison can fail. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -34,18 +29,15 @@ enum { FAKE_OK = 0, FAKE_FAILED = 1, FAKE_NOT_STARTED = 2 };
 static int shared_fake(long long ghop, int force_fail, UlcnetPrepostOutputs *out) {
     size_t i;
     if (force_fail == FAKE_NOT_STARTED) return STREAM_RUN_NOT_STARTED;
-    if (force_fail) return STREAM_RUN_FAILED;   /* writes nothing: mirrors the real accelerator leaving the
-                                                 * NaN-prefilled output untouched on failure */
+    if (force_fail) return STREAM_RUN_FAILED;   /* writes nothing, like an accelerator leaving the NaN-prefilled output */
     for (i = 0; i < out->spectrum_ri_elements; ++i)
         out->output[i] = 0.03f * (float)(((ghop + (long long)i) % 59) - 29);
-    /* No state registered in this test, so the four *_out pointers are all NULL -- nothing else
-     * to write. */
+    /* No state is registered here: the four *_out pointers are NULL. */
     return 0;
 }
 
-/* ---- driver: independent re-implementation of the stream's per-hop loop, including its own
- * alignment-edge/reprime bookkeeping (had_hop/prev_solid/reprime_remaining), so this test can
- * exercise the SAME contract ulcnet_stream.c implements, hop-identical, from a clean reference. */
+/* ---- driver: independent re-implementation of the stream's per-hop loop, including its alignment-edge / reprime
+ * bookkeeping (had_hop/prev_solid/reprime_remaining) ---- */
 typedef struct OracleDriver {
     UlcnetGrid grid;
     FftHandle *fft;
@@ -118,10 +110,8 @@ static void oracle_restart_model(OracleDriver *d) {
     ulcnet_prepost_reset(d->prepost);
 }
 
-/* Explicit, caller-driven reset (NOT from an alignment edge): the loop has no equivalent
- * call site, so this is built directly from ulcnet_stream.h's documented contract for
- * ulcnet_stream_reset() -- also clears had_hop/prev_solid/reprime_remaining, so the next hop is
- * exactly like the first hop after init. */
+/* Explicit reset (not from an alignment edge), built from the ulcnet_stream_reset() contract: it also clears
+ * had_hop/prev_solid/reprime_remaining, so the next hop is like the first hop after init. */
 static void oracle_explicit_reset(OracleDriver *d) {
     oracle_restart_model(d);
     ac_stft_reset(d->stft_err);
@@ -151,11 +141,9 @@ static int oracle_always_bypass_pre(OracleDriver *d, const int16_t *err_in, cons
     return 0;
 }
 
-/* Stage 3 (alignment edge) + Stage 4 + the reprime-or-views half of Stage 5, taking
- * err_in/far_in already as full-scale float, exactly like a caller that has the AEC's own
- * float residual (AecResidualView.formed_hop and its float ref_f straight into
- * ac_stft_push_planar, no int16 step at all). Returns 1 (a real accelerator job is due, in/out
- * filled), 0 (reprime: already bypassed, in/out untouched/meaningless), -1 (contract error). */
+/* Stage 3 (alignment edge) + Stage 4 + the reprime-or-views half of Stage 5, taking err_in/far_in as full-scale float
+ * (no int16 step). Returns 1 (an accelerator job is due, in/out filled), 0 (reprime: already bypassed, in/out meaningless),
+ * -1 (contract error). */
 static int oracle_pre_f32(OracleDriver *d, const float *err_in, const float *far_in,
                          UlcnetStreamEvent delay, UlcnetPrepostInputs *in, UlcnetPrepostOutputs *out) {
     int edge = delay.changed || (d->had_hop && !d->prev_solid && delay.solid);
@@ -179,8 +167,7 @@ static int oracle_pre_f32(OracleDriver *d, const float *err_in, const float *far
     return 1;
 }
 
-/* int16 convenience wrapper around oracle_pre_f32: converts (/32768.0f) into the per-hop float scratch, then runs
- * oracle_pre_f32's path. */
+/* int16 wrapper around oracle_pre_f32: converts (/32768.0f) into the per-hop float scratch. */
 static int oracle_pre(OracleDriver *d, const int16_t *err_in, const int16_t *far_in,
                      UlcnetStreamEvent delay, UlcnetPrepostInputs *in, UlcnetPrepostOutputs *out) {
     int hop = d->grid.hop, k;
@@ -206,8 +193,8 @@ static int stream_pre_s16(UlcnetStream *s, int hop, const int16_t *err_in, const
     return rc == 1 && io->action == STREAM_WORK_BYPASS ? 0 : rc;
 }
 
-/* Stage 5's close + synthesis. `pre_rc` selects whether to validate the run or restart (1: a real frame was opened)
- * or skip it entirely (0: identity already staged in oracle_pre -- ai_rc is ignored). */
+/* Stage 5's close + synthesis. `pre_rc` 1: a real frame was opened, so validate the run or restart; 0: the identity is
+ * already staged and ai_rc is ignored. */
 static int oracle_post(OracleDriver *d, int pre_rc, int ai_rc, int16_t *pcm_out, int *written_out) {
     int hop = d->grid.hop, k, written = 0;
     if (pre_rc == 1) {
@@ -261,16 +248,10 @@ typedef struct Stats {
     long long hops, mismatches, feat_mismatches;
 } Stats;
 
-/* ---- main matrix: steady state + reprime row + solid-transition row + fail-open row, one
- * continuous run so generation/history carries correctly between rows, exactly as a real caller
- * would see it. ---- */
+/* ---- main matrix: steady state, reprime, solid-transition and fail-open rows in one continuous run ---- */
 static int run_matrix(int inject_shift) {
     UlcnetGrid grid = make_grid();
-    OracleDriver A, C;   /* C: always-bypass reference, same input sequence from hop 0, for the
-                         * fail-open row -- the OLA's overlap memory is exactly one hop deep
-                         * (50% overlap), so comparing A against C only becomes meaningful once
-                         * at least two CONSECUTIVE hops are bypassed on A (see the fail-open row
-                         * below for why one forced-fail hop alone is not a clean comparison). */
+    OracleDriver A, C;   /* C: always-bypass reference from hop 0, for the fail-open row (two consecutive bypassed hops on A) */
     UlcnetStreamConfig cfg;
     StreamPoolDesc req;
     UlcnetStream *B;
@@ -359,9 +340,8 @@ static int run_matrix(int inject_shift) {
             st.mismatches++;
         }
 
-        /* Feature-array memcmp gated on BOTH sides returning 1 -- on a reprime hop io_b's inputs
-         * are zeroed (ulcnet_stream.h's own documented contract) and A never built model inputs
-         * either, so comparing them would be meaningless, not just noisy. */
+        /* Feature arrays are compared only when both sides return 1: on a reprime hop io_b's inputs are zeroed (the
+         * ulcnet_stream.h contract) and A builds none. */
         if (pre_rc_a == 1 && pre_rc_b == 1) {
             if (in_a.spectrum_bins_elements != io_b.inputs.spectrum_bins_elements ||
                 !cmp_floats_exact(in_a.error_mag, io_b.inputs.error_mag, in_a.spectrum_bins_elements) ||
@@ -394,9 +374,8 @@ static int run_matrix(int inject_shift) {
             fprintf(stderr, "hop %lld: written mismatch A=%d B=%d\n", ghop, written_a, written_b);
             st.mismatches++;
         }
-        /* AC_OLA_ACCUMULATE has no first-push-after-reset suppression: a reprime hop's post_process
-         * returns 1 on both sides, like every other hop, so post_rc is not compared against
-         * expect_reprime_hop here. */
+        /* AC_OLA_ACCUMULATE has no first-push suppression: a reprime hop's post_process returns 1 like every other hop, so
+         * post_rc is not compared against expect_reprime_hop. */
 
         {
             const int16_t *b_for_compare = inject_shift ? prev_pcm_b : pcm_b;
@@ -428,8 +407,7 @@ static int run_matrix(int inject_shift) {
             }
         }
 
-        /* Always advance C (the always-bypass reference) with the identical input, so its OLA
-         * history is the pure-passthrough-from-hop-0 reference at every ghop. */
+        /* Always advance C (the always-bypass reference) with the same input. */
         if (oracle_always_bypass_pre(&C, err_in, far_in) != 0) {
             fprintf(stderr, "hop %lld: oracle_always_bypass_pre (C) failed\n", ghop);
             st.mismatches++;
@@ -438,14 +416,9 @@ static int run_matrix(int inject_shift) {
             (void)oracle_post(&C, 0, 0, pcm_c, &wr_c);
         }
 
-        /* Fail-open row (Row 4): the OLA's overlap memory is exactly one hop deep (50% overlap,
-         * sqrt-Hann), so hop 17 alone mixes a real/model-shaped hop-16 tail with hop-17's bypass
-         * contribution -- not a clean "is bypass correct" signal. By hop 18 (the SECOND
-         * consecutive bypassed hop), both the current and the carried-over tail come from
-         * bypassed hops, so A's (and B's) PCM at hop 18 must exactly equal C's (always-bypass
-         * from hop 0) PCM at hop 18 -- a confound-free proof that a bypassed hop really does pass
-         * the error spectrum through unchanged, not some other transformation, and specifically
-         * not silence. */
+        /* Fail-open row (Row 4): the OLA overlap is one hop deep, so hop 17 alone mixes a model-shaped hop-16 tail with a
+         * bypass contribution. At hop 18, the second consecutive bypassed hop, A's and B's PCM must equal C's (always
+         * bypass from hop 0): the error spectrum passes through unchanged, not silence. */
         if (ghop == 18) {
             int a_matches_c = (memcmp(pcm_a, pcm_c, (size_t)hop * sizeof(int16_t)) == 0);
             int b_matches_c = (memcmp(pcm_b, pcm_c, (size_t)hop * sizeof(int16_t)) == 0);
@@ -490,11 +463,8 @@ static int run_matrix(int inject_shift) {
     return (st.mismatches == 0 && st.feat_mismatches == 0 && fail_violations == 0) ? 0 : 1;
 }
 
-/* ---- Row 5: explicit ulcnet_stream_reset() must not leave had_hop/prev_solid stale, or the very
- * next hop with solid=1 would spuriously re-trigger a second reset+reprime. This is an API-level
- * check (the oracle loop has no call site for an "explicit reset separate from an alignment
- * edge"); oracle_explicit_reset() is this test's own reference, built from ulcnet_stream.h's own
- * documented ulcnet_stream_reset() contract, against the independent re-implementation. ---- */
+/* ---- Row 5: an explicit ulcnet_stream_reset() must not leave had_hop/prev_solid stale, or the next hop with solid=1 would
+ * re-trigger a reset+reprime. API-level check against oracle_explicit_reset(), built from the documented reset contract. ---- */
 static int run_explicit_reset_row(void) {
     UlcnetGrid grid = make_grid();
     OracleDriver A;
@@ -539,10 +509,8 @@ static int run_explicit_reset_row(void) {
     oracle_explicit_reset(&A);
     ulcnet_stream_reset(B);
 
-    /* Next hop: solid flips to 1, changed stays 0. If had_hop/prev_solid were left stale, this
-     * would wrongly look like a 0->1 transition and re-trigger a second reset+reprime
-     * (pre_rc == 0). Correct behavior: this is "the first hop after a reset," so no edge fires --
-     * pre_rc == 1. */
+    /* Next hop: solid flips to 1, changed stays 0. Stale had_hop/prev_solid would read as a 0->1 edge and re-trigger a
+     * reset+reprime (pre_rc == 0); the first hop after a reset has no edge (pre_rc == 1). */
     delay.changed = 0; delay.solid = 1;
     pre_rc_a = oracle_pre(&A, err_in, far_in, delay, &in_a, &out_a);
     pre_rc_b = stream_pre_s16(B, hop, err_in, far_in, delay, &io_b);
@@ -574,9 +542,8 @@ static int run_explicit_reset_row(void) {
     return violations == 0 ? 0 : 1;
 }
 
-/* ---- Row 6 (float entry point): drives ulcnet_stream_pre_process() with REAL float input (a fractional-sine
- * signal, not exactly representable in int16) against oracle_pre_f32(), a reference that never quantizes to int16
- * either. Every other row feeds both sides from int16-sourced samples, which are exactly representable. ---- */
+/* ---- Row 6 (float entry point): ulcnet_stream_pre_process() with real float input (a fractional sine, not exactly
+ * representable in int16) against oracle_pre_f32(), which never quantizes to int16. The other rows use int16-sourced samples. ---- */
 static int run_float_entry_row(void) {
     UlcnetGrid grid = make_grid();
     OracleDriver D;
@@ -614,9 +581,8 @@ static int run_float_entry_row(void) {
         delay.changed = (h == 2) ? 1 : 0;
         delay.solid = 1;
 
-        /* A fractional-sine signal: scaled so int16 quantization has sub-LSB rounding error on
-         * nearly every sample (not an integer multiple of 1/32768), unlike this file's other rows'
-         * int16-sourced-then-converted inputs, which are exactly representable by construction. */
+        /* A fractional sine: int16 quantization leaves sub-LSB error on nearly every sample, unlike the other rows' exactly
+         * representable inputs. */
         for (k = 0; k < hop; ++k) {
             err_f[k] = 0.1f * sinf(0.013f * (float)(k + h * hop)) + 0.0001234f;
             far_f[k] = 0.08f * sinf(0.021f * (float)(k + h * hop) + 1.0f) - 0.0000777f;
@@ -661,11 +627,10 @@ static int run_float_entry_row(void) {
 }
 
 /* ---- Row 7: a finite mask whose enhanced spectrum is not finite (the inverse power overflows) is refused like a
- * non-finite mask: the hop is the error spectrum bit for bit, the generation advances once, the next hop sees the new
- * generation and is enhanced again. Sub-rows on the stream's _freq entries: a 3.0e30 mask bin at bin 0 of the real
- * plane, then of the imaginary plane (the error's imaginary part is zero there, so exactly one output plane overflows:
- * the real one, then the imaginary one); a 3.0e30 mask bin over a zero error spectrum, which stays finite and must be
- * accepted; a NaN error bin, which the entry refuses with STREAM_ERR_RANGE before anything moves. ---- */
+ * non-finite mask: the hop is the error spectrum bit for bit, the generation advances once, the next hop is enhanced again.
+ * Sub-rows on the _freq entries: a 3.0e30 mask bin at bin 0 of the real plane, then of the imaginary plane (the error's
+ * imaginary part is zero there, so one output plane overflows); a 3.0e30 mask bin over a zero error spectrum, which stays
+ * finite and is accepted; a NaN error bin, refused with STREAM_ERR_RANGE before anything moves. ---- */
 enum { REF_HUGE_RE, REF_HUGE_IM, REF_NAN_ERR, REF_HUGE_SILENT, REF_COUNT };
 enum { REF_BAD_HOP = 3, REF_HOPS = 6 };
 

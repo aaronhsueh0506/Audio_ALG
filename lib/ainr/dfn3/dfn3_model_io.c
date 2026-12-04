@@ -87,8 +87,7 @@ unsigned int dfn3_model_io_ready_frames(const DFN3ModelIOState *state)
 }
 
 /* One list of (field, contract value) drives both the default and the validator, so they
- * cannot diverge. `g` is the grid. The external fields are what the C code relies on; the
- * interior ones are the model's and are only carried. */
+ * cannot diverge. `g` is the grid. The interior fields are the model's and are only carried. */
 #define DFN3_MODEL_IO_DESCRIPTOR_EXTERNAL_FIELDS(X)                   \
     X(layout_version, (unsigned int)DFN3_MODEL_IO_LAYOUT_VERSION)     \
     X(sample_rate, g->sample_rate)                                    \
@@ -127,7 +126,7 @@ int dfn3_model_io_descriptor_validate(const DFN3Grid *g,
 }
 
 /* Slide a window by one frame and append the newest: after frame n it holds [n-2, n-1, n], earlier slots zero as in
- * training. `window` is the packed [3][n_erb] run, or [2][3][df_bins] with frame[2][df_bins]. */
+ * training. `window` is the packed [3][n_erb] run. */
 static void dfn3_model_io_push_erb_window(float *window, const float *frame, int n_erb)
 {
     if (window == NULL || frame == NULL || n_erb <= 0) return;
@@ -137,6 +136,7 @@ static void dfn3_model_io_push_erb_window(float *window, const float *frame, int
            (size_t)n_erb * sizeof(float));
 }
 
+/* As above for the packed [2][3][df_bins] window; frame is [2][df_bins]. */
 static void dfn3_model_io_push_spec_window(float *window, const float *frame, int df_bins)
 {
     if (window == NULL || frame == NULL || df_bins <= 0) return;

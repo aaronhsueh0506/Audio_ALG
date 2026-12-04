@@ -1,6 +1,5 @@
-/* Inverse ERB tables for the dfn2_stream tests. dfn2_stream_init refuses an erb_inv that is not a
- * partition of unity (every bin's band weights sum to exactly 1.0f), so the tests' stand-in
- * tables are partitions: not the model's ERB matrices. */
+/* Stand-in inverse ERB tables for the dfn2_stream tests: partitions of unity (every bin's band weights sum to exactly
+ * 1.0f), as dfn2_stream_init requires; not the model's ERB matrices. */
 #ifndef DFN2_STREAM_TEST_ERB_FIXTURE_H
 #define DFN2_STREAM_TEST_ERB_FIXTURE_H
 
@@ -26,8 +25,8 @@ static inline void dfn2_test_spec_model(DFN2GridSpec *spec, int df_lookahead)
     spec->df_lookahead = DFN2_TEST_MASK_ONLY ? 0 : df_lookahead;
 }
 
-/* A scratch file name under /tmp: the file is created here with O_EXCL (mode 0600), so a symlink or
- * file planted under a guessed name is refused, never followed; the caller rewrites it and unlinks it. Exits on failure. */
+/* A scratch file name in the system temp directory, created here with O_EXCL (mode 0600) so a planted symlink is refused,
+ * not followed; the caller rewrites and unlinks it. Exits on failure. */
 static inline void erb_fixture_scratch_path(char *out, size_t cap, const char *tag)
 {
     int attempt;
@@ -48,9 +47,8 @@ static inline void erb_fixture_unit_inv(float *inv_band_major, int n_bins, int n
     for (k = 0; k < total; ++k) inv_band_major[k] = k < (size_t)n_bins ? 1.0f : 0.0f;
 }
 
-/* Every bin k splits 0.75 / 0.25 between bands k % n_erb and (k + 1) % n_erb (exact in float): the stand-in inverse
- * table. Not symmetric in bins and bands, so a transposed read is a different table. band_major 1 lays it out
- * [n_erb][n_bins], 0 as [n_bins][n_erb]. */
+/* Every bin k splits 0.75 / 0.25 between bands k % n_erb and (k + 1) % n_erb (exact in float); not symmetric in bins and
+ * bands, so a transposed read differs. band_major 1 lays it out [n_erb][n_bins], 0 as [n_bins][n_erb]. */
 static inline void erb_fixture_split_inv(float *inv, int n_bins, int n_erb, int band_major)
 {
     const size_t bin_step = band_major ? 1u : (size_t)n_erb;

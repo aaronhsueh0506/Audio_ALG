@@ -105,7 +105,7 @@ DeepVqePrepost *deepvqe_prepost_init(const DeepVqePrepostConfig *cfg, void *pool
     if (!pool || want == 0u || bytes < want) return NULL;
     if (((uintptr_t)pool % (uintptr_t)PP_ALIGN) != 0u) return NULL;
 
-    /* Zero the control region first so a poisoned pool initialises like a zeroed one. */
+    /* Zero the whole pool first, so a poisoned pool initialises like a zeroed one. */
     memset(pool, 0, want);
     p = (DeepVqePrepost *)pool;
     if (pp_layout(p, (unsigned char *)pool, &cfg->grid, &total) != 0) return NULL;
@@ -153,9 +153,7 @@ int deepvqe_prepost_pre_frame(DeepVqePrepost *p, int slot,
     if (!p || !mic_re || !mic_im || !far_re || !far_im) return DEEPVQE_PREPOST_ERR_ARG;
     if (slot < 0 || slot >= p->grid.frames_per_call) return DEEPVQE_PREPOST_ERR_ARG;
 
-    /* Planar packing: the first N * n_bins floats of mic_ri are the real plane (one frame's n_bins at a
-     * time, oldest first), the next N * n_bins the imaginary plane, as the exporter's [1,2,N,BINS]
-     * mic/far inputs trace to. */
+    /* Planar [1,2,N,BINS]: the real plane (N * n_bins, oldest frame first), then the imaginary plane. */
     at = (size_t)slot * (size_t)p->grid.n_bins;
     plane = (size_t)p->grid.frames_per_call * (size_t)p->grid.n_bins;
     deepvqe_compress_planar(mic_re, mic_im, p->mic_ri + at, p->mic_ri + plane + at, p->grid.n_bins);
@@ -204,7 +202,6 @@ int deepvqe_prepost_post_frame(DeepVqePrepost *p, int slot,
     if (!p || !mic_re || !mic_im || !out_re || !out_im) return DEEPVQE_PREPOST_ERR_ARG;
     if (slot < 0 || slot >= p->grid.frames_per_call) return DEEPVQE_PREPOST_ERR_ARG;
 
-    /* Pushes the raw mic spectrum of the frame and convolves its taps over (t, t-1, t-2). */
     taps_per_frame = deepvqe_prepost_taps_elements(&p->grid) / (size_t)p->grid.frames_per_call;
     deepvqe_ccm_process(&p->ccm, mic_re, mic_im, p->taps + (size_t)slot * taps_per_frame,
                         out_re, out_im);

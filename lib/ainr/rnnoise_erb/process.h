@@ -24,7 +24,7 @@ extern "C" {
 /* Feature tag: keep identical to config.ini [feature] and train.py's checkpoint validation. */
 #define RNNOISE_FEATURE_VERSION          "log_erb_dfn_mean_cplx_unit_0_4k_v8"
 
-#define RNNOISE_PREPOST_LAYOUT_VERSION   2
+#define RNNOISE_PREPOST_LAYOUT_VERSION   2   /* in the pool hash only */
 #define RNNOISE_MODEL_IO_LAYOUT_VERSION  1
 #define RNNOISE_MODEL_INPUT_FRAMES       3   /* temporal kernel of the graph's input convolution */
 #define RNNOISE_MEM_REQ_VERSION          1u
@@ -88,7 +88,7 @@ enum {
     RNNOISE_GRID_ERR_SPEC_MAX_HZ = -7,   /* needs spec_max_hz in (0, sample_rate / 2] */
     RNNOISE_GRID_ERR_ERB_NORM = -8,      /* needs tau, scale finite > 0; starts finite; alpha in (0, 1) */
     RNNOISE_GRID_ERR_SPEC_NORM = -9,     /* needs tau, starts, eps finite > 0; alpha in (0, 1) */
-    RNNOISE_GRID_ERR_INCONSISTENT = -10  /* validate only: a derived field differs from make's */
+    RNNOISE_GRID_ERR_INCONSISTENT = -10  /* internal validation: a derived field differs from make's */
 };
 
 /* Derive and validate a grid: RNNOISE_GRID_OK (written) or the first failing status (untouched). */
@@ -98,11 +98,10 @@ typedef struct RNNoiseConfig {
     RNNoiseGrid  grid;      /* rnnoise_grid_make(); copied at init */
     const float *erb_fwd;   /* required, borrowed; train.py mode 0, bin-major [n_bins][n_bands] */
     const float *erb_inv;   /* required, borrowed; train.py mode 1, band-major [n_bands][n_bins] */
-    /* Optional registration of the application's recurrent state (borrowed; element counts):
-     * init and reset zero it, every rnnoise_frame_finish() finite-checks it whole. The graph
-     * binds each h*_in and h*_out to one buffer and reads every state input before writing any
-     * state output. A board whose accelerator owns the state registers nothing. All three
-     * pairs or none (a pointer with count 0 is refused); not part of the pool size or hash. */
+    /* Optional registration of the recurrent state (borrowed; element counts): zeroed at init and reset,
+     * finite-checked whole by every rnnoise_frame_finish(). Each h*_in and h*_out is bound to one buffer
+     * (read every state input before writing any state output). All three pairs or none (a pointer
+     * with count 0 is refused); not part of the pool size or hash. */
     float       *h1;
     size_t       h1_elements;
     float       *h2;
@@ -120,8 +119,8 @@ typedef struct RNNoiseMemReq {
     uint64_t bytes;
 } RNNoiseMemReq;
 
-/* The pool's header. Its arrays are carved from the pool; the ERB matrices and the
- * registered tensors are borrowed, never created or released here. */
+/* The pool's header; its arrays are carved from the pool. The ERB matrices and the registered
+ * tensors are borrowed, never created or released here. */
 typedef struct RNNoiseState {
     RNNoiseGrid  grid;
 
@@ -177,24 +176,23 @@ RNNoiseState *rnnoise_init_ex(void *pool, size_t bytes, const RNNoiseConfig *cfg
 void rnnoise_reset(RNNoiseState *st);
 
 /* Generation of the recurrent state: 1 after init, plus one per reset and per refused
- * rnnoise_frame_finish(), modulo 2^32; 0 for NULL. When it changes the application refills
- * the state the library does not hold: unregistered accelerator buffers with zeros, a
- * fixed-point copy with quantized zeros. */
+ * rnnoise_frame_finish(), modulo 2^32; 0 for NULL. When it changes the application refills the
+ * state the library does not hold (accelerator buffers with zeros, a fixed-point copy with quantized zeros). */
 unsigned int rnnoise_state_generation(const RNNoiseState *st);
 
-/* Dual-branch features (libDF band_mean_norm_erb / band_unit_norm, no clamps) of one
- * normalized spectrum (n_bins floats each; rfft of the sqrt-Hann block x grid.stft_scale).
- * out_erb [3][n_bands] and out_spec [3][2][spec_bins] (real plane, then imaginary, per
- * frame) hold the last 3 frames, oldest first. Returns 1 when available (3 frames), 0
- * otherwise (outputs unwritten), -1 on a NULL argument. A non-finite power reaches every band. */
+/* Dual-branch features (libDF band_mean_norm_erb / band_unit_norm, no clamps) of one normalized spectrum
+ * (n_bins floats each; rfft of the sqrt-Hann block x grid.stft_scale). out_erb [3][n_bands] and out_spec
+ * [3][2][spec_bins] (real plane, then imaginary, per frame) hold the last 3 frames, oldest first. Returns 1
+ * when available (3 frames), 0 otherwise (outputs unwritten), -1 on a NULL argument. A non-finite power
+ * reaches every band. */
 int rnnoise_compute_features(RNNoiseState *st,
                              const float *spec_re, const float *spec_im,
                              float *out_erb, float *out_spec);
 
-/* Close this frame's accelerator call: band_gains and the registered state must be all finite.
- * Otherwise the registered tensors are zeroed, the state generation advances and -1 is returned
- * (use unit gains). Returns 0 when finite, -1 on a NULL argument (nothing changed) or a refusal.
- * NaN-fill band_gains first to detect an unwritten output; a finite partial write is not detectable. */
+/* Close this frame's accelerator call: band_gains and the registered state must be all finite, else the
+ * registered tensors are zeroed, the generation advances and -1 is returned (use unit gains); -1 also on
+ * a NULL argument (nothing changed). Returns 0 when finite. NaN-fill band_gains first to detect an
+ * unwritten output; a finite partial write is not detectable. */
 int rnnoise_frame_finish(RNNoiseState *st, const float *band_gains);
 
 /* band_gains[b] = lim + gain[b]*(1-lim), lim = 10^(-atten_lim_db/20) (inference.py's
@@ -203,14 +201,14 @@ int rnnoise_frame_finish(RNNoiseState *st, const float *band_gains);
 int rnnoise_apply_atten_lim(const RNNoiseState *st, float *band_gains,
                             float atten_lim_db);
 
-/* Expand band gains to bin gains through the mode 1 inverse matrix (partition of unity:
- * gains = 1 gives bin_gains = 1). Returns 0, or -1 on a NULL argument. */
+/* Expand band gains to bin gains through the mode 1 inverse matrix (gains = 1 gives bin_gains = 1).
+ * Returns 0, or -1 on a NULL argument. */
 int rnnoise_expand_gains(const RNNoiseState *st, const float *band_gains,
                          float *bin_gains);
 
-/* spec[k] *= bin_gains[k] * grid.stft_unscale, in place: the gain and the x sqrt(n_fft) of
- * torch.istft(normalized=True) in one product, so the AcIstft must not scale again.
- * Returns 0, or -1 on a NULL argument (spectra untouched). */
+/* spec[k] *= bin_gains[k] * grid.stft_unscale, in place: the gain and torch.istft(normalized=True)'s
+ * x sqrt(n_fft) in one product, so the AcIstft must not scale again. Returns 0, or -1 on a NULL
+ * argument (spectra untouched). */
 int rnnoise_apply_gains(const RNNoiseState *st, float *spec_re, float *spec_im,
                         const float *bin_gains);
 

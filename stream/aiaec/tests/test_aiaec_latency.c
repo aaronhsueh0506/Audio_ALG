@@ -1,14 +1,11 @@
 /* The latency of the PCM family, for one model (-DAIAEC_TEST_MODEL_ID): the output trails the input by one model hop,
- * whatever N and the model. DeepVQE-S against an identity accelerator (every block's output is the input delayed by one hop);
- * Align-ULCNet fail-open (the previous block's residual); and a 16000-count pulse at the last real input sample, which
- * comes back one model hop later through the test's own all-zero drain block, in the PCM family and in _freq around an
- * external analyser and ISTFT. */
+ * whatever N. DeepVQE-S against an identity accelerator; Align-ULCNet fail-open (the previous block's residual); and a
+ * 16000-count pulse at the last real input sample, which comes back one model hop later through the test's all-zero drain
+ * block, in the PCM family and in _freq around an external analyser and ISTFT. */
 
 #include "aiaec_test_fixture.h"
 
-/* ---------------------------------------------------------------------------------------------
- * tail
- * ------------------------------------------------------------------------------------------- */
+/* ---- tail ---- */
 #define PULSE 16000
 
 #define BLOCKS_REAL 4
@@ -132,10 +129,8 @@ static int test_tail(int fft, int n) {
 }
 
 #if MODEL_E2E
-/* The latency (one model hop, whatever N) against an IDENTITY accelerator: CCM taps
- * forced to the (delay 0, centre frequency tap) coefficient 1+0j, so the only reason input and
- * output can differ is the pure sample shift being measured. Every block's output must equal the
- * input delayed by one model hop. */
+/* The latency (one model hop, whatever N) against an identity accelerator (CCM taps 1+0j at delay 0, centre frequency):
+ * every block's output equals the input delayed by one model hop. */
 static int test_trim(int sr, int n, int fft) {
     AiaecConfig cfg = make_cfg_sr(sr, fft, n);
     void *pool = NULL;
@@ -169,8 +164,7 @@ static int test_trim(int sr, int n, int fft) {
 #endif
 
 #if MODEL_HYBRID
-/* Fail-OPEN identity: a non-OK status every hop, so pcm_out must equal the previous hop's
- * residual_in (int16, saturated). */
+/* Fail-open: a non-OK status every hop, so pcm_out equals the previous hop's residual_in (int16, saturated). */
 static int test_trim_align(void) {
     AiaecConfig cfg = make_cfg(256, 1);
     void *pool = NULL;

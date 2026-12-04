@@ -1,12 +1,9 @@
-/* Host coverage for aiaec_preprocess() / aiaec_postprocess() through the real public API,
- * end to end, for one model. The Makefile compiles this file once per model (-DAIAEC_TEST_MODEL_ID=..., the id the
-   configs carry); the model and graph tables are test_aiaec_model_id.c, batching, latency, pool gates and the state generation
- * have their own files.
- *
- *   DeepVQE-S (N=1 at 16k/256, N=1 and N=4 at 16k/512, N=1 and N=2 at 48k/1024): the block path against the
- *     deepvqe_stream entries driven directly, bit-exact PCM and identical accelerator-side tensors.
- *   Align-ULCNet (N=1): normal, realignment-bypass and forced-failure hops against ulcnet_stream_*
- *     driven directly.
+/* Host coverage of aiaec_preprocess() / aiaec_postprocess() through the public API, for one model
+ * (-DAIAEC_TEST_MODEL_ID; compiled once per model). Model and graph tables, batching, latency, pool gates and the state
+ * generation have their own files.
+ *   DeepVQE-S (16k/256 N=1, 16k/512 N=1 and 4, 48k/1024 N=1 and 2): the block path against deepvqe_stream driven
+ *     directly, bit-exact PCM and identical accelerator-side tensors.
+ *   Align-ULCNet (N=1): normal, realignment-bypass and forced-failure hops against ulcnet_stream_* driven directly.
  *   Both: live work-view shapes, kind/size rejection before any state write, reset. */
 
 #include <math.h>
@@ -18,10 +15,8 @@
 #include "aiaec_test_fixture.h"
 
 #if MODEL_E2E
-/* The block path against the deepvqe_stream entries driven directly: PCM bit for bit, and
- * the tensors the accelerator sees (element counts, input spectra) identical. The 8x
- * amplitude keeps the compare above the int16 rounding threshold, where an earlier cold-start bug
- * passed with zero mismatches. */
+/* The block path against the deepvqe_stream entries driven directly: PCM bit for bit and identical accelerator tensors
+ * (element counts, input spectra). The 8x amplitude keeps the compare above the int16 rounding threshold. */
 static int test_deepvqe_block_vs_stream(int sr, int n, int fft) {
     AiaecConfig cfg = make_cfg_sr(sr, fft, n);
     void *pool = NULL;
@@ -175,9 +170,8 @@ static int test_align_block(void) {
             CHECK(0, "align hop %d: block path differs from ulcnet_stream_* driven directly", i);
             bad = 1;
         }
-        /* Fail-OPEN: a forced failure on an ordinary submit hop still passes the residual through.
-         * A realignment bypass hop is not the place to assert non-silence: the reprime hop coincides
-         * with the reset, so its first synthesis half is history that does not exist yet. */
+        /* Fail-open: a forced failure on an ordinary submit hop still passes the residual through. Non-silence is not
+         * asserted on a realignment bypass hop: its first synthesis half is history that does not exist yet. */
         if (hops[i].force_fail) {
             all_zero = 1;
             for (k = 0; k < hop; ++k) if (pcm_blk[k] != 0) { all_zero = 0; break; }
@@ -249,8 +243,8 @@ static int test_work_views(void) {
     return 0;
 }
 
-/* Kind / size / event-count mismatches are rejected before any state write: by return code, by
- * state_generation staying put, and by a correct call on the same ctx still working. */
+/* Kind / size / event-count mismatches are rejected before any state write: return code, state_generation unchanged, and
+ * a correct call on the same ctx still works. */
 static int test_mismatch(void) {
     AiaecConfig cfg = make_cfg(256, 1);
     AiaecInput input;

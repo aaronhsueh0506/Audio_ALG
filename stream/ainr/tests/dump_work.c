@@ -1,20 +1,16 @@
-/* Prints, for one {sr, fft, hop_in} of the model AINR_TEST_MODEL_ID selects (AINR_MODEL_ID_*), the model's grid
- * lookaheads, ainr_get_graph_info()'s status and the StreamWork views of the first block with a job (the blocks
- * before it, which carry no job on a grid with a mask lookahead, are closed unrun), one line per fact,
- * for the Python pins to compare against the exporter. Built per model by `make work-dumper`.
- *
+/* Prints, for one {sr, fft, hop_in} of the model AINR_TEST_MODEL_ID selects (`make work-dumper`), the grid lookaheads,
+ * ainr_get_graph_info()'s status and the StreamWork views of the first block with a job (earlier blocks carry no job
+ * and are closed unrun), one line per fact, for the Python pins to compare against the exporter.
  *   dump_work <sr> <fft> <hop_in> [family]        family 0 PCM (default), 1 _freq
- *     rc <int>                                    status of ainr_get_mem_size*() / ainr_init*() / the
- *                                                 preprocess calls (a refused config, AINR_ERR_NO_GRAPH among
- *                                                 them, prints this line only)
- *     info queue <int>                            dfn2_prepost_latency_frames() of the grid; equal to
+ *     rc <int>                                    status of ainr_get_mem_size*() / ainr_init*() / the preprocess calls
+ *                                                 (a refused config, AINR_ERR_NO_GRAPH included, prints this line only)
+ *     info queue <int>                            dfn2_prepost_latency_frames() of the grid; equals
  *                                                 AinrGraphInfo.queue_frames (else exit 3)
  *     info mask_lookahead <int>                   the grid's mask_lookahead
  *     work action <int> inputs <int> outputs <int>  StreamWork action / input_count / output_count
  *     in <i> <b> <c> <h> <w> <elements>           StreamWork.inputs[i], signal inputs only
  *     out <i> <b> <c> <h> <w> <elements>          StreamWork.outputs[i], heads only
- *
- * The recurrent state is the accelerator's and is not in the work. N and hop_in are the arguments. */
+ * The recurrent state is the accelerator's and not in the work; N and hop_in are the arguments. */
 
 #include <stdint.h>
 #include <stdio.h>

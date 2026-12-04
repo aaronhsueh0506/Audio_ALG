@@ -1,22 +1,11 @@
-/* Non-finite input to the AIAEC entries, for one model (-DAIAEC_TEST_MODEL_ID, the id its configs carry); compiled once
- * per model.
- *
- *   limit    +-FLT_MAX in every plane of the _freq family (both models), and +-2^112 (PCM_LIMIT_BITS) in the
- *            Align-ULCNet residual and far of the PCM family, with each sign, an alternating sign, sign patterns that
- *            peak the DC, mid and Nyquist bins, and one plane at a time: the entry accepts it, every tensor handed to
- *            the accelerator is finite, and the block closed with the stand-in head (DeepVQE-S identity taps,
- *            Align-ULCNet a fixed mask) is finite. A spectrum bin therefore needs no bound beyond finite; the float
- *            PCM input of Align-ULCNet does: its own analysis overflows from 2^120 up, so a sample beyond
- *            PCM_LIMIT_BITS (the next float up, FLT_MAX) is refused like a NaN.
- *   refusal  NaN, +Inf and -Inf at the first and at the last element of every input plane: the entry returns
- *            AIAEC_ERR_NONFINITE_INPUT before any state change. No block is open (postprocess is a sequence error),
- *            the generation is unchanged, and a run that was offered the bad block in between equals, bit for bit,
- *            a twin that never saw it: the tensors handed out, the state generation and every output.
- *   overflow DeepVQE-S _freq: a mic spectrum near FLT_MAX is accepted and finite taps overflow the CCM sum; the block
- *            closes with zero spectra (never an Inf), the generation moves by one, and the next block equals a fresh
- *            instance's first block.
- *   order    a wrong kind, a wrong size or a NULL plane is reported as such even when the planes also hold NaN.
- *   mixed    a bad input offered while a block is open is a sequence error and leaves that block intact. */
+/* Non-finite input to the AIAEC entries, for one model (-DAIAEC_TEST_MODEL_ID; compiled once per model).
+ *   limit    +-FLT_MAX in every _freq plane, and +-2^112 (PCM_LIMIT_BITS) in the Align-ULCNet float PCM residual and far: accepted,
+ *            every tensor handed to the accelerator and the closed block finite; a float PCM sample beyond 2^112 is refused like a NaN.
+ *   refusal  NaN, +Inf, -Inf at the first and last element of every input plane: AIAEC_ERR_NONFINITE_INPUT before any state
+ *            change, no block open, generation unchanged, the run equal to a twin that never saw the block.
+ *   overflow DeepVQE-S _freq: a mic spectrum near FLT_MAX is accepted, the CCM sum overflows, the block closes with zero spectra
+ *            and the generation moves by one. order: a wrong kind, size or NULL plane is reported as such even when the planes
+ *            hold NaN; a bad input while a block is open is a sequence error and leaves that block intact. */
 
 #include <float.h>
 #include <math.h>
@@ -164,9 +153,7 @@ static int work_finite(const StreamWork *w) {
     return 1;
 }
 
-/* ---------------------------------------------------------------------------------------------
- * limit
- * ------------------------------------------------------------------------------------------- */
+/* ---- limit ---- */
 typedef enum { PAT_POS_ALL, PAT_NEG_ALL, PAT_ALT, PAT_ONE_POS, PAT_ONE_NEG, PAT_COS_DC, PAT_COS_MID, PAT_COS_NYQ } Pattern;
 
 /* The largest accepted magnitude of the instance's input: FLT_MAX for spectra, 2^112 for Align-ULCNet float PCM. */
@@ -247,9 +234,7 @@ static int test_limit(void) {
 }
 
 #if MODEL_E2E
-/* ---------------------------------------------------------------------------------------------
- * overflow
- * ------------------------------------------------------------------------------------------- */
+/* ---- overflow ---- */
 static int test_overflow(void) {
     static Out out, fresh_out;
     int g, bad = 0;
@@ -292,9 +277,7 @@ static int test_overflow(void) {
 }
 #endif
 
-/* ---------------------------------------------------------------------------------------------
- * refusal
- * ------------------------------------------------------------------------------------------- */
+/* ---- refusal ---- */
 #define TRACE_BLOCKS 6
 #define BAD_AT 3
 
@@ -309,9 +292,8 @@ static void trace_add(Trace *t, const void *p, size_t n) {
     t->len += n;
 }
 
-/* Runs TRACE_BLOCKS clean blocks. With bad_plane >= 0 a corrupt block (value at index idx of that plane) is offered
- * before block BAD_AT and must be refused; it is never offered again. Appends, per clean block, the action, the
- * generation the work carries, the tensors handed to the accelerator and the output. */
+/* Runs TRACE_BLOCKS clean blocks; with bad_plane >= 0 a corrupt block (value at idx of that plane) is offered once before
+ * block BAD_AT and must be refused. Appends per clean block: action, work generation, accelerator tensors, output. */
 static int run_trace(int sr, int fft, int n, int fam, int bad_plane, int idx_last, float bad_value, Trace *t, const char *label) {
     static Out out;
     Inst x;
@@ -407,9 +389,7 @@ static int test_refusal(void) {
     return bad;
 }
 
-/* ---------------------------------------------------------------------------------------------
- * order and an open block
- * ------------------------------------------------------------------------------------------- */
+/* ---- order and an open block ---- */
 static int test_order(void) {
     static Out out;
     Inst x;

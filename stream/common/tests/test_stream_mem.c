@@ -14,9 +14,8 @@ static int16_t clip_s16(float v) {
     return out[0] == out[1] && out[0] == out[2] && out[0] == out[3] ? out[0] : (int16_t)12345;
 }
 
-/* stream_plane_within against the bit-pattern reference |x| <= limit over the limits the three streams use,
- * lengths around the vector widths and every special value at every position; a limit one ulp lower must change
- * an answer, so the comparison is able to fail. */
+/* stream_plane_within against the bit-pattern reference |x| <= limit over the limits the three streams use, lengths around
+ * the vector widths and every special value at every position; a limit one ulp lower must change an answer. */
 static int ref_within(const float *x, size_t n, uint32_t lim) {
     size_t k;
     for (k = 0; k < n; ++k) {

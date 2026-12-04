@@ -1,13 +1,10 @@
-/* N > 1 against N == 1 for DeepVQE-S (-DAIAEC_TEST_MODEL_ID, the id its configs carry): a batched block carries the same
- * delay (one hop of STFT / ISTFT framing) as an independent N == 1 stream fed the same per-hop PCM, so the two PCM streams are equal sample
- * for sample. Align-ULCNet's batching is test_aiaec_packet.c's. */
+/* N > 1 against N == 1 for DeepVQE-S (-DAIAEC_TEST_MODEL_ID): a batched block has the same one-hop framing delay as an
+ * independent N == 1 stream fed the same per-hop PCM, so the two PCM streams are equal sample for sample.
+ * Align-ULCNet's batching is test_aiaec_packet.c's. */
 
 #include "aiaec_test_fixture.h"
 
-/* N > 1 batching against an independent N=1 stream fed the same per-hop PCM: the batched side carries
- * the same delay (one hop of STFT/ISTFT framing), so the two PCM streams are equal sample for
- * sample. Block boundaries of the two do not line up, so one global concatenated buffer per side
- * is compared. */
+/* Block boundaries of the two sides do not line up, so one concatenated buffer per side is compared. */
 static int test_batching_vs_n1(int sr, int fft, int n) {
     AiaecConfig cfg = make_cfg_sr(sr, fft, n);
     void *pool = NULL;

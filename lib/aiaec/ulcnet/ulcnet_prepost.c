@@ -116,7 +116,7 @@ UlcnetPrepost *ulcnet_prepost_init(const UlcnetPrepostConfig *cfg, void *pool, s
     if (!pool || want == 0u || bytes < want) return NULL;
     if (((uintptr_t)pool % (uintptr_t)PP_ALIGN) != 0u) return NULL;
 
-    /* Zero the whole control region first so a poisoned pool initialises like a zeroed one. */
+    /* Zero the whole pool first, so a poisoned pool initialises like a zeroed one. */
     memset(pool, 0, want);
     p = (UlcnetPrepost *)pool;
     if (pp_layout(p, (unsigned char *)pool, &cfg->grid, &total) != 0) return NULL;

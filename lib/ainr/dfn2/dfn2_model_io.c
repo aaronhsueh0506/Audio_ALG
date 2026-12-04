@@ -125,14 +125,14 @@ int dfn2_model_io_descriptor_validate(const DFN2Grid *g, const DFN2ModelIoDescri
     return 0;
 }
 
-/* Slide a feature window by one frame, the newest in the last slot. `window` is [window_frames][n_erb] or
- * [2][window_frames][df_bins] (frame[2][df_bins]); window_frames is the grid's input_frames. */
+/* Slide a feature window by one frame, the newest in the last slot: `window` is [window_frames][n_erb]. */
 static void io_push_erb(float *window, const float *frame, int n_erb, int window_frames) {
     if (!window || !frame || n_erb <= 0 || window_frames <= 0) return;
     memmove(window, window + n_erb, (size_t)(window_frames - 1) * (size_t)n_erb * sizeof(float));
     memcpy(window + (size_t)(window_frames - 1) * (size_t)n_erb, frame, (size_t)n_erb * sizeof(float));
 }
 
+/* As io_push_erb for [2][window_frames][df_bins]; frame is [2][df_bins]. */
 static void io_push_spec(float *window, const float *frame, int df_bins, int window_frames) {
     if (!window || !frame || df_bins <= 0 || window_frames <= 0) return;
     for (int channel = 0; channel < 2; ++channel) {
@@ -149,8 +149,7 @@ int dfn2_model_io_push_features(DFN2ModelIoState *state, const float *erb, const
     if (!state || !erb || !spec || ready == 0u) return -1;
     io_push_erb(state->erb, erb, state->n_erb, state->input_frames);
     io_push_spec(state->spec, spec, state->df_bins, state->input_frames);
-    /* The count runs to ready_frames() and, after each complete call, steps back by N,
-     * so it stays at L + 1 .. L + N (N == 1) or 1 .. N (N > 1) once the first call is ready. */
+    /* Counts up to ready_frames(), then steps back by N after each complete call. */
     if (state->feature_frames_seen == ready)
         state->feature_frames_seen -= (unsigned int)state->frames_per_call;
     if (state->feature_frames_seen < ready)
