@@ -82,12 +82,13 @@ static int stream_layout(const UlcnetStreamConfig *cfg, unsigned char *base, Ulc
     AcStftConfig scfg;
     UlcnetPrepostConfig pcfg;
     size_t pp_bytes, fft_bytes, scratch_bytes, scratch_units;
-    size_t hop, plane;
+    size_t hop, n_bins, plane;
 
     if (!cfg || !out || !total || !cfg_valid(cfg)) return -1;
     memset(out, 0, sizeof(*out));
     hop = (size_t)cfg->grid.hop;
-    plane = (size_t)cfg->grid.frames_per_call * (size_t)cfg->grid.n_bins;
+    n_bins = (size_t)cfg->grid.n_bins;
+    plane = ck_mul_size((size_t)cfg->grid.frames_per_call, n_bins);
 
     if (stream_carve(base, &cursor, sizeof(UlcnetStream), &ptr) != 0) return -1;
     out->self = (UlcnetStream *)ptr;
@@ -111,7 +112,7 @@ static int stream_layout(const UlcnetStreamConfig *cfg, unsigned char *base, Ulc
         out->istft_mem = ptr;
     }
 
-    if (ulcnet_prepost_config_defaults(&pcfg, &cfg->grid) != 0) return -1;
+    if (ulcnet_prepost_config_defaults(&pcfg, &cfg->grid) != ULCNET_PREPOST_OK) return -1;
     pp_bytes = ulcnet_prepost_get_mem_size(&pcfg);
     if (pp_bytes == 0 || stream_carve(base, &cursor, pp_bytes, &ptr) != 0) return -1;
     out->prepost_mem = ptr;
@@ -122,7 +123,7 @@ static int stream_layout(const UlcnetStreamConfig *cfg, unsigned char *base, Ulc
     scratch_units = ck_add_size(ck_mul_size(2u, plane), ulcnet_prepost_frame_reset_elements(&cfg->grid));
     if (!cfg->freq_only) {
         scratch_units = ck_add_size(scratch_units,
-                                    ck_add_size(ck_add_size(ck_mul_size(2u, (size_t)cfg->grid.n_bins),
+                                    ck_add_size(ck_add_size(ck_mul_size(2u, n_bins),
                                                             ck_mul_size(2u, plane)), hop));
     }
     scratch_bytes = ck_mul_size(scratch_units, sizeof(float));
@@ -194,7 +195,7 @@ static UlcnetStream *finish_init(const UlcnetStreamConfig *cfg, const UlcnetStre
         if (!s->istft) return NULL;
     }
 
-    if (ulcnet_prepost_config_defaults(&pcfg, &cfg->grid) != 0) return NULL;
+    if (ulcnet_prepost_config_defaults(&pcfg, &cfg->grid) != ULCNET_PREPOST_OK) return NULL;
     s->prepost = ulcnet_prepost_init(&pcfg, layout->prepost_mem, layout->prepost_bytes);
     if (!s->prepost) return NULL;
 
@@ -286,24 +287,6 @@ static int begin_call(UlcnetStream *s, const UlcnetStreamEvent *events) {
     return 0;
 }
 
-/* Opens the call after its last pre_frame: the views of the job (SUBMIT), or a zeroed io for a bypass hop. */
-static int open_call(UlcnetStream *s, int bypass, UlcnetHopIO *io) {
-    s->pending = 1;
-    if (bypass) {
-        memset(io, 0, sizeof(*io));
-        io->action = STREAM_WORK_BYPASS;
-        return 1;
-    }
-    if (ulcnet_prepost_views(s->prepost, &io->inputs, &io->outputs) != 0) {
-        s->pending = 0;
-        return STREAM_ERR_CONTRACT;
-    }
-    io->action = STREAM_WORK_SUBMIT;
-    io->state_generation = ulcnet_prepost_state_generation(s->prepost);
-    s->open = 1;
-    return 1;
-}
-
 /* pre_frame of frame k: its error spectrum is in err_re / err_im, the far spectrum is fr / fi. */
 static int pre_frame(UlcnetStream *s, int k, const float *fr, const float *fi) {
     const size_t o = (size_t)k * (size_t)s->grid.n_bins;
@@ -311,26 +294,43 @@ static int pre_frame(UlcnetStream *s, int k, const float *fr, const float *fi) {
     return ulcnet_prepost_pre_frame(s->prepost, k, s->err_re + o, s->err_im + o, fr, fi, event) == ULCNET_PREPOST_OK;
 }
 
-/* Closes the call: out_re / out_im (N * n_bins each) get the enhanced frames of a good run, else the error spectrum of
+/* Opens the call after its last pre_frame: the views of the job (SUBMIT), or a zeroed io for a bypass hop. */
+static int open_call(UlcnetStream *s, int bypass, UlcnetHopIO *io) {
+    memset(io, 0, sizeof(*io));
+    if (bypass) {
+        io->action = STREAM_WORK_BYPASS;
+        s->pending = 1;
+        return 1;
+    }
+    if (ulcnet_prepost_views(s->prepost, &io->inputs, &io->outputs) != ULCNET_PREPOST_OK) return STREAM_ERR_CONTRACT;
+    io->action = STREAM_WORK_SUBMIT;
+    io->state_generation = ulcnet_prepost_state_generation(s->prepost);
+    s->open = 1;
+    s->pending = 1;
+    return 1;
+}
+
+/* Closes the call: re / im (N * n_bins each) get the enhanced frames of a good run, else the error spectrum of
  * every frame. Every post_frame completes before the caller emits anything, so a bad frame k turns all frames
  * identity with one restart. A bypass call has no job: its ai_rc is not read. */
-static void close_call(UlcnetStream *s, int ai_rc, float *out_re, float *out_im) {
-    const size_t nb = (size_t)s->grid.n_bins;
+static void close_call(UlcnetStream *s, int ai_rc, float *re, float *im) {
     const int n = s->grid.frames_per_call;
-    int ok = 0;
-    int k;
+    const size_t nb = (size_t)s->grid.n_bins;
+    int ok = 0, k;
 
+    s->pending = 0;
     if (s->open) {
+        s->open = 0;
         if (ai_rc == STREAM_RUN_OK) {
             if (ulcnet_prepost_validate_run(s->prepost) == ULCNET_PREPOST_OK) {
                 ok = 1;
                 for (k = 0; ok && k < n; ++k) {
                     const size_t o = (size_t)k * nb;
                     if (s->events && s->events[k]) {
-                        memcpy(out_re + o, s->err_re + o, nb * sizeof(float));
-                        memcpy(out_im + o, s->err_im + o, nb * sizeof(float));
+                        memcpy(re + o, s->err_re + o, nb * sizeof(float));
+                        memcpy(im + o, s->err_im + o, nb * sizeof(float));
                     } else {
-                        ok = ulcnet_prepost_post_frame(s->prepost, k, out_re + o, out_im + o) == ULCNET_PREPOST_OK;
+                        ok = ulcnet_prepost_post_frame(s->prepost, k, re + o, im + o) == ULCNET_PREPOST_OK;
                     }
                 }
                 if (!ok) ulcnet_prepost_zero_state(s->prepost);
@@ -343,11 +343,9 @@ static void close_call(UlcnetStream *s, int ai_rc, float *out_re, float *out_im)
         }
     }
     if (!ok) {
-        memcpy(out_re, s->err_re, (size_t)n * nb * sizeof(float));
-        memcpy(out_im, s->err_im, (size_t)n * nb * sizeof(float));
+        memcpy(re, s->err_re, (size_t)n * nb * sizeof(float));
+        memcpy(im, s->err_im, (size_t)n * nb * sizeof(float));
     }
-    s->open = 0;
-    s->pending = 0;
 }
 
 int ulcnet_stream_pre_process(UlcnetStream *s, const float *err_in, const float *far_in, const UlcnetStreamEvent *events,

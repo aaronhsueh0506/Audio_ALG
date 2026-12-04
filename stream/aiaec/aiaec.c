@@ -11,9 +11,9 @@
 
 #include "deepvqe_stream.h"
 #include "graph_io_deepvqe.h"
+#include "graph_io_ulcnet.h"
 #include "stream_mem.h"
 #include "ulcnet_stream.h"
-#include "graph_io_ulcnet.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -344,7 +344,8 @@ static void aiaec_block_fill_deepvqe(const DeepVqeGrid *grid, const DeepVqeHopIO
     const unsigned int nn = (unsigned int)grid->frames_per_call, bins = (unsigned int)grid->n_bins;
 
     memset(work, 0, sizeof(*work));
-    work->action = STREAM_WORK_SUBMIT;
+    work->action = hio->action;
+    if (hio->action != STREAM_WORK_SUBMIT) return;
     stream_set_in(&work->inputs[0], hio->inputs.mic, 1u, 2u, nn, bins);
     stream_set_in(&work->inputs[1], hio->inputs.far, 1u, 2u, nn, bins);
     work->input_count = 2;
@@ -362,8 +363,8 @@ static void aiaec_block_fill_ulcnet(const UlcnetGrid *grid, const UlcnetHopIO *h
     const unsigned int nn = (unsigned int)grid->frames_per_call, bins = (unsigned int)grid->n_bins;
 
     memset(work, 0, sizeof(*work));
-    if (hio->action == STREAM_WORK_BYPASS) return;
-    work->action = STREAM_WORK_SUBMIT;
+    work->action = hio->action;
+    if (hio->action != STREAM_WORK_SUBMIT) return;
     stream_set_in(&work->inputs[0], hio->inputs.error_mag, 1u, 1u, nn, bins);
     stream_set_in(&work->inputs[1], hio->inputs.far_mag, 1u, 1u, nn, bins);
     stream_set_in(&work->inputs[2], hio->inputs.error_cos, 1u, 1u, nn, bins);

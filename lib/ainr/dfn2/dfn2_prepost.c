@@ -218,22 +218,18 @@ int dfn2_prepost_views(DFN2Prepost *p, DFN2PrepostInputs *inputs, DFN2PrepostOut
 }
 
 int dfn2_prepost_validate_run(DFN2Prepost *p) {
-    int heads_finite;
-    int state_finite;
+    int ok;
     if (!p) return DFN2_PREPOST_ERR_ARG;
 
     /* The accelerator overwrote the recurrent state in place: a non-finite head or state element
      * zeroes both registered tensors and advances the state generation once. */
-    heads_finite = skn_all_within_f32(p->head_erb_mask, dfn2_prepost_erb_mask_elements(&p->grid),
-                                      DFN2_PREPOST_HEAD_LIMIT) &&
+    ok = skn_all_within_f32(p->head_erb_mask, dfn2_prepost_erb_mask_elements(&p->grid), DFN2_PREPOST_HEAD_LIMIT) &&
         skn_all_within_f32(p->head_coefs, dfn2_prepost_coefs_elements(&p->grid), DFN2_PREPOST_HEAD_LIMIT) &&
-        skn_all_finite_f32(p->head_alpha, dfn2_prepost_alpha_elements(&p->grid));   /* 0 elements pass */
-    state_finite = dfn2_model_io_validate_state(p->io) == 0;
-    if (!heads_finite || !state_finite) {
-        dfn2_model_io_zero_recurrent(p->io);
-        return DFN2_PREPOST_ERR_NONFINITE;
-    }
-    return DFN2_PREPOST_OK;
+        skn_all_finite_f32(p->head_alpha, dfn2_prepost_alpha_elements(&p->grid)) &&   /* 0 elements pass */
+        dfn2_model_io_validate_state(p->io) == 0;
+    if (ok) return DFN2_PREPOST_OK;
+    dfn2_prepost_zero_state(p);
+    return DFN2_PREPOST_ERR_NONFINITE;
 }
 
 /* The enhance stage for one frame: heads_valid 0 (clock below L) or the given heads. A NOT_READY return writes zeros to out. */

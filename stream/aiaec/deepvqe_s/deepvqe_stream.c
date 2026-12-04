@@ -107,7 +107,7 @@ static int stream_layout(const DeepVqeStreamConfig *cfg, unsigned char *base, De
         out->istft_mem = ptr;
     }
 
-    if (deepvqe_prepost_config_defaults(&pcfg, &cfg->grid) != 0) return -1;
+    if (deepvqe_prepost_config_defaults(&pcfg, &cfg->grid) != DEEPVQE_PREPOST_OK) return -1;
     pp_bytes = deepvqe_prepost_get_mem_size(&pcfg);
     if (pp_bytes == 0 || stream_carve(base, &cursor, pp_bytes, &ptr) != 0) return -1;
     out->prepost_mem = ptr;
@@ -193,7 +193,7 @@ static DeepVqeStream *finish_init(const DeepVqeStreamConfig *cfg, const DeepVqeS
         if (!s->istft) return NULL;
     }
 
-    if (deepvqe_prepost_config_defaults(&pcfg, &cfg->grid) != 0) return NULL;
+    if (deepvqe_prepost_config_defaults(&pcfg, &cfg->grid) != DEEPVQE_PREPOST_OK) return NULL;
     s->prepost = deepvqe_prepost_init(&pcfg, layout->prepost_mem, layout->prepost_bytes);
     if (!s->prepost) return NULL;
 
@@ -248,9 +248,16 @@ unsigned int deepvqe_stream_state_generation(const DeepVqeStream *s) {
     return s ? deepvqe_prepost_state_generation(s->prepost) : 0u;
 }
 
+/* Runs pre_frame on frame k: the mic spectrum sr / si (its slot of the call's staging) and the far spectrum fr / fi. */
+static int pre_frame(DeepVqeStream *s, int k, const float *fr, const float *fi) {
+    const size_t o = (size_t)k * (size_t)s->grid.n_bins;
+    return deepvqe_prepost_pre_frame(s->prepost, k, s->mic_re + o, s->mic_im + o, fr, fi) == DEEPVQE_PREPOST_OK;
+}
+
 /* Publishes the views after the last pre_frame of the call and opens it. */
 static int open_call(DeepVqeStream *s, DeepVqeHopIO *io) {
-    if (deepvqe_prepost_views(s->prepost, &io->inputs, &io->outputs) != 0) return STREAM_ERR_CONTRACT;
+    memset(io, 0, sizeof(*io));
+    if (deepvqe_prepost_views(s->prepost, &io->inputs, &io->outputs) != DEEPVQE_PREPOST_OK) return STREAM_ERR_CONTRACT;
     io->action = STREAM_WORK_SUBMIT;
     io->state_generation = deepvqe_prepost_state_generation(s->prepost);
     s->open = 1;
@@ -267,29 +274,25 @@ static void close_call(DeepVqeStream *s, int ai_rc, float *re, float *im) {
     const size_t nb = (size_t)s->grid.n_bins;
     int ok = 0, k;
 
-    s->open = 0;
     s->pending = 0;
-    if (ai_rc == STREAM_RUN_OK) {
-        if (deepvqe_prepost_validate_run(p) == DEEPVQE_PREPOST_OK) {
-            for (k = 0; k < n; ++k)
-                if (deepvqe_prepost_post_frame(p, k, s->mic_re + (size_t)k * nb, s->mic_im + (size_t)k * nb,
-                                               re + (size_t)k * nb, im + (size_t)k * nb) != DEEPVQE_PREPOST_OK) break;
-            ok = k == n;
-            if (!ok) deepvqe_prepost_zero_state(p);
+    if (s->open) {
+        s->open = 0;
+        if (ai_rc == STREAM_RUN_OK) {
+            if (deepvqe_prepost_validate_run(p) == DEEPVQE_PREPOST_OK) {
+                for (k = 0; k < n; ++k)
+                    if (deepvqe_prepost_post_frame(p, k, s->mic_re + (size_t)k * nb, s->mic_im + (size_t)k * nb,
+                                                   re + (size_t)k * nb, im + (size_t)k * nb) != DEEPVQE_PREPOST_OK) break;
+                ok = k == n;
+                if (!ok) deepvqe_prepost_zero_state(p);
+            }
+        } else if (ai_rc != STREAM_RUN_NOT_STARTED) {
+            deepvqe_prepost_zero_state(p);
         }
-    } else if (ai_rc != STREAM_RUN_NOT_STARTED) {
-        deepvqe_prepost_zero_state(p);
     }
     if (!ok) {
         memset(re, 0, (size_t)n * nb * sizeof(float));
         memset(im, 0, (size_t)n * nb * sizeof(float));
     }
-}
-
-/* Runs pre_frame on frame k: the mic spectrum sr / si (its slot of the call's staging) and the far spectrum fr / fi. */
-static int pre_frame(DeepVqeStream *s, int k, const float *fr, const float *fi) {
-    const size_t o = (size_t)k * (size_t)s->grid.n_bins;
-    return deepvqe_prepost_pre_frame(s->prepost, k, s->mic_re + o, s->mic_im + o, fr, fi) == DEEPVQE_PREPOST_OK;
 }
 
 int deepvqe_stream_pre_process(DeepVqeStream *s, const int16_t *mic_in, const int16_t *far_in, DeepVqeHopIO *io) {

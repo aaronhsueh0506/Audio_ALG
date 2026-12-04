@@ -16,7 +16,7 @@
 #define BRIDGE_ALIGN 16u
 #define B48_RATE AINR_BRIDGE_MODEL_RATE
 #define B48_FFT  AINR_BRIDGE_MODEL_FFT
-#define B48_HOP  512
+#define B48_HOP  (B48_FFT / 2)
 #define B48_BINS AINR_BRIDGE_MODEL_BINS
 /* Bit pattern of 2^68, the largest |bin| (audio scale) the bridge takes or hands out: the 2^63 bound of a model that
  * scales its spectra by 1/32. A non-finite bin compares above it. */

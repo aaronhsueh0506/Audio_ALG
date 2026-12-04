@@ -202,11 +202,11 @@ static int test_pool_gates(int sr, int fft, int n_erb, int n, uint64_t pcm_bytes
 
 int main(void) {
 #if AINR_TEST_MODEL_ID == AINR_MODEL_ID_LITE
-    g_fail += test_pool_gates(48000, 1024, 32, 1, 91632, 28224, "poolgates[lite 48k/1024 N=1]");
+    g_fail += test_pool_gates(48000, 1024, 32, 1, 91616, 28208, "poolgates[lite 48k/1024 N=1]");
 #else
-    g_fail += test_pool_gates(16000, 256, 24, 1, 63264, 46704, "poolgates[full 16k/256 N=1]");
-    g_fail += test_pool_gates(16000, 256, 24, 8, 111280, 94720, "poolgates[full 16k/256 N=8]");
-    g_fail += test_pool_gates(48000, 1024, 32, 1, 151904, 88496, "poolgates[full 48k/1024 N=1]");
+    g_fail += test_pool_gates(16000, 256, 24, 1, 63248, 46688, "poolgates[full 16k/256 N=1]");
+    g_fail += test_pool_gates(16000, 256, 24, 8, 111264, 94704, "poolgates[full 16k/256 N=8]");
+    g_fail += test_pool_gates(48000, 1024, 32, 1, 151888, 88480, "poolgates[full 48k/1024 N=1]");
 #endif
     return stream_test_summary("test_ainr_pool_gates", AINR_TEST_MODEL_TAG, NULL);
 }

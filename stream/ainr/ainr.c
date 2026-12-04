@@ -52,8 +52,6 @@ typedef enum AinrFamily { AINR_FAMILY_PCM = 0, AINR_FAMILY_FREQ = 1 } AinrFamily
 /* One context for both families (PCM, _freq): the public Ainr*Ctx types are one-member wrappers around
  * it. The _freq family's inner stream is freq_only. */
 typedef struct AinrCore {
-    int          model_id;
-    int          frames_per_call;
     DFN2Stream  *inner;
     DFN2Grid     grid;
     int          block_open;
@@ -207,8 +205,6 @@ static int ainr_core_init(const AinrConfig *cfg, AinrFamily family, void *pool, 
     lay.core->inner = dfn2_stream_init(&scfg, lay.inner_pool, (size_t)plan.inner.bytes, &plan.inner);
     if (!lay.core->inner) return AINR_ERR_ERB_TABLES;
 
-    lay.core->model_id = plan.model->model_id;
-    lay.core->frames_per_call = plan.frames_per_call;
     lay.core->grid = plan.grid;
     lay.core->block_open = 0;
     *core_out = lay.core;
@@ -286,45 +282,27 @@ unsigned int ainr_state_generation_freq(const AinrFreqCtx *ctx)
  * data pointers and element counts from the authoritative DFN2Prepost views.
  * ------------------------------------------------------------------------------------------- */
 
-/* The mask-only model's graph: erb and spec windows in, the band mask out. */
-static void ainr_block_fill_lite(const DFN2Grid *grid, const DFN2HopIO *hio, StreamWork *work)
+/* The block's work: the call's action, with the tensors on SUBMIT, else an all-zero work (generation 0). Every model's
+ * graph takes the erb and spec windows and gives the band mask; the full models add the deep-filter heads. */
+static void ainr_block_fill(const DFN2Grid *grid, const DFN2HopIO *hio, StreamWork *work)
 {
-    stream_set_in(&work->inputs[0], hio->inputs.erb, 1u, 1u, (unsigned int)grid->input_frames, (unsigned int)grid->n_erb);
-    stream_set_in(&work->inputs[1], hio->inputs.spec, 1u, 2u, (unsigned int)grid->input_frames, (unsigned int)grid->df_bins);
-    work->input_count = 2;
-    stream_set_out(&work->outputs[0], hio->outputs.erb_mask, 1u, 1u, (unsigned int)grid->frames_per_call,
-                   (unsigned int)grid->n_erb);
-    work->output_count = 1;
-}
+    const unsigned int nn = (unsigned int)grid->frames_per_call, bins = (unsigned int)grid->df_bins;
+    const unsigned int erb = (unsigned int)grid->n_erb, win = (unsigned int)grid->input_frames;
 
-/* The full models' graph: the mask-only graph's tensors plus the deep-filter heads. */
-static void ainr_block_fill_full(const DFN2Grid *grid, const DFN2HopIO *hio, StreamWork *work)
-{
-    ainr_block_fill_lite(grid, hio, work);
-    /* (B, T, df_bins, df_order * 2) of the exported graph, innermost first. */
-    stream_set_out(&work->outputs[1], hio->outputs.coefs, 1u, (unsigned int)grid->frames_per_call,
-                   (unsigned int)grid->df_bins, (unsigned int)grid->df_order * 2u);
-    /* (B, T, 1) of the exported graph. */
-    stream_set_out(&work->outputs[2], hio->outputs.alpha, 1u, 1u, (unsigned int)grid->frames_per_call, 1u);
-    work->output_count = 3;
-}
-
-/* The block's work: the call's action, with the tensors on SUBMIT, else an all-zero work (generation 0). */
-static void ainr_block_fill(const AinrCore *c, const DFN2HopIO *hio, StreamWork *work)
-{
     memset(work, 0, sizeof(*work));
     work->action = hio->action;
     if (hio->action != STREAM_WORK_SUBMIT) return;
-    switch (c->model_id) {
-    case AINR_MODEL_ID_FULL:
-    case AINR_MODEL_ID_FULL_L0:
-        ainr_block_fill_full(&c->grid, hio, work);
-        break;
-    case AINR_MODEL_ID_LITE:
-        ainr_block_fill_lite(&c->grid, hio, work);
-        break;
-    default:
-        return;
+    stream_set_in(&work->inputs[0], hio->inputs.erb, 1u, 1u, win, erb);
+    stream_set_in(&work->inputs[1], hio->inputs.spec, 1u, 2u, win, bins);
+    work->input_count = 2;
+    stream_set_out(&work->outputs[0], hio->outputs.erb_mask, 1u, 1u, nn, erb);
+    work->output_count = 1;
+    if (!grid->mask_only) {
+        /* (B, T, df_bins, df_order * 2) of the exported graph, innermost first. */
+        stream_set_out(&work->outputs[1], hio->outputs.coefs, 1u, nn, bins, (unsigned int)grid->df_order * 2u);
+        /* (B, T, 1) of the exported graph. */
+        stream_set_out(&work->outputs[2], hio->outputs.alpha, 1u, 1u, nn, 1u);
+        work->output_count = 3;
     }
     work->state_generation = hio->state_generation;
 }
@@ -349,7 +327,7 @@ static int ainr_prepare_work(AinrCore *c, const int16_t *pcm_in, const float *co
     if (rc == STREAM_ERR_RANGE) return AINR_ERR_NONFINITE_INPUT;
     if (rc != 1) return AINR_ERR_SEQUENCE;
 
-    ainr_block_fill(c, &hio, work);
+    ainr_block_fill(&c->grid, &hio, work);
     c->block_open = 1;
     return AINR_OK;
 }

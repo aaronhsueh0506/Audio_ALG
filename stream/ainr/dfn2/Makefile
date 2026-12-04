@@ -46,7 +46,7 @@ test-lookahead-blocks: tests/lookahead_blocks.c $(TEST_DEPS) | _cfg_guard
 test-erb-partition: tests/erb_partition.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,erb_partition,,,)
 
-test: test-check-erb-file verify-vs-oracle test-freq-entries test-freq-only test-lifecycle test-pool-size test-packet-equiv \
+test: verify-vs-oracle test-freq-entries test-freq-only test-lifecycle test-check-erb-file test-pool-size test-packet-equiv \
 	test-lookahead-blocks test-erb-partition check-header-cxx
 
 # check-header-cxx: a C++ consumer of the DFN2 headers (tests/cxx_consumer.cpp) must reference no mangled symbol;

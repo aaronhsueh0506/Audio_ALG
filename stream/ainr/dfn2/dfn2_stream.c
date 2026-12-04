@@ -107,10 +107,14 @@ static int stream_layout(const DFN2StreamConfig *cfg, unsigned char *base, DFN2S
     void *ptr;
     AcStftConfig scfg;
     DFN2PrepostConfig pcfg;
-    size_t pp_bytes, fft_bytes, stft_bytes, istft_bytes, plane_bytes, hop_bytes;
+    size_t pp_bytes, fft_bytes, plane_bytes, hop_bytes;
+    size_t hop, n_bins, plane;
 
     if (!cfg || !out || !total || !cfg_valid(cfg)) return -1;
     memset(out, 0, sizeof(*out));
+    hop = (size_t)cfg->grid.hop;
+    n_bins = (size_t)cfg->grid.n_bins;
+    plane = ck_mul_size((size_t)cfg->grid.frames_per_call, n_bins);
 
     if (stream_carve(base, &cursor, sizeof(DFN2Stream), &ptr) != 0) return -1;
     out->self = (DFN2Stream *)ptr;
@@ -127,29 +131,27 @@ static int stream_layout(const DFN2StreamConfig *cfg, unsigned char *base, DFN2S
         out->fft_mem = ptr;
 
         stft_config(&scfg, cfg->grid.n_fft, NULL);
-        stft_bytes = stream_borrowed_fft_size(ac_stft_get_mem_size(&scfg), cfg->grid.n_fft);
-        if (stft_bytes == 0 || stream_carve(base, &cursor, stft_bytes, &ptr) != 0) return -1;
-        out->stft_mem = ptr;
-        out->stft_bytes = stft_bytes;
+        out->stft_bytes = stream_borrowed_fft_size(ac_stft_get_mem_size(&scfg), cfg->grid.n_fft);
+        out->istft_bytes = stream_borrowed_fft_size(ac_istft_get_mem_size(&scfg), cfg->grid.n_fft);
+        if (out->stft_bytes == 0 || out->istft_bytes == 0) return -1;
 
-        istft_bytes = stream_borrowed_fft_size(ac_istft_get_mem_size(&scfg), cfg->grid.n_fft);
-        if (istft_bytes == 0 || stream_carve(base, &cursor, istft_bytes, &ptr) != 0) return -1;
+        if (stream_carve(base, &cursor, out->stft_bytes, &ptr) != 0) return -1;
+        out->stft_mem = ptr;
+        if (stream_carve(base, &cursor, out->istft_bytes, &ptr) != 0) return -1;
         out->istft_mem = ptr;
-        out->istft_bytes = istft_bytes;
     }
 
-    if (dfn2_prepost_config_defaults(&pcfg, &cfg->grid) != 0) return -1;
+    if (dfn2_prepost_config_defaults(&pcfg, &cfg->grid) != DFN2_PREPOST_OK) return -1;
     pcfg.atten_lim_db = cfg->atten_lim_db;
     pcfg.erb_fwd = &SIZING_ERB_DUMMY;
     pcfg.erb_inv = &SIZING_ERB_DUMMY;
     pp_bytes = dfn2_prepost_get_mem_size(&pcfg);
-    if (pp_bytes == 0u || stream_carve(base, &cursor, pp_bytes, &ptr) != 0) return -1;
+    if (pp_bytes == 0 || stream_carve(base, &cursor, pp_bytes, &ptr) != 0) return -1;
     out->prepost_mem = ptr;
     out->prepost_bytes = pp_bytes;
 
-    plane_bytes = ck_mul_size(ck_mul_size((size_t)cfg->grid.frames_per_call, (size_t)cfg->grid.n_bins), sizeof(float));
-    if (MEM_SIZE_INVALID(plane_bytes)) return -1;
-    if (stream_carve(base, &cursor, plane_bytes, &ptr) != 0) return -1;
+    plane_bytes = ck_mul_size(plane, sizeof(float));
+    if (MEM_SIZE_INVALID(plane_bytes) || stream_carve(base, &cursor, plane_bytes, &ptr) != 0) return -1;
     out->spec_re_mem = ptr;
     if (stream_carve(base, &cursor, plane_bytes, &ptr) != 0) return -1;
     out->spec_im_mem = ptr;
@@ -159,7 +161,7 @@ static int stream_layout(const DFN2StreamConfig *cfg, unsigned char *base, DFN2S
     out->work_im_mem = ptr;
 
     if (!cfg->freq_only) {
-        hop_bytes = ck_mul_size(2u, ck_mul_size((size_t)cfg->grid.hop, sizeof(float)));
+        hop_bytes = ck_mul_size(2u, ck_mul_size(hop, sizeof(float)));
         if (MEM_SIZE_INVALID(hop_bytes) || stream_carve(base, &cursor, hop_bytes, &ptr) != 0) return -1;
         out->hop_mem = ptr;
     }
@@ -225,9 +227,6 @@ static DFN2Stream *finish_init(const DFN2StreamConfig *cfg, const DFN2StreamLayo
     if (!dfn2_erb_tables_valid(&cfg->grid, cfg->erb_fwd, cfg->erb_inv)) return NULL;
 
     s->grid = cfg->grid;
-    s->open = 0;
-    s->pending = 0;
-    s->valid_frames = 0;
     s->scale = dfn2_stft_scale(cfg->grid.n_fft);
     s->unscale = dfn2_stft_unscale(cfg->grid.n_fft);
 
@@ -253,7 +252,7 @@ static DFN2Stream *finish_init(const DFN2StreamConfig *cfg, const DFN2StreamLayo
         s->hop_out = s->hop_in + cfg->grid.hop;
     }
 
-    if (dfn2_prepost_config_defaults(&pcfg, &cfg->grid) != 0) return NULL;
+    if (dfn2_prepost_config_defaults(&pcfg, &cfg->grid) != DFN2_PREPOST_OK) return NULL;
     pcfg.atten_lim_db = cfg->atten_lim_db;
     pcfg.erb_fwd = cfg->erb_fwd;
     pcfg.erb_inv = cfg->erb_inv;
@@ -302,7 +301,7 @@ unsigned int dfn2_stream_state_generation(const DFN2Stream *s) {
 
 int dfn2_stream_set_atten_lim(DFN2Stream *s, float atten_lim_db) {
     if (!s || s->pending) return -1;   /* between calls: a hop without a job has no open frame, pending covers it */
-    return dfn2_prepost_set_atten_lim(s->prepost, atten_lim_db) != 0 ? -1 : 0;
+    return dfn2_prepost_set_atten_lim(s->prepost, atten_lim_db) != DFN2_PREPOST_OK ? -1 : 0;
 }
 
 int dfn2_stream_valid_frames(const DFN2Stream *s) {
@@ -314,17 +313,17 @@ int dfn2_stream_valid_frames(const DFN2Stream *s) {
 static int open_call(DFN2Stream *s, const float *est_re, const float *est_im, DFN2HopIO *io) {
     const int n = s->grid.frames_per_call;
     const size_t nb = (size_t)s->grid.n_bins;
-    int k, ready = 0;
+    int k, ready = DFN2_PREPOST_NOT_READY;
 
     memset(io, 0, sizeof(*io));
     for (k = 0; k < n; ++k) {
         ready = dfn2_prepost_pre_frame(s->prepost, est_re + (size_t)k * nb, est_im + (size_t)k * nb);
-        if (ready < 0) return STREAM_ERR_CONTRACT;
+        if (ready == DFN2_PREPOST_ERR_ARG) return STREAM_ERR_CONTRACT;
     }
-    if (n > 1 && ready != 1) return STREAM_ERR_CONTRACT;
+    if (n > 1 && ready != DFN2_PREPOST_READY) return STREAM_ERR_CONTRACT;
     io->action = STREAM_WORK_BYPASS;
-    if (ready == 1) {
-        if (dfn2_prepost_views(s->prepost, &io->inputs, &io->outputs) != 0) return STREAM_ERR_CONTRACT;
+    if (ready == DFN2_PREPOST_READY) {
+        if (dfn2_prepost_views(s->prepost, &io->inputs, &io->outputs) != DFN2_PREPOST_OK) return STREAM_ERR_CONTRACT;
         io->action = STREAM_WORK_SUBMIT;
         io->state_generation = dfn2_prepost_state_generation(s->prepost);
         s->open = 1;
@@ -337,22 +336,26 @@ static int open_call(DFN2Stream *s, const float *est_re, const float *est_im, DF
  * committed, else the identity (a refused run has already zeroed the state and advanced the generation once; a BYPASS
  * call has no job and ignores ai_rc). Sets valid_frames. */
 static int close_call(DFN2Stream *s, int ai_rc, float *re, float *im) {
+    const int n = s->grid.frames_per_call;
     const size_t nb = (size_t)s->grid.n_bins;
-    int commit = 0, k, valid = 0;
+    int ok = 0, k, valid = 0;
 
     s->pending = 0;
     if (s->open) {
-        if (ai_rc == STREAM_RUN_OK) commit = dfn2_prepost_validate_run(s->prepost) == 0;
-        else if (ai_rc != STREAM_RUN_NOT_STARTED) dfn2_prepost_zero_state(s->prepost);
         s->open = 0;
+        if (ai_rc == STREAM_RUN_OK) {
+            ok = dfn2_prepost_validate_run(s->prepost) == DFN2_PREPOST_OK;
+        } else if (ai_rc != STREAM_RUN_NOT_STARTED) {
+            dfn2_prepost_zero_state(s->prepost);
+        }
     }
     s->valid_frames = 0;
-    for (k = 0; k < s->grid.frames_per_call; ++k) {
+    for (k = 0; k < n; ++k) {
         const size_t off = (size_t)k * nb;
-        const int r = commit ? dfn2_prepost_post_frame(s->prepost, k, s->spec_re + off, s->spec_im + off, re + off, im + off)
-                             : dfn2_prepost_post_frame_identity(s->prepost, s->spec_re + off, s->spec_im + off,
-                                                                re + off, im + off);
-        if (r < 0) return STREAM_ERR_CONTRACT;
+        const int r = ok ? dfn2_prepost_post_frame(s->prepost, k, s->spec_re + off, s->spec_im + off, re + off, im + off)
+                         : dfn2_prepost_post_frame_identity(s->prepost, s->spec_re + off, s->spec_im + off,
+                                                            re + off, im + off);
+        if (r == DFN2_PREPOST_ERR_ARG) return STREAM_ERR_CONTRACT;
         valid += r;
     }
     s->valid_frames = valid;
