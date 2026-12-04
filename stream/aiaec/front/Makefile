@@ -52,8 +52,9 @@ test-front-block: $(TEST_DEPS) tests/test_front_block.c
 	$(call BUILD_RUN,test_front_block)
 
 # test_front_block at 48 kHz / fft 1024 (hop 512), N = 1 and N = 2; the scene delay is the 16 kHz scene's 480 scaled to 48 kHz.
+BLOCK_48K_TEST_FLAGS := -DBLK_SR=48000 -DBLK_FFT=1024 -DBLK_PN=2 -DBLK_BLOCKS=240 -DBLK_DELAY=1440
 test-front-block-48k: $(TEST_DEPS) tests/test_front_block.c
-	$(call BUILD_RUN,test_front_block,-DBLK_SR=48000 -DBLK_FFT=1024 -DBLK_PN=2 -DBLK_BLOCKS=240 -DBLK_DELAY=1440,test_front_block_48k)
+	$(call BUILD_RUN,test_front_block,$(BLOCK_48K_TEST_FLAGS),test_front_block_48k)
 
 test-front-oneshot: $(TEST_DEPS) tests/test_front_oneshot.c
 	$(call BUILD_RUN,test_front_oneshot)
