@@ -47,7 +47,7 @@ the example's `AcIstft` on the direct path and the bridge's own otherwise) and
 `dfn/dfn_hop.h`. The example and `dfn_hop.h` run the model through the model stream
 (`dfn2_stream_*_freq` of `stream/ainr/dfn2`, memory mode, `freq_only`) and `AinrBridge`;
 `test_dfn_hop` holds the hop to a hand-written recipe on the stream and the bridge bit for bit, and
-`make -C stream/ainr/dfn2 test` (`freq_rows`) runs the spectrum entries over the table grids and lookahead pairs:
+`make -C stream/ainr/dfn2 test` (`freq_entries`) runs the spectrum entries over the table grids and lookahead pairs:
 
 ```bash
 make -C pipelines BACKEND=ne10 SIMD=<0-or-1> WERROR=1 test
@@ -104,7 +104,7 @@ Pass conditions:
       move nothing; a reset, a refused commit or a run that started and failed would add to it;
       the stub model and the identity path report `STREAM_RUN_NOT_STARTED`, which does not).
 - [ ] `erb_inv` that is not a bitwise partition of unity (and, for `ainr_init*`, an `AinrConfig.n_erb` other than the grid's) is refused at
-      `init` (`dfn2_stream_init*`; `ainr_init*` returns `AINR_ERR_ERB_TABLES`); the two
+      `init` (`dfn2_stream_init`; `ainr_init*` returns `AINR_ERR_ERB_TABLES`); the two
       example mains run the model stream, so they report it as `pipeline init failed` (exit 1),
       from `dfn_hop_pool_build()`.
 - [ ] `--erb FILE` takes the `fb_<sr>_<n_erb>.bin` ERB file of the model grid (the board

@@ -15,7 +15,7 @@ the application gives it one, so step 1 comes first and its `DFN2Grid` goes to e
    runtime reports (`dfn2_model_io_descriptor_validate(&grid, &d)`); a model exported for another grid or lookahead pair fails it.
 6. Per hop (`frames_per_call` 1): `ac_stft_push_planar()` (this spectrum is also the application spectrum and stays until the post),
    `dfn2_prepost_pre_frame()` (returns 0 on the first M hops: no job; 1 from hop M on), then for a job `dfn2_prepost_views()`, the model, and
-   `dfn2_prepost_validate_run()` (0: the heads are accepted; -1: refused, the state is zeroed and the generation advanced once) or, when the run
+   `dfn2_prepost_validate_run()` (`DFN2_PREPOST_OK`: the heads are accepted; `DFN2_PREPOST_ERR_NONFINITE`: refused, the state is zeroed and the generation advanced once) or, when the run
    did not succeed, `dfn2_prepost_zero_state()` (a run that never started leaves the state alone). Then `dfn2_prepost_post_frame(p, 0, ...)` with
    an accepted run, otherwise `dfn2_prepost_post_frame_identity()` (the noisy spectrum; also the first M hops), and `ac_istft_push_planar()`;
    the return is 1 once a spectrum is emitted and 0 before (the output is zero then). The library keeps no per-call latch: the sequence above is

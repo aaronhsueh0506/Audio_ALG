@@ -23,7 +23,7 @@
 <li><a href="#section-10">切 grid 的流程</a></li>
 </ul></details>
 <h2 id="section-1">概要</h2>
-<p><b>DFN2 函式庫不持有任何 grid</b>：取樣率、FFT 大小、ERB 帶數、deep filter 的 bin 數與階數、lookahead pair、每次呼叫的 frame 數都不是函式庫的常數，沒有 preset、沒有預設值；兩組特徵正規化器的 tau 與起點則是 <code>dfn2_grid.h</code> 的固定常數（出貨 checkpoint 對每個 grid 都相同），不在 spec 裡。應用端把模型固定的值填成 <code>DFN2GridSpec</code>，用 <code>dfn2_grid_make()</code> 得到 <code>DFN2Grid</code>，傳給它建立的每一個物件（<code>DFN2State</code>、<code>DFN2ModelIOState</code>、model-I/O descriptor、<code>DFN2Prepost</code>）；<b>同一個 binary 跑任何 grid</b>，記憶體由 <code>get_mem_size</code> 依 grid 在執行期算出。grid、訓練好的模型、它的 ERB 矩陣三者必須屬於同一組；出貨 checkpoint 的 grid 是 48 kHz、FFT 1024、32 個 ERB band、<code>df_bins</code> 96、lookahead 1／1。</p>
+<p><b>DFN2 函式庫不持有任何 grid</b>：取樣率、FFT 大小、ERB 帶數、deep filter 的 bin 數與階數、lookahead pair、每次呼叫的 frame 數都不是函式庫的常數，沒有 preset、沒有預設值；兩組特徵正規化器的 tau 與起點則是 <code>dfn2_grid.h</code> 的固定常數（出貨 checkpoint 對每個 grid 都相同），不在 spec 裡。應用端把模型固定的值填成 <code>DFN2GridSpec</code>，用 <code>dfn2_grid_make()</code> 得到 <code>DFN2Grid</code>，傳給它建立的每一個物件（<code>DFN2State</code>、<code>DFN2ModelIoState</code>、model-I/O descriptor、<code>DFN2Prepost</code>）；<b>同一個 binary 跑任何 grid</b>，記憶體由 <code>get_mem_size</code> 依 grid 在執行期算出。grid、訓練好的模型、它的 ERB 矩陣三者必須屬於同一組；出貨 checkpoint 的 grid 是 48 kHz、FFT 1024、32 個 ERB band、<code>df_bins</code> 96、lookahead 1／1。</p>
 <p>(sample rate, FFT size) 對應 n_erb、df_bins 與 lookahead pair 的表是<b>模型的性質</b>，由應用端持有（板端 sample 有自己的表，見下）；函式庫只驗證應用端傳入的值。框化（<code>AcStft</code>／<code>AcIstft</code>）也是應用端的，尺度是 n_fft 的函式（<code>dfn2_grid.h</code> 的 <code>dfn2_stft_scale(n_fft)</code>／<code>dfn2_stft_unscale(n_fft)</code>，不在 grid 上）。模型本身（cascade、I/O、State）見 <a href="core.html">DeepFilterNet2 頻域與模型契約</a>，呼叫順序見 <a href="core.html#frequency-api">DeepFilterNet2 頻域與模型契約</a>。</p>
 <p class="note">本頁的大小為本機（64 位元主機、<code>-ffp-contract=off</code>）量測；非出貨 grid 的音質與板端行為<b>待量測</b>。DFN2 的 grid 與 pool 版號的詳細規則另見 <code>AINR/DeepFilterNet2/README.md</code> 的 "Choosing the grid"。</p>
 
@@ -37,14 +37,13 @@
     .sample_rate = 48000, .n_fft = 1024, .n_erb = 32, .df_bins = 96, .df_order = 5,
     .mask_lookahead = 1, .df_lookahead = 1, .frames_per_call = 1, .mask_only = 0 };
 DFN2Grid grid;
-int status = dfn2_grid_make(&amp;grid, &amp;spec);
+int status = dfn2_grid_make(&amp;spec, &amp;grid);
 if (status != DFN2_GRID_OK) { fprintf(stderr, "%s\n", dfn2_grid_status_text(status)); return -1; }
 
 DFN2PrepostConfig cfg;
 dfn2_prepost_config_defaults(&amp;cfg, &amp;grid);       /* 按值複製 grid */
 cfg.erb_fwd = erb_fwd;  cfg.erb_inv = erb_inv;   /* 應用端載入的 ERB 矩陣 */
-DFN2PrepostMemReq req;
-dfn2_prepost_get_mem_size(&amp;cfg, &amp;req);           /* 48 kHz 1/1：79,984 bytes */</pre>
+size_t bytes = dfn2_prepost_get_mem_size(&amp;cfg);      /* 48 kHz 1/1：79,968 bytes；0 = 拒絕 */</pre>
 
 <h2 id="section-3">Block diagram</h2>
 <pre>
@@ -53,7 +52,7 @@ dfn2_prepost_get_mem_size(&amp;cfg, &amp;req);           /* 48 kHz 1/1：79,984 
    v
 DFN2GridSpec spec
    v
-dfn2_grid_make(&amp;grid, &amp;spec)                                              dfn2_process.c
+dfn2_grid_make(&amp;spec, &amp;grid)                                              dfn2_grid.c
    |  檢查 -> DFN2_GRID_OK／DFN2_GRID_ERR_*
    |  推導 hop, n_bins, input_frames, df_history, ring, 兩個 alpha
    v
@@ -62,8 +61,8 @@ DFN2Grid grid
    |-- dfn2_state_mem_size(&amp;grid) -> dfn2_state_init(&amp;st, block, bytes, &amp;grid)   首欄記下 grid
    |-- dfn2_model_io_mem_size(&amp;grid) -> dfn2_model_io_init(&amp;io, block, bytes, &amp;grid, state 登錄)
    |-- dfn2_model_io_descriptor_default(&amp;grid, &amp;d)    sr／fft／hop／bins／erb／df／lookahead／input_frames
-   `-- dfn2_prepost_config_defaults(&amp;cfg, &amp;grid) -> get_mem_size -> init_ex
-         pool 大小、build_flags_hash、descriptor 都帶著這個 grid；
+   `-- dfn2_prepost_config_defaults(&amp;cfg, &amp;grid) -> get_mem_size -> init
+         pool 大小與 stream 的 build_flags_hash、descriptor 都帶著這個 grid；
          dfn2_model_io_descriptor_validate() 以 instance 的 grid 驗證模型的 descriptor
 </pre>
 
@@ -113,20 +112,20 @@ DFN2Grid grid
 <h2 id="section-6">State 表：大小隨 grid</h2>
 <p>各 tensor 的 I/O 表見 <a href="core.html">DeepFilterNet2 頻域與模型契約</a>。pool 的陣列依 grid 精確配置。遞迴 state（出貨模型 1,280 + 30,720 float）、ERB 矩陣與應用端的 <code>AcStft</code>／<code>AcIstft</code> 都不在 pool 內。</p>
 <div class="tbl"><table>
-<tr><th>grid（板端表的 pair）</th><th>pool</th><th>其中 state 區塊</th><th>io 區塊</th><th>mask-only pool</th><th>full／mask-only hash</th></tr>
-<tr><td>16 kHz、256、erb 24、0／0</td><td>44,336</td><td>32,448</td><td>2,592</td><td>7,504</td><td><code>26272c63</code>／<code>b119811a</code></td></tr>
-<tr><td>32 kHz、512、erb 28、0／0</td><td>56,304</td><td>44,320</td><td>2,640</td><td>10,256</td><td><code>313674cf</code>／<code>5ffed5fe</code></td></tr>
-<tr><td>48 kHz、1024、erb 32、1／1（mask-only 1／0）</td><td>79,984</td><td>67,904</td><td>2,688</td><td>19,600</td><td><code>186d6df5</code>／<code>4b322655</code></td></tr>
-<tr><td>48 kHz、2／3（ring 6）；2／4（ring 7）</td><td>92,016；104,048</td><td>79,936；91,968</td><td>2,688</td><td>—</td><td><code>0686dd05</code>；<code>05204f8a</code></td></tr>
-<tr><td>48 kHz、0／0、frames_per_call 4</td><td>94,576</td><td>67,904</td><td>5,376</td><td>—</td><td><code>93bb495a</code></td></tr>
+<tr><th>grid（板端表的 pair）</th><th>pool</th><th>其中 state 區塊</th><th>io 區塊</th><th>mask-only pool</th></tr>
+<tr><td>16 kHz、256、erb 24、0／0</td><td>44,320</td><td>32,448</td><td>2,592</td><td>7,600</td></tr>
+<tr><td>32 kHz、512、erb 28、0／0</td><td>56,288</td><td>44,320</td><td>2,640</td><td>10,352</td></tr>
+<tr><td>48 kHz、1024、erb 32、1／1（mask-only 1／0）</td><td>79,968</td><td>67,904</td><td>2,688</td><td>19,696</td></tr>
+<tr><td>48 kHz、2／3（ring 6）；2／4（ring 7）</td><td>92,000；104,032</td><td>79,936；91,968</td><td>2,688</td><td>—</td></tr>
+<tr><td>48 kHz、0／0、frames_per_call 4</td><td>94,560</td><td>67,904</td><td>5,376</td><td>—</td></tr>
 </table></div>
-<p class="note">單位 bytes，本機量測（<code>dfn2_prepost_get_mem_size</code>、<code>dfn2_state_mem_size</code>、<code>dfn2_model_io_mem_size</code>）；同一個 grid 換 pair（例如 16 kHz 用 1／1）pool 大小相同、hash 不同（<code>d3ae39c0</code>）。應用端自己的物件（audiolib，本機量測）：FFT handle 7,152／13,552／26,352（16／32／48 kHz）；<code>AcStft</code> 或 <code>AcIstft</code> 借用 FFT handle 與窗表時各 3,168／6,240／12,384，用預設 config（各自帶一份 FFT 與窗表）時各 11,344／21,840／42,832；每個 ERB 矩陣（<code>n_bins × n_erb</code> 個 float32）12,384／28,784／65,664。mask-only 的 16 kHz 列是 0／0；1／0 為 11,808。</p>
+<p class="note">單位 bytes，本機量測（<code>dfn2_prepost_get_mem_size</code>、<code>dfn2_state_mem_size</code>、<code>dfn2_model_io_mem_size</code>）；同一個 grid 換 pair（例如 16 kHz 用 1／1）pool 大小相同。應用端自己的物件（audiolib，本機量測）：FFT handle 7,152／13,552／26,352（16／32／48 kHz）；<code>AcStft</code> 或 <code>AcIstft</code> 借用 FFT handle 與窗表時各 3,168／6,240／12,384，用預設 config（各自帶一份 FFT 與窗表）時各 11,344／21,840／42,832；每個 ERB 矩陣（<code>n_bins × n_erb</code> 個 float32）12,384／28,784／65,664。mask-only 的 16 kHz 列是 0／0；1／0 為 8,624。</p>
 
 <h2 id="section-7">連結符號與 pool 身分</h2>
 <ul>
-<li><b>沒有連結符號帶 build 選擇</b>：完整與 mask-only 兩個模型由 <code>DFN2GridSpec.mask_only</code> 在執行期選，一組物件、一個封存檔服務兩者；用任何旗標編出的物件可以混用，不需要每組旗標一個物件資料夾。<code>-DDFN2_MASK_ONLY</code> 已不是 build 開關，<code>dfn2_grid.h</code> 以 <code>#error</code> 拒絕。<b>grid、pair 與 frames_per_call 也都不在符號裡</b>——一個 build 服務所有 grid，grid 或 pair 不符由執行期的 descriptor、pool hash 與 grid 檢查拒絕。</li>
+<li><b>沒有連結符號帶 build 選擇</b>：完整與 mask-only 兩個模型由 <code>DFN2GridSpec.mask_only</code> 在執行期選，一組物件、一個封存檔服務兩者；用任何旗標編出的物件可以混用，不需要每組旗標一個物件資料夾。模型不是 build 開關。<b>grid、pair 與 frames_per_call 也都不在符號裡</b>——一個 build 服務所有 grid，grid 或 pair 不符由執行期的圖 descriptor、stream 的 pool hash 與 grid 檢查拒絕。</li>
 <li><b>layout 版號是 grid 的函式</b>：<code>dfn2_model_io_layout_version(grid)</code> 對完整模型回 8（<code>DFN2_MODEL_IO_LAYOUT_VERSION_FULL</code>），對 mask-only 模型回 9（<code>DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY</code>）；graph 的 layout 契約不變（完整 graph 8、mask-only graph 9）。</li>
-<li><b>pool 身分</b>：<code>DFN2_PREPOST_CARVE_VERSION = 14</code>（<code>DFN2_STREAM_LAYOUT_VERSION</code> 為 8；<code>DFN2GridSpec</code>／<code>DFN2Grid</code> 加了 <code>mask_only</code> 欄位，每個呼叫端都要重編；兩個模型的輸出與之前逐位元相同）；<code>build_flags_hash</code>（FNV-1a-32）對<b>每一個</b> grid 都折入整個 grid：sr、n_fft、hop、n_bins、n_erb、df_bins、<code>df_order</code>、兩個 lookahead、df_history、ring、<code>frames_per_call</code>、<code>input_frames</code>、<code>mask_only</code> 旗標、model_io layout 與 carve 版號、graph 的輸入 frame 數、feature 版本，加上兩個正規化 alpha（<code>erb_norm_alpha</code>、<code>spec_norm_alpha</code>，由取樣率與 hop 推算；固定的 tau／初始值／scale 常數在 <code>dfn2_grid.h</code>，不是 grid 欄位）與兩個 STFT scale（<code>dfn2_stft_scale()</code>／<code>dfn2_stft_unscale()</code>，由 <code>n_fft</code> 推算，同樣不是 grid 欄位）。<b>別的 build 或別的 grid 查到的 pool 大小與 <code>DFN2PrepostMemReq</code> 會被 <code>dfn2_prepost_init_ex()</code> 拒絕</b>，請重新查詢。state 登錄不在 hash 裡，它不改變 pool 的任何位元組。</li>
+<li><b>pool 身分</b>：<code>DFN2_PREPOST_CARVE_VERSION = 15</code>（<code>DFN2_STREAM_LAYOUT_VERSION</code> 為 9）；<code>dfn2_prepost</code> 本身沒有 descriptor 與 hash，pool 的身分由 stream 的 <code>StreamPoolDesc</code> 帶：<code>build_flags_hash</code>（FNV-1a-32）對<b>每一個</b> grid 都折入整個 grid：sr、n_fft、hop、n_bins、n_erb、df_bins、<code>df_order</code>、兩個 lookahead、df_history、ring、<code>frames_per_call</code>、<code>input_frames</code>、<code>mask_only</code> 旗標，加上兩個正規化 alpha（<code>erb_norm_alpha</code>、<code>spec_norm_alpha</code>，由取樣率與 hop 推算；固定的 tau／初始值／scale 常數在 <code>dfn2_grid.h</code>，不是 grid 欄位）、stream 與 prepost 的版號、HPF 與 <code>freq_only</code> 旗標。<b>別的 build 或別的 grid 查到的 <code>StreamPoolDesc</code> 會被 <code>dfn2_stream_init()</code> 拒絕</b>（整份相等才接受），請重新查詢。state 登錄不在 hash 裡，它不改變 pool 的任何位元組。</li>
 </ul>
 
 <h2 id="section-8">延遲與 warm-up（每個 grid）</h2>

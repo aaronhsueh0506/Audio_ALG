@@ -34,15 +34,15 @@ The C host takes N as `DFN2GridSpec.frames_per_call` (1..64, a run-time field; `
 with the lookahead pair:
 
 - the window holds `N + 2` frames: the call's N frames and the two before them, and its heads are the frames `T - N + 1 - M .. T - M`
-  (T the newest frame of the call). With N > 1 the stream's packet entries take the N frames at once (N * `n_bins` per plane) and call
-  `pre_frame` N times; the Nth returns 1, so every block has a job, at any M. The first block's first M heads belong to frames before the stream start: `post_frame` discards
+  (T the newest frame of the call). The stream's entries take the N frames at once (N * `n_bins` per plane) and call
+  `pre_frame` N times; the Nth returns `DFN2_PREPOST_READY`, so every block has a job, at any M. The first block's first M heads belong to frames before the stream start: `post_frame` discards
   them while the clock is below M, their output is silence, and only the accelerator's state has seen M more frames than at N == 1;
 - `views()` publishes N heads per tensor, `validate_run()` checks them all once, and the stream calls `post_frame` for each of the N frames in order,
   so the output is the N == 1 stream with no shift:
   latency `1 + M + D` hops (`dfn2_prepost_latency_frames(grid)` + 1; 2 hops at 16 kHz / 256, 128 samples, also at N = 8).
-  The first `M + D` frames of a stream carry no spectrum (the packet entry returns how many of the N have one). A refused run
+  The first `M + D` frames of a stream carry no spectrum (`dfn2_stream_valid_frames()` returns how many of the N have one). A refused run
   zeroes the registered state and advances the generation once, and the stream posts all N frames with `post_frame_identity()` (the noisy spectrum);
-- `DFN2ModelIoDescriptor` keeps its 18 fields and 72 bytes: N is
+- `DFN2ModelIoDescriptor` has no field of its own for N (12 fields, 48 bytes): N is
   `input_frames - 2` (`input_frames` = N + 2, metadata `input_feature_frames`),
   so `dfn2_model_io_descriptor_validate()` refuses
   another N, and a descriptor made for the one-frame graph (`input_frames` = 3)
@@ -60,7 +60,7 @@ streamed in chunks against the one-frame graph, all pairs; a wrong state carry
 fails; metadata and validator; calibration) and
 `../tests/test_dfn2_frames_per_call_c.py` (the block host against the
 one-frame host, byte for byte and with no shift, with a stand-in accelerator; reset, refusal, contract;
-the 72-byte descriptor through a grid of either N; the packet host at `mask_lookahead` 1 and 2 against the one-frame reference: `../../../stream/ainr/dfn2/tests/lookahead_blocks.c`).
+the 48-byte descriptor through a grid of either N; the block host at `mask_lookahead` 1 and 2 against the one-frame reference: `../../../stream/ainr/dfn2/tests/lookahead_blocks.c`).
 
 ## Mask-only (stage 1)
 

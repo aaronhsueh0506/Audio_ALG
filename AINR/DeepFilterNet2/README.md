@@ -84,15 +84,15 @@ spectrum entries) is `stream/ainr/dfn2/dfn2_stream.h`'s. Specific to this one:
 - the spectra are `torch.stft(normalized=True)` on the instance's grid (`dfn2_stft_scale(grid.n_fft)` = 1/sqrt(n_fft); 1024 points on
   the shipped 48 kHz grid), so chaining an AIAEC spectrum in is a sqrt(n_fft) scale error (`dfn2_stft_unscale(grid.n_fft)`, 32x on
   the shipped grid; see `dfn2_prepost.h`);
-- the pool is the caller's (`dfn2_prepost_get_mem_size()`, memory, `dfn2_prepost_init_ex()`) and holds the feature windows, rings,
+- the pool is the caller's (`dfn2_prepost_get_mem_size()` returns the byte count, 0 when refused; `dfn2_prepost_init(&cfg, pool, bytes)`) and holds the feature windows, rings,
   normaliser state and output staging, not the recurrent state;
 - the two recurrent state tensors (`h_gru`, `df_convp_history`) belong to the application. A float host registers a (pointer, element
   count) pair for each in `DFN2PrepostConfig` (all pairs or none): the instance zeroes them at init and reset, finite-checks them at
-  every commit and hands out those very addresses, so the runtime binds each state output (`gru_hidden_next`,
-  `df_convp_window_next`) to the same address as its input and the output of one invocation is the input of the next with no copy;
+  every commit and hands out those very addresses, so the runtime binds each state output (`h_gru_out`,
+  `df_convp_history_out`) to the same address as its input and the output of one invocation is the input of the next with no copy;
   it must read all state inputs before it writes any state output. A board registers nothing (NULL and 0 in the views): its
   accelerator holds the state;
-- `dfn2_prepost_validate_run()` finds a non-finite head or state value, or an `erb_mask` / `coefs` element beyond `DFN2_PREPOST_HEAD_LIMIT` (1e6; a sigmoid mask is at most 1): it zeroes the registered tensors, advances the state generation once and returns -1;
+- `dfn2_prepost_validate_run()` finds a non-finite head or state value, or an `erb_mask` / `coefs` element beyond `DFN2_PREPOST_HEAD_LIMIT` (1e6; a sigmoid mask is at most 1): it zeroes the registered tensors, advances the state generation once and returns `DFN2_PREPOST_ERR_NONFINITE` (-2);
   the caller then posts the noisy spectrum with `dfn2_prepost_post_frame_identity()` for every frame of the call;
 - a run that did not succeed takes the same identity output; the caller calls `dfn2_prepost_zero_state()` when the accelerator may have rewritten its state (it zeroes the
   registered tensors and advances the state generation) and leaves it alone when nothing ran (the stream's `STREAM_RUN_NOT_STARTED`);
@@ -103,12 +103,12 @@ spectrum entries) is `stream/ainr/dfn2/dfn2_stream.h`'s. Specific to this one:
 Its gate is `../tests/test_dfn2_prepost_c.py`; `make -C .. lib` ships it in `libainr_prepost.a` (`make -C .. print-lib-path` prints
 the configuration-keyed location).
 
-Use `dfn2_enhance_spectrum_stream()` for the accelerator boundary, not the aligned `dfn2_enhance_spectrum()` reference. At wall frame
+`dfn2_enhance_spectrum_stream()` is the one compose entry for the accelerator boundary. At wall frame
 `n`, the returned head describes `n-mask_lookahead`; the cascade can emit only after that head has also masked the future DF source.
 Therefore the shipped `mask_lookahead=1` and `df_lookahead=1` have a total streaming delay of **two hops** (21.33 ms on the shipped
 48 kHz grid), even though each individual knob is one. The `DFN2PrepostConfig` carries the `DFN2Grid` by value,
-`dfn2_prepost_grid()` returns the instance's copy and `dfn2_prepost_latency_frames(grid)` (`mask_lookahead + df_lookahead +
-frames_per_call - 1`) the model's delay in hops. The C test uses changing masks and nontrivial future taps so an off-by-one
+`dfn2_prepost_grid()` returns the instance's copy and `dfn2_prepost_latency_frames(grid)` (`mask_lookahead + df_lookahead`, whatever
+`frames_per_call` is) the model's delay in hops. The C test uses changing masks and nontrivial future taps so an off-by-one
 head/spectrum pairing cannot pass as a merely finite output.
 
 ## Graph port order
@@ -141,7 +141,7 @@ Specific to DFN2:
   (the accelerator does not run for them); the first M + D hops emit nothing (`valid` 0).
 - The rings hold `grid.ring = max(df_order, M + D + 1)` frames: five up to
   `M + D = 4`, six for `M + D = 5` (1/4, 2/3), seven for `M + D = 6` (2/4). The state is carved to that ring at init, so a
-  deeper pair only makes the pool larger (79,984 bytes at 1/1, 92,016 at 2/3, 104,048 at 2/4 on the 48 kHz grid; 64-bit host).
+  deeper pair only makes the pool larger (79,968 bytes at 1/1, 92,000 at 2/3, 104,032 at 2/4 on the 48 kHz grid; 64-bit host).
   Mask-only keeps only the noisy ring, `M + 1` frames.
 
 ## Integration reference

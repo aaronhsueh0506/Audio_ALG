@@ -11,7 +11,7 @@ executable links the stream object, the Align-ULCNet C pre/post-processing objec
 AEC/audiolib/common libraries. The AEC, the stream and the framing objects are initialised separately
 (`aec_get_mem_size()`, `ulcnet_stream_get_mem_size()`, `ac_stft_get_mem_size()` / `ac_istft_get_mem_size()`); the example prints the
 total pool size. The stream is built spectrum-only (`UlcnetStreamConfig.freq_only = 1`): its pool holds no FFT,
-STFT / ISTFT or PCM scratch, 10,720 B at 16 kHz and 20,960 B at 48 kHz, and its PCM entries return -1.
+STFT / ISTFT or PCM scratch, 10,656 B at 16 kHz and 20,896 B at 48 kHz, and its PCM entries return `STREAM_ERR_CONTRACT` (-1).
 
 `main.c` shows the board boundary. The K/V windows, logit window and GRU hidden state belong
 to the application; on a board they live in the accelerator's own buffers (the stream registers
@@ -53,7 +53,7 @@ The network runs between the stream's two calls; there is no callback to install
 
 ```c
 UlcnetHopIO io;
-UlcnetStreamDelay delay;                                 /* from AecLinearView.delay_state */
+UlcnetStreamEvent delay;                                 /* from AecLinearView.delay_state */
 int ai_rc = STREAM_RUN_NOT_STARTED;
 aec_process_linear(aec, mic, ref);                       /* linear stage; AEC_RESIDUAL_STATE: */
 aec_process_residual(aec, NULL);                         /*   the selected residual, no gain */
@@ -62,8 +62,8 @@ delay.changed = lctx.delay_state == AEC_LINEAR_DELAY_CHANGED;
 delay.solid   = lctx.delay_state != AEC_LINEAR_DELAY_UNLOCKED;
 ac_stft_push_planar(err_stft, rctx.formed_hop, err_re, err_im);   /* the application's analyses */
 ac_stft_push_planar(far_stft, ref, far_re, far_im);
-pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, delay, &io);  /* reprime / model restart */
-if (pre == 1)                                            /* 1 = a frame to run, 0 = the reprime hop */
+pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, &delay, &io);  /* reprime / model restart */
+if (pre == 1 && io.action == STREAM_WORK_SUBMIT)         /* SUBMIT = a frame to run, BYPASS = the reprime hop */
     ai_rc = run_accelerator(NULL, &io.inputs, &io.outputs);   /* write every value of io.outputs.output */
 ulcnet_stream_post_process_freq(stream, ai_rc, out_re, out_im);   /* accepted only if ai_rc == STREAM_RUN_OK and finite, else the error */
 ac_istft_push_planar(istft, out_re, out_im, out);        /* the application's WOLA, one hop */
@@ -96,7 +96,7 @@ beam spectrum) passes its planes straight to `pre_process_freq`.
 ```
 App                 Aec           UlcnetStream (spectrum entries)   accelerator (board)
  |-- ulcnet_grid_make(--sample-rate); aec_config_from_level; aec_get_mem_size / aec_init -->|
- |-- ulcnet_stream_get_mem_size(&cfg, &req) / ulcnet_stream_init_ex; ac_stft_init x2 / ac_istft_init   (state: the accelerator's)
+ |-- ulcnet_stream_get_mem_size(&cfg, &desc) / ulcnet_stream_init; ac_stft_init x2 / ac_istft_init   (state: the accelerator's)
  |   per hop: aec_process_linear --> aec_process_residual --> aec_get_residual / aec_get_linear --> delay {changed, solid}
  |            --> ac_stft_push_planar(formed_hop), ac_stft_push_planar(ref) --> ulcnet_stream_pre_process_freq(err, far, delay, &io)
  |            --> returns 1 --> run_accelerator(io.inputs, io.outputs) --> ai_rc

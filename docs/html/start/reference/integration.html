@@ -45,7 +45,7 @@
 <tr><th>面向</th><th>四條一致的事實</th></tr>
 <tr><td>AEC 一律分段呼叫</td><td><b>四條都用 <code>aec_process_linear()</code> + <code>aec_process_residual()</code>,不經 <code>aec_process()</code></b>(<code>AecConfig.residual</code> 決定做到哪:mono／4ch 的 NR 鏈用 <code>FULL</code>,ULCNet 用 <code>STATE</code>)。反向 FFT 與 OLA 由應用的 <code>AcIstft</code> 做;殘留抑制的增益由 AEC 自己算(mono 單支、4ch 融合後的唯一增益級,<code>v.res_gain</code>),由 <code>aec_apply_gain()</code>／<code>aec_apply_cng()</code> 套用在各 main 的逐 hop 串接裡(或交給 NN)</td></tr>
 <tr><td>audiolib 只用到少數符號</td><td><code>fft_*</code>、<code>ac_stft_*</code>／<code>ac_istft_*</code>、<code>ALIGN16</code>/<code>ck_*</code>。<b>這四條沒有任何一條用 <code>hpf_*</code>／<code>audio_resampler_*</code></b>——HPF 在 AEC 內部,gain 與 resample 是 pipeline <b>之外</b>的前級(只有 DFN2 變體的取樣率橋接器 <code>stream/ainr/bridge/ainr_bridge.c</code> 用 <code>audio_resampler_*</code>;範例經 <code>dfn_hop.h</code> 直接用它)</td></tr>
-<tr><td>各自 init、32-byte descriptor 只在 <code>Aec</code> 與 DFN</td><td>每個函式庫(<code>Aec</code>、<code>AnrDenoiser</code>、<code>AcIstft</code>、DFN2 模型串流／bridge、4ch 的 helper)自己查大小、自己 init;帶 32-byte 固定寬度 descriptor 與 <code>init_ex()</code> 閘的是 <code>Aec</code>(<code>AecMemReq</code>:單支與 4ch array 同一個型別,<code>aec_init()</code> 則不核對)與 DFN2 模型串流／bridge,其餘函式庫物件、sample helper 與 NN stage 範例沒有</td></tr>
+<tr><td>各自 init、32-byte descriptor 在 <code>Aec</code> 與模型串流／bridge</td><td>每個函式庫(<code>Aec</code>、<code>AnrDenoiser</code>、<code>AcIstft</code>、DFN2 模型串流／bridge、4ch 的 helper)自己查大小、自己 init;帶 32-byte 固定寬度 descriptor 閘的是 <code>Aec</code>(<code>AecMemReq</code>,<code>aec_init_ex()</code>:單支與 4ch array 同一個型別,<code>aec_init()</code> 則不核對)與模型串流／bridge(<code>StreamPoolDesc</code>／<code>AinrBridgeMemReq</code>,各自的 <code>init</code> 必收並整份比對),其餘函式庫物件、sample helper 與 NN stage 範例沒有</td></tr>
 </table></div>
 
 <h2 id="section-3">2. 誰做 FFT、誰擁有 window、WOLA 在哪</h2>
@@ -139,8 +139,8 @@ ac_istft_push_planar(istft, out_re, out_im, out);   /* 應用端合成剛好一�
 <p>DFN 範例的 <code>dfn_hop_nn_begin</code> 在迴圈裡(<code>while (dfn_hop_nn_begin(&amp;hop, &amp;job) &gt; 0) { rc = run_npu(&amp;job); dfn_hop_nn_end(&amp;hop, rc); }</code>),因為 rate bridge 在一個 native hop 內可能開 0..2 個 48 kHz 幀(板端每次跑前比對 <code>job.state_generation</code>(<code>dfn_hop_state_generation(&amp;hop)</code>),見 <a href="../../pipelines/reference/dfn2/integration.html">DFN2 pipeline 呼叫與時序</a>);ULCNet 板端同樣比對 <code>io.state_generation</code>(<code>ulcnet_stream_state_generation()</code>),變動時重載量化零。</p>
 <p>4 聲道 ULCNet 應用若要用由同一 hop 的 lane 頻譜算出的 mask 與 VAD,把 helper 的 hop 拆成 <code>array_sample_beam_process_front()</code> 與 <code>array_sample_beam_process_beam()</code>,呼叫端在兩者之間讀 <code>front.lane_error_spec[0]</code>(見 <a href="../../pipelines/4ch/align-ulcnet/index.html">四聲道 · Align-ULCNet</a>)。</p>
 <h3>Model I/O descriptor 是必要的,不是選配</h3>
-<p>兩支 ULCNet 範例在建串流前核對模型匯出的 descriptor:<code>ulcnet_model_io_descriptor_validate()</code> 不為 0,或 <code>ulcnet_model_io_descriptor_frames()</code> 不是 1 ⇒ 不啟動(結束碼 1)。</p>
-<div class="warn"><b>掛了真的 runtime 就必須提供 descriptor</b>(identity model 才可以留 NULL)。理由:finite guard 只抓得到「沒寫」,永遠抓不到「寫錯形狀」——graph 的 <code>D</code> 與 descriptor 不符時,會<b>靜默地</b>以錯誤形狀讀寫 state(float host 登錄的緩衝或加速器內的 state),pool 擋不住。descriptor 內容包含 <code>layout_version</code>(必須等於 <code>ULCNET_MODEL_IO_LAYOUT_VERSION</code>)、<code>delay_depth</code> D ∈ [2,64]、grid 幾何、以及 <code>far_input_mode</code> 必須是 <code>ULCNET_FAR_RAW</code>。</div>
+<p>兩支 ULCNet 範例在建串流前核對模型匯出的 descriptor:<code>ulcnet_model_io_descriptor_validate()</code> 不為 0,或 descriptor 的 <code>frames_per_call</code> 不是 1 ⇒ 不啟動(結束碼 1)。</p>
+<div class="warn"><b>掛了真的 runtime 就必須提供 descriptor</b>(identity model 才可以留 NULL)。理由:finite guard 只抓得到「沒寫」,永遠抓不到「寫錯形狀」——graph 的 <code>D</code> 與 descriptor 不符時,會<b>靜默地</b>以錯誤形狀讀寫 state(float host 登錄的緩衝或加速器內的 state),pool 擋不住。descriptor 內容包含 <code>layout_version</code>(必須等於 <code>ULCNET_MODEL_IO_LAYOUT_VERSION</code>)、<code>delay_depth</code> D ∈ [2,64]、grid 幾何(含 <code>frames_per_call</code>)。</div>
 
 <h3>4ch ULCNet 的 front-only 契約</h3>
 <p>array 以 <code>residual = AEC_RESIDUAL_STATE</code> 建立(<code>ulcnet_example_unit_config(&amp;grid)</code>:<code>array_sample_default_config(&amp;cfg, grid.sample_rate)</code> 加 <code>fft_size = grid.n_fft</code> 與 <code>residual = STATE</code>)時,array <b>不 carve</b> 融合緩衝與增益級,只有四條 lane;<code>aec_process_residual()</code> 與 <code>array_sample_beam_fuse()</code> 回 <code>AEC_ERR_MODE</code>;array、helper 與模型串流都不建任何 denoiser／suppressor／comfort noise。<code>AecConfig</code> 與 helper 參數沒有 NR 欄位;<code>auto_vad_*</code> 欄位照常驗證(本範例走 <code>process_with_activity()</code>,不用內建 energy VAD)。pre-stage 欄位(<code>delay_*</code>／<code>capture_proxy_channel</code>)照常生效;lane 的濾波器長度由取樣率決定(不是 <code>AecConfig</code> 欄位;本範例用 <code>array_sample_default_config()</code> 的預設 balanced)。</p>
@@ -150,8 +150,8 @@ ac_istft_push_planar(istft, out_re, out_im, out);   /* 應用端合成剛好一�
 <div class="tblwrap"><table>
 <tr><th>函式庫物件</th><th>目前版本</th></tr>
 <tr><td><code>Aec</code>(單支與 4ch array;<code>AecMemReq</code>,涵蓋整個 pool)</td><td><code>AEC_LAYOUT_VERSION</code> = 5</td></tr>
-<tr><td>DFN2 模型串流／rate bridge</td><td><code>DFN2_STREAM_LAYOUT_VERSION</code> = 8、<code>AINR_BRIDGE_LAYOUT_VERSION</code> = 1</td></tr>
-<tr><td>Align-ULCNet 模型串流(<code>UlcnetStreamMemReq</code>)</td><td><code>ULCNET_STREAM_LAYOUT_VERSION</code> = 6(<code>stream/aiaec/ulcnet/ulcnet_stream.h</code>)</td></tr>
+<tr><td>DFN2 模型串流／rate bridge</td><td><code>DFN2_STREAM_LAYOUT_VERSION</code> = 9、<code>AINR_BRIDGE_LAYOUT_VERSION</code> = 2</td></tr>
+<tr><td>Align-ULCNet 模型串流(<code>StreamPoolDesc</code>)</td><td><code>ULCNET_STREAM_LAYOUT_VERSION</code> = 7(<code>stream/aiaec/ulcnet/ulcnet_stream.h</code>)</td></tr>
 <tr><td><code>AnrDenoiser</code>、<code>AcIstft</code>、<code>DfnHop</code>、4ch helper</td><td>沒有 descriptor、沒有 layout version(函式庫物件只提供大小查詢;hop／helper 為範例碼)</td></tr>
 </table></div>
 <p class="small">規則:pool 大小、carve 順序或 descriptor 內容任一改變,該模組的版本加一。</p>

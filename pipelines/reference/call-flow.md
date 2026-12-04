@@ -204,7 +204,7 @@ window come from audiolib in the application (the examples frame around the stre
 ### What memory do I provide?
 
 Static memory only: each object is `get_mem_requirements()` (or
-`<x>_mem_size()`), one caller block that is 16-byte aligned, then `init_ex()`.
+`<x>_mem_size()`), one caller block that is 16-byte aligned, then `init()` (the object's descriptor, when it has one, goes back into it).
 Nothing allocates inside `process`. Every library is queried and initialised on its
 own; the integrator sums the sizes and cuts the blocks:
 
@@ -232,9 +232,9 @@ AcIstft* istft = ac_istft_init(pool + ALIGN16(aec_b) + ALIGN16(nr_b), sy_b, &sy_
   at 16 kHz/256 (48 kHz/1024: 1,371,456 B and 404,896 B). The sample beam helper
   (SRP-PHAT, BF, scratch) is one more block. The post-beam stages are separate blocks sized by their own queries
   (`anr_get_mem_size()`, `ac_istft_get_mem_size()`),
-  and a neural stage (`ulcnet_stream_get_mem_size()` of a `freq_only` stream, 10,720 B at 16 kHz/512 and 20,960 B at 48 kHz/1024, plus the application's `AcStft` / `AcIstft`; for DFN2 the tail `dfn_hop_pool_bytes()`
-  sizes: `dfn2_stream_get_mem_size()` (a `freq_only` stream), six `n_bins` float buffers, then `ainr_bridge_get_mem_requirements()` or the synthesis and the output
-  spectrum: 214,448 B for a 16 kHz/256 host and 143,536 B for a 48 kHz host with the shipped 48 kHz / 1024 model, NE10)
+  and a neural stage (`ulcnet_stream_get_mem_size()` of a `freq_only` stream, 10,656 B at 16 kHz/512 and 20,896 B at 48 kHz/1024, plus the application's `AcStft` / `AcIstft`; for DFN2 the tail `dfn_hop_pool_bytes()`
+  sizes: `dfn2_stream_get_mem_size()` (a `freq_only` stream), six `n_bins` float buffers, then `ainr_bridge_get_mem_size()` or the synthesis and the output
+  spectrum: 218,560 B for a 16 kHz/256 host and 147,664 B for a 48 kHz host with the shipped 48 kHz / 1024 model, NE10)
   is one more block. The recurrent state of the network is in none of these pools: a float host registers
   its own buffers, a board's accelerator holds it.
 - Re-query the descriptor after any library, backend, build-option or config
@@ -251,8 +251,8 @@ applications; the examples are compiled by `tests/test_readme_flow.c`.
 ```c
 /* Align-ULCNet (mono or 4-ch): at most one frame per hop */
 ac_stft_push_planar(far_stft, far, far_re, far_im);            /* the application's far analysis (mono: and err_stft on formed_hop) */
-pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, delay, &io);   /* reprime / model restart */
-if (pre == 1)                                                  /* io: the graph's tensors, NaN-prefilled mask */
+pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, &event, &io);   /* reprime / model restart: io.action BYPASS */
+if (pre == 1 && io.action == STREAM_WORK_SUBMIT)               /* io: the graph's tensors, NaN-prefilled mask */
     ai_rc = run_ulcnet_npu(&io);                               /* STREAM_RUN_OK = every tensor written; else the identity */
 ulcnet_stream_post_process_freq(stream, ai_rc, out_re, out_im); /* accepted enhanced spectrum, else the error spectrum */
 ac_istft_push_planar(istft, out_re, out_im, out);              /* the application's WOLA: one hop, real output at hop 0 */

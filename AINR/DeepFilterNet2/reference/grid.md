@@ -51,8 +51,7 @@ grid, to confirm they equal the training values -- a checkpoint that genuinely n
 | `DFN2_GRID_ERR_NORM_ALPHA` | the fixed-tau EMA alpha (`dfn2_norm_alpha()` at `DFN2_ERB_NORM_TAU_SEC` / `DFN2_SPEC_NORM_TAU_SEC` and this grid's sample rate and hop) strictly between 0 and 1 as float32: a sample rate that rounds either alpha to 0 or 1 is refused. Since the seven normaliser settings are fixed constants now, a sample-rate sweep is the only way left to hit this |
 | `DFN2_GRID_ERR_INCONSISTENT` | (`dfn2_grid_validate()`) a derived field differs from what `dfn2_grid_make()` derives, or an alpha is not in (0, 1) |
 
-Status -8 and -13 are unassigned and are never reused (`DFN2_GRID_ERR_ERB_NORM` / `DFN2_GRID_ERR_SPEC_NORM` used to be -12 / -13;
-they merged into the single `DFN2_GRID_ERR_NORM_ALPHA` = -12). Every library entry point that takes a grid runs
+Status -8 and -13 are unassigned and are never reused. Every library entry point that takes a grid runs
 `dfn2_grid_validate()` and refuses an invalid one (-1 or NULL).
 
 **RAM.** The pool follows the grid and the pair (`dfn2_prepost_get_mem_size()`, 64-bit host, bytes). The application's `AcStft` /
@@ -60,17 +59,15 @@ they merged into the single `DFN2_GRID_ERR_NORM_ALPHA` = -12). Every library ent
 
 | grid (board table pair) | full | mask-only |
 |---|---|---|
-| 16 kHz, n_fft 256, n_erb 24, pair 0/0 | 44,336 | 7,504 |
-| 32 kHz, n_fft 512, n_erb 28, pair 0/0 | 56,304 | 10,256 |
-| 48 kHz, n_fft 1024, n_erb 32, pair 1/1 (mask-only 1/0) | 79,984 | 19,600 |
+| 16 kHz, n_fft 256, n_erb 24, pair 0/0 | 44,320 | 7,600 |
+| 32 kHz, n_fft 512, n_erb 28, pair 0/0 | 56,288 | 10,352 |
+| 48 kHz, n_fft 1024, n_erb 32, pair 1/1 (mask-only 1/0) | 79,968 | 19,696 |
 
-On the 48 kHz grid a deeper ring grows the full pool: 92,016 bytes at 2/3 (ring 6) and 104,048 at 2/4 (ring 7); `frames_per_call` 4 (pair 0/0, the lib holds
-the four frames of heads) gives 94,576. The recurrent state the shipped graph needs is 1,280 + 30,720 floats (`h_gru` and `df_convp_history`), the application's.
+On the 48 kHz grid a deeper ring grows the full pool: 92,000 bytes at 2/3 (ring 6) and 104,032 at 2/4 (ring 7); `frames_per_call` 4 (pair 0/0, the lib holds
+the four frames of heads) gives 94,560. The recurrent state the shipped graph needs is 1,280 + 30,720 floats (`h_gru` and `df_convp_history`), the application's.
 
-**What stays compile time**: `DFN2_FEATURE_VERSION`. The full / mask-only choice is not one: it is the spec's `mask_only`, read at run time, and
-`-DDFN2_MASK_ONLY` is refused by `dfn2_grid.h` with `#error`. The graph geometry (GRU rows and width, encoder channels, pathway window) is not in the
-library: it is what the application registers or the board's accelerator holds, and the descriptor's six interior fields are
-zero from `dfn2_model_io_descriptor_default()` and never read.
+**What stays compile time**: `DFN2_FEATURE_VERSION`. The full / mask-only choice is not one: it is the spec's `mask_only`, read at run time. The graph geometry (GRU rows and width, encoder channels, pathway window) is not in the
+library: it is what the application registers or the board's accelerator holds, and the descriptor has no field for it.
 
 **One build, both models, and pool identity.**
 

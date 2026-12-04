@@ -52,7 +52,7 @@ grid 與 state contract。<code>--format npz</code> 產生 NumPy archive 與
 <tr><td>RNNoise-ERB</td><td>3-frame ERB/complex feature + h1/h2/h3</td>
 <td>gain + <code>h1_out</code>/<code>h2_out</code>/<code>h3_out</code>（同位址就地）</td><td><code>lib/ainr/rnnoise_erb/process.c/h</code>（<code>RNNoiseState</code>，頻域；ERB 矩陣由應用端讀入、以指標借入）</td></tr>
 <tr><td>DeepFilterNet2</td><td>3-frame ERB/complex feature + <code>h_gru</code> (1,5,1,256) + 5-frame <code>df_convp_history</code> window</td>
-<td>mask/DF/alpha heads + <code>h_gru_out</code>／<code>df_convp_history_out</code>（同位址就地）</td><td><code>lib/ainr/dfn2/dfn2_process.c/h</code> +
+<td>mask/DF/alpha heads + <code>h_gru_out</code>／<code>df_convp_history_out</code>（同位址就地）</td><td><code>lib/ainr/dfn2/dfn2_grid.c/h</code> + <code>dfn2_process.c/h</code> +
 <code>dfn2_model_io.c/h</code>，外面包 <b><code>dfn2_prepost.c/h</code> 類別</b>（頻域；framing 與 ERB 矩陣由應用端提供）</td></tr>
 <tr><td><a href="../dfn3/reference/core.html">DeepFilterNet3</a></td><td>ERB (1,1,3,32)、complex (1,2,3,96)；<code>h_gru</code> (1,5,1,256)、<code>df_convp_history</code> (1,64,5,96)</td><td><code>erb_mask</code>、<code>df_coefs</code> + 兩個同形狀 state 輸出；沒有 alpha；layout 9</td><td><code>lib/ainr/dfn3/dfn3_process.c/h</code>、<code>dfn3_model_io.c/h</code>、<code>dfn3_prepost.c/h</code>；raw 低頻 DF / 高頻 ERB split</td></tr>
 <tr><td>GTCRN</td><td>mag/real/imag 三個 ERB 域特徵(host ERB 前向) + 六個 conv window + <code>h_tra</code> + <code>h_dpgrnn</code></td>
@@ -66,7 +66,7 @@ grid 與 state contract。<code>--format npz</code> 產生 NumPy archive 與
 <table>
 <tr><th>Model</th><th>Graph input/state</th><th>Graph output</th><th>C 前後處理</th></tr>
 <tr><td>Align-ULCNet</td><td>layout 18(唯一的 boundary):四個壓縮域特徵(error_mag/far_mag/error_cos/error_sin,host signed-pow 前端;壓縮域 error 頻譜留在 model_io state,不進 graph) + 四個 rank-4 state:K/V window <code>[1,32,D,TA]</code>(newest-first)、logit window <code>[1,32,W,D]</code>(oldest-first;W 16 kHz／256 為 9、其餘 grid 為 5)、單一 <code>h_gru [1,4,1,128]</code>(由應用端持有)</td>
-<td>graph 止於 complex_mask 1×1 Conv,output = 複數 mask(planar <code>[1,2,1,K]</code>;host 以壓縮域 error 乘它再逆冪) + <b>每個 state 的完整下一個 window</b>(shape 同輸入;位移在 graph 內:輸入端 Slice 加 Concat)</td><td><code>lib/aiaec/ulcnet/ulcnet_model_io.c/h</code>(<code>ulcnet_model_io_pre_frame()</code>／<code>_views()</code>／<code>_validate_run()</code>／<code>_post_frame()</code> 內建前後端),
+<td>graph 止於 complex_mask 1×1 Conv,output = 複數 mask(planar <code>[1,2,1,K]</code>;host 以壓縮域 error 乘它再逆冪) + <b>每個 state 的完整下一個 window</b>(shape 同輸入;位移在 graph 內:輸入端 Slice 加 Concat)</td><td><code>lib/aiaec/ulcnet/ulcnet_process.c/h</code> 與 <code>ulcnet_prepost.c</code>(<code>ulcnet_prepost_pre_frame()</code>／<code>_views()</code>／<code>_validate_run()</code>／<code>_post_frame()</code> 呼叫 <code>ulcnet_front_end()</code>／<code>ulcnet_back_end()</code> 的內建前後端),
 外面包 <b><code>ulcnet_prepost.c/h</code>（逐 frame 函式）</b></td></tr>
 <tr><td>Align-CRUSE</td><td>mic + far + conv/GRU/alignment state</td>
 <td>real mask + next state</td><td>無（沒有 C 程式碼）</td></tr>
@@ -86,16 +86,16 @@ calibration manifest 與 CPU descriptor 必須使用相同 D。</p>
 
 <p>Align-ULCNet、DeepVQE-S、DFN2 的 lib（<code>lib/aiaec/&lt;model&gt;/</code>、<code>lib/ainr/dfn2/</code> 的 <code>*_prepost.c/h</code>）只有<b>逐 frame 函式與模型 state</b>：特徵與正規化 EMA、模型 I/O 視窗、lookahead ring、逐 frame 後處理、輸出與 state 檢查、歸零與 generation、reset。
 <b>每一包的呼叫流程在各自的 stream</b>（<code>dfn2_stream</code>、<code>deepvqe_stream</code>、<code>ulcnet_stream</code>）：送件或旁路、發布張量 view、結案與失敗的順序、STFT／ISTFT、N&gt;1 時 N 次逐 frame 呼叫夾一次加速器，以及輸入範圍檢查
-（<code>DFN2_STREAM_ERR_RANGE</code>／<code>DEEPVQE_STREAM_ERR_RANGE</code>／<code>ULCNET_STREAM_ERR_RANGE</code> = −2，在任何狀態移動之前回；product 轉成 <code>*_ERR_NONFINITE_INPUT</code>）。lib 不含任何 stream 標頭，也沒有每包的 latch。
+（三個模型串流都回 <code>STREAM_ERR_RANGE</code> = −2，在任何狀態移動之前回；product 轉成 <code>*_ERR_NONFINITE_INPUT</code>）。lib 不含任何 stream 標頭，也沒有每包的 latch。
 DFN3、GTCRN、RNNoise-ERB 沒有 stream 層，維持原來的類別（<code>pre_process_freq</code>／<code>frame_open</code>／<code>frame_finish</code>／<code>frame_bypass</code>／<code>post_process_freq</code>），這一版沒有改。
 類別只處理<b>頻域</b>：framing（<code>AcStft</code>／<code>AcIstft</code>、FFT handle、window）由<b>應用端</b>（或 stream 的 PCM 入口）用 audiolib 建立並呼叫，lib 不持有；遞迴 state 同樣由應用端持有。
-建構的 API 形狀對這幾個類別相同，只是前綴 <code>&lt;pfx&gt;</code> 不同（<code>ulcnet</code> / <code>deepvqe</code> / <code>dfn2</code> / <code>dfn3</code>）：</p>
+建構的 API 形狀對 DFN2、Align-ULCNet、DeepVQE-S 的類別相同，只是前綴 <code>&lt;pfx&gt;</code> 不同（<code>ulcnet</code> / <code>deepvqe</code> / <code>dfn2</code>）；DFN3 維持原來的 <code>_init_ex</code>／<code>_create</code> 形狀（見下方「生命週期」）：</p>
 
-<pre>&lt;lib&gt;_grid_make(&amp;grid, &amp;spec);                  /* 執行期 grid；spec 是匯出模型定下的值（DFN2／DFN3 含 lookahead pair） */
-&lt;pfx&gt;_prepost_config_defaults(&amp;cfg, &amp;grid);        /* grid 複製進 cfg；DFN2／DFN3 再設 cfg.erb_fwd／erb_inv */
+<pre>&lt;lib&gt;_grid_make(&amp;spec, &amp;grid);                  /* 執行期 grid；輸入在前；spec 是匯出模型定下的值（DFN2 含 lookahead pair） */
+&lt;pfx&gt;_prepost_config_defaults(&amp;cfg, &amp;grid);        /* grid 複製進 cfg；DFN2 再設 cfg.erb_fwd／erb_inv */
 float host：cfg 登錄 state 緩衝（指標＋元素數，全登或全不登）；板端：不登錄
-&lt;pfx&gt;_prepost_get_mem_size(&amp;cfg, &amp;req);            /* reject-first：壞參數回 −1、req 不動 */
-p = &lt;pfx&gt;_prepost_init(pool, req.bytes, &amp;cfg);       /* 或 _init_ex(pool, bytes, &amp;cfg, &amp;expected)；host 工具：_create(&amp;cfg) */</pre>
+bytes = &lt;pfx&gt;_prepost_get_mem_size(&amp;cfg);           /* reject-first：壞參數回 0 */
+p = &lt;pfx&gt;_prepost_init(&amp;cfg, pool, bytes);            /* 壞 config、未對齊或太小的 pool 回 NULL；沒有 descriptor */</pre>
 
 <p><b>DFN2、DeepVQE-S、Align-ULCNet：stream 內部每包的順序</b>（整合者呼叫的是 stream 入口，不是這些函式）：</p>
 
@@ -128,15 +128,15 @@ p = &lt;pfx&gt;_prepost_init(pool, req.bytes, &amp;cfg);       /* 或 _init_ex(p
 
 <p><b>一 hop = 一次推論</b>（第一個 hop 起有沒有 job）：Align-ULCNet 與 DeepVQE-S <b>從 hop 0 起每一包都有一次推論</b>，沒有暖機拍。
 DFN2（N = 1）與 DFN3 的前 M 個 hop（M = <code>mask_lookahead</code>，出貨 M = 1 即第一個 hop）<b>沒有 job</b>：圖的視窗是
-<code>[t−(2−M), …, t+M]</code>，右鄰居還沒到，所以 pre 回 0、不開幀、加速器不跑，登錄 state 與 generation 不動，輸出是零頻譜（<code>valid</code> 為 0；DFN2 的 <code>DFN2HopIO.action</code> = <code>STREAM_WORK_BYPASS</code>），之後每 hop 一次 job。
+<code>[t−(2−M), …, t+M]</code>，右鄰居還沒到，所以不開幀、加速器不跑（逐 frame 的 <code>pre_frame</code> 回 NOT_READY，stream 的 pre 回 1 且 <code>DFN2HopIO.action</code> = <code>STREAM_WORK_BYPASS</code>），登錄 state 與 generation 不動，輸出是零頻譜（<code>dfn2_stream_valid_frames()</code> 為 0），之後每 hop 一次 job。
 DFN2 的 N&gt;1 在任何 <code>mask_lookahead</code> 都每一包一個 job：一包取最新 N+2 個 frame，heads 是 frame T−N+1−M..T−M，第一包前 M 個 head 屬於串流開始之前的 frame，被丟棄，該拍輸出零頻譜。
 M 與 <code>df_lookahead</code> D 是 <code>DFN2GridSpec</code>／<code>DFN3GridSpec</code> 的欄位（15 組合法 pair，出貨 1/1；圖本身與 pair 無關，metadata 記錄 pair；見 <a href="../dfn2/reference/core.html#memory">DeepFilterNet2 頻域與模型契約</a>）。
 DFN2 另可匯出每次 invocation N 個 frame 的 graph（<code>--frames-per-call N</code>，輸入 N+2 個 feature frame、輸出 N 個 frame 的 heads）：
-N 是 <code>DFN2GridSpec.frames_per_call</code>（1..64），N&gt;1 的一包 N 個 frame 走 <code>dfn2_stream</code> 的 packet 入口，一次 job，<code>dfn2_prepost_latency_frames()</code> = M + D（與 N 無關）；pipelines 固定 N=1。</p>
+N 是 <code>DFN2GridSpec.frames_per_call</code>（1..64），N&gt;1 的一包 N 個 frame 走 <code>dfn2_stream</code> 的同一組入口，一次 job，<code>dfn2_prepost_latency_frames()</code> = M + D（與 N 無關）；pipelines 固定 N=1。</p>
 
 <p><b>pipeline 層的對應</b>：四個應用（<code>mono_alignulcnet</code>、<code>4ch_alignulcnet</code>、<code>mono_aec_dfn_res</code>、<code>4ch_aec_bf_dfn_res</code>）把同一個 hop 拆成開幀 → 取張量 → 呼叫端在 NPU 上推論 → 回報 rc → 收幀。
 DFN2 應用用 <code>dfn/dfn_hop.h</code>：<code>dfn_hop_begin()</code> → <code>while (dfn_hop_nn_begin() &gt; 0) { 推論; dfn_hop_nn_end(rc) }</code> → <code>dfn_hop_end()</code>，job 是 <code>DfnHopJob</code>（模型串流的 <code>DFN2HopIO</code>：<code>DFN2PrepostInputs/Outputs</code> 視圖與 <code>state_generation</code>）。
-ULCNet 應用用模型串流的頻譜進出口 <code>stream/aiaec/ulcnet/ulcnet_stream.h</code>：應用端的 <code>ac_stft_push_planar()</code> → <code>ulcnet_stream_pre_process_freq()</code>（回 1 並交出 <code>UlcnetHopIO</code>：<code>UlcnetModelIoInputs/Outputs</code> 視圖與 <code>state_generation</code>；回 0 表示本 hop 無模型幀）→ 推論 → <code>ulcnet_stream_post_process_freq(rc)</code> → 應用端的 <code>ac_istft_push_planar()</code>。
+ULCNet 應用用模型串流的頻譜進出口 <code>stream/aiaec/ulcnet/ulcnet_stream.h</code>：應用端的 <code>ac_stft_push_planar()</code> → <code>ulcnet_stream_pre_process_freq()</code>（回 1 並交出 <code>UlcnetHopIO</code>：<code>action</code>、<code>UlcnetPrepostInputs/Outputs</code> 視圖與 <code>state_generation</code>；<code>action</code> 為 BYPASS 表示本 hop 無模型幀）→ 推論 → <code>ulcnet_stream_post_process_freq(rc)</code> → 應用端的 <code>ac_istft_push_planar()</code>。
 兩者都是：<code>rc==0</code> 且輸出有限才提交，否則該幀走 identity；輸出預填 NaN；合成剛好一個 hop。
 DFN 應用經 rate bridge 時一個 native hop 可能有 0..2 個幀，所以 <code>dfn_hop_nn_begin()</code> 放在迴圈裡。
 逐步呼叫序列與時序圖見「相關檔案」，另見 <code>pipelines/README.md</code> 的 Call flow。</p>
@@ -154,7 +154,7 @@ lib 沒有每包的 latch：<code>views</code> 每次執行都重新預填 NaN�
 序列錯誤（上一包還沒收就再 pre、沒有 pre 就 post）由 stream 的 <code>pending</code> 擋下，回 −1。DFN3 的 <code>frame_finish</code> 沒有 <code>frame_open</code> 就回 −1，幀還開著時再呼叫 <code>pre_process_freq</code> 回 −1，<code>frame_bypass</code> 該幀取 identity、遞迴 state 維持原樣。</p>
 
 <p><b>遞迴 state：就地綁定，由應用端持有</b>。每個 state 張量只有一個 buffer、位址在實例壽命內不變，沒有交替的 bank、沒有指標交換、沒有複製路徑。
-float host 把 buffer（指標與<b>元素數</b>，不是 byte）登錄在 config：DFN2／DFN3 的 <code>gru_hidden</code>／<code>df_convp_history</code>、Align-ULCNet 的 <code>key_history</code>／<code>value_history</code>／<code>logit_history</code>／<code>h_gru</code>、
+float host 把 buffer（指標與<b>元素數</b>，不是 byte）登錄在 config：DFN2 的 <code>h_gru</code>／<code>df_convp_history</code>、DFN3 的 <code>gru_hidden</code>／<code>df_convp_history</code>、Align-ULCNet 的 <code>key_history</code>／<code>value_history</code>／<code>logit_history</code>／<code>h_gru</code>、
 DeepVQE-S 的 <code>state[16]</code>、GTCRN 的 <code>state[8]</code>、RNNoise-ERB 的 <code>h1</code>／<code>h2</code>／<code>h3</code>；init 與 reset 歸零它們，<code>validate_run</code>（DFN3 為 <code>frame_finish</code>，GTCRN 為 <code>state_validate</code>）掃過每個 buffer 的<b>全部元素</b>，
 舊格子裡殘留的非有限值也會被拒。板端不登錄（view 回 NULL 與 0），state 由加速器的 buffer 保存。登錄規則一律「全登或全不登」，只給指標或只給元素數會被拒；
 登錄的 buffer 不在 pool 大小與 hash 裡，生命期由應用端負責。
@@ -166,20 +166,13 @@ Concat 的結果就是輸出，沒有 state 輸出由 Slice 產生；被丟掉�
 匯出時 <code>validate_inplace_state_graph()</code>（<code>AINR/onnx_streaming_contract.py</code>，AIAEC 匯出器經 <code>validate_inplace_state_contract</code> 呼叫同一份實作）逐檔檢查這個結構，metadata 帶 <code>state_binding = in_place_same_address</code>，
 並為每個 window 宣告丟哪一端（AINR 的 <code>state_slicing</code> 內 <code>drop</code>、AIAEC 的 <code>state_window_drop</code>：time-ordered window 為 <code>first</code>，newest-first ring 為 <code>last</code>），驗證器只接受那一端的 Slice 範圍。RNNoise-ERB 的匯出器只寫 <code>state_layout_version</code>，不寫 <code>state_binding</code>，也不跑這項檢查。</p>
 
-<p><b>state generation</b>：<code>&lt;pfx&gt;_prepost_state_generation()</code>（DFN2、DFN3、Align-ULCNet 的 <code>*_model_io_state_generation()</code> 依同一規則）、
+<p><b>state generation</b>：<code>&lt;pfx&gt;_prepost_state_generation()</code>（DFN2、DFN3、Align-ULCNet、DeepVQE-S）、
 <code>gtcrn_process_state_generation()</code>、<code>rnnoise_state_generation()</code> 數 C 端把 state 重啟的次數：<code>reset</code>、被拒絕的 <code>validate_run</code>（DFN3、GTCRN、RNNoise-ERB 為被拒絕的 <code>frame_finish</code>／validate）與 stream 在執行失敗時呼叫的 <code>zero_state</code> 各加一，有沒有登錄 state 都照算。
 pipelines 的 <code>dfn_hop_state_generation()</code>（<code>job.state_generation</code>）同理（模型串流不登錄 state，state 在模型 callback 手上）。
 板端 sample 比較這個值，與上次看到的不同就用量化後的 0 重填 state 輸入。
-起始值不同（DFN2、DFN3、GTCRN、RNNoise-ERB 的 init 後為 1，Align-ULCNet、DeepVQE-S 為 0），所以只比較「是否變動」，不假設起始值。</p>
+每個物件 init 後都是 1，板端仍只比較「是否變動」，不假設起始值。</p>
 
-<p><b>生命週期</b>兩條（<code>audiolib/common/include/fft_wrapper.h</code>「Static memory support」）：
-板端 <code>_init</code>／<code>_init_ex</code> 建構在 caller pool 上，host 工具用
-<code>_create</code>／<code>_destroy</code>（GTCRN、RNNoise-ERB 沒有）。<code>_init_ex</code> 多收一個 <b>MemReq</b>
-（32 byte：<code>descriptor_version</code>、<code>layout_version</code>、必為 0 的 <code>reserved0</code>、<code>build_flags_hash</code>、<code>alignment</code>、<code>reserved</code>、<code>bytes</code>；
-RNNoise-ERB 為 24 byte、沒有 reserved 欄）當<b>陳舊 pool 閘</b>：<code>build_flags_hash</code>（FNV-1a-32）折入 grid、layout 與 carve 版號
-（Align-ULCNet、DeepVQE-S 另折入 D；pool 大小與 D 無關，hash 仍隨 D 變）：為別的 grid／D／build
-量出來的 pool 會被<b>拒絕</b>，不會被重新解讀。<code>_destroy</code> 對 <code>_init</code>
-實例是真正的 no-op、可重複呼叫；<code>_create</code> 實例只能毀一次。</p>
+<p><b>生命週期</b>（<code>audiolib/common/include/fft_wrapper.h</code>「Static memory support」）：DFN2、Align-ULCNet、DeepVQE-S 的類別只有 <code>&lt;pfx&gt;_prepost_init(cfg, pool, bytes)</code>，板端與 host 都建構在 caller pool 上，類別本身沒有 descriptor，也沒有 heap 版建構；pool 的<b>陳舊閘</b>在 stream 層：<code>*_stream_get_mem_size()</code> 填 32-byte 的 <code>StreamPoolDesc</code>（<code>descriptor_version</code>、<code>layout_version</code>、必為 0 的 <code>reserved0</code>、<code>build_flags_hash</code>、<code>alignment</code>、必為 0 的 <code>reserved1</code>、<code>bytes</code>），<code>*_stream_init()</code> 必收並整份比對；<code>build_flags_hash</code>（FNV-1a-32）折入 grid（Align-ULCNet、DeepVQE-S 的 D 在 grid 內，pool 大小與 D 無關，hash 仍隨 D 變）、stream 與 prepost 的版號與旗標：為別的 grid／D／build 量出來的 pool 會被<b>拒絕</b>，不會被重新解讀。DFN3、GTCRN、RNNoise-ERB 維持 <code>_init</code>／<code>_init_ex</code>：<code>_init_ex</code> 多收一個 <b>MemReq</b>（32 byte；RNNoise-ERB 為 24 byte、沒有 reserved 欄）當陳舊 pool 閘，DFN3 另有 host 工具用的 <code>_create</code>／<code>_destroy</code>（GTCRN、RNNoise-ERB 沒有；<code>_destroy</code> 對 <code>_init</code> 實例是真正的 no-op、可重複呼叫，<code>_create</code> 實例只能毀一次）。</p>
 
 
 
@@ -231,7 +224,7 @@ RNNoise-ERB 為 24 byte、沒有 reserved 欄）當<b>陳舊 pool 閘</b>：<cod
 <code>state_tensor_count</code>），而且是<b>從剛建好的 graph 量出來</b>而不是手寫重述
 （<code>layout_version</code> 目前為 4，signal input 是 host 壓縮後的 planar 頻譜）。
 其中 <code>conv_window_frames</code>、<code>score_window_frames</code>、<code>gru_layers</code>、<code>gru_hidden</code> 是模型內部，C 端不讀；
-讀 metadata 的 host 用 <code>deepvqe_prepost_descriptor_validate(&amp;grid, &amp;d)</code> 比對其餘欄位（<code>delay_depth</code> 只檢範圍）；板端 sample 不讀 <code>c_descriptor</code>，只依位置核對埠的數量、shape、格式與配對。
+讀 metadata 的 host 用 <code>deepvqe_model_io_descriptor_validate(&amp;grid, &amp;d)</code> 比對其餘欄位（<code>delay_depth</code> 只檢範圍）；板端 sample 不讀 <code>c_descriptor</code>，只依位置核對埠的數量、shape、格式與配對。
 Align-CRUSE 與 CAGCRN 分別提供 real mask 和 complex mask 的頻域合成 helper。</p>
 
 <h2 id="section-6">Build</h2>

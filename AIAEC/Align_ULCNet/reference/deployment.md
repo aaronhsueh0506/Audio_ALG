@@ -105,7 +105,7 @@ Outputs per invocation:
 
 | tensor | float32 shape | CPU action |
 |---|---:|---|
-| `output` | `[1,2,1,BINS]` | the learned complex mask, planar (plane 0 real, plane 1 imaginary); multiply the compressed error spectrum by it, apply the inverse signed power (`sign(x) * |x|^(1/0.3)`). `ulcnet_model_io_post_frame()` does both; the application's `AcIstft` does the IFFT and overlap-add |
+| `output` | `[1,2,1,BINS]` | the learned complex mask, planar (plane 0 real, plane 1 imaginary); multiply the compressed error spectrum by it, apply the inverse signed power (`sign(x) * |x|^(1/0.3)`). `ulcnet_prepost_post_frame()` does both; the application's `AcIstft` does the IFFT and overlap-add |
 | `key_history_out` | `[1,32,D,TA_BINS]` | bound to the address of `key_history` |
 | `value_history_out` | `[1,32,D,TA_BINS]` | bound to the address of `value_history` |
 | `logit_history_out` | `[1,32,W,D]` | bound to the address of `logit_history` |
@@ -137,60 +137,61 @@ output produced by a Slice, and `state_binding = in_place_same_address` in the
 metadata. `query_now` is not state and is not returned. Delay distribution is
 debug-only and is not part of the production ABI.
 
-`ulcnet_model_io_state_generation()` (also exposed as
-`ulcnet_prepost_state_generation()`) counts the times the C side
+`ulcnet_prepost_state_generation()` counts the times the C side
 restarted the state: `reset`, `zero_state`, each refused run and each run reported as
 started and failed (`aiaec.h`: any status except `STREAM_RUN_OK` and
-`STREAM_RUN_NOT_STARTED`) add one, whether or not state is registered; it is 0
+`STREAM_RUN_NOT_STARTED`) add one, whether or not state is registered; it is 1
 after init. A board whose accelerator keeps fixed-point state loads the
 quantized representation of zero into its state inputs at start and whenever
 the value differs from the one it last saw; it does not track failures itself.
 
-A board that calls the model I/O layer directly uses it in this order (error
+A board that calls the pre/post class directly uses it in this order (error
 paths fail open and must not call `post_frame` with incomplete accelerator
 outputs):
 
 ```c
-UlcnetGridSpec spec = { .sample_rate = 16000, .n_fft = 512, .delay_depth = 8 };
+UlcnetGridSpec spec = { .sample_rate = 16000, .n_fft = 512, .delay_depth = 8, .frames_per_call = 1 };
 UlcnetGrid grid;
 UlcnetModelIoDescriptor desc;
-UlcnetModelIoMemReq req;
-UlcnetModelIoInputs in;
-UlcnetModelIoOutputs out;
-UlcnetModelIoState *state;
-uint32_t generation_seen;
+UlcnetPrepostConfig cfg;
+UlcnetPrepostInputs in;
+UlcnetPrepostOutputs out;
+UlcnetPrepost *state;
+size_t bytes;
+unsigned int generation_seen;
 void *pool;  /* board static arena address, assigned after the size query */
 
-ulcnet_grid_make(&grid, &spec);                  /* what the graph was exported for */
+ulcnet_grid_make(&spec, &grid);                  /* what the graph was exported for */
 ulcnet_model_io_descriptor_default(&grid, &desc);
-ulcnet_model_io_get_mem_requirements(&desc, &req);
-/* Assign pool to req.bytes at req.alignment in the board's static arena. */
-state = ulcnet_model_io_init(pool, req.bytes, &desc, NULL);  /* NULL: the accelerator holds the state */
-generation_seen = ulcnet_model_io_state_generation(state);
+ulcnet_prepost_config_defaults(&cfg, &grid);     /* nothing registered: the accelerator holds the state */
+bytes = ulcnet_prepost_get_mem_size(&cfg);       /* 0 = refused */
+/* Assign pool to bytes at ULCNET_PREPOST_ALIGNMENT in the board's static arena. */
+state = ulcnet_prepost_init(&cfg, pool, bytes);
+generation_seen = ulcnet_prepost_state_generation(state);
 /* ... load the quantized zero into the accelerator's state buffers ... */
 
 /* per hop */
-if (ulcnet_model_io_state_generation(state) != generation_seen) {
+if (ulcnet_prepost_state_generation(state) != generation_seen) {
     /* ... reload the quantized zero into the accelerator's state buffers ... */
-    generation_seen = ulcnet_model_io_state_generation(state);
+    generation_seen = ulcnet_prepost_state_generation(state);
 }
-ulcnet_model_io_pre_frame(state, 0, err_re, err_im, far_re, far_im, 0);
-ulcnet_model_io_views(state, &in, &out);
+ulcnet_prepost_pre_frame(state, 0, err_re, err_im, far_re, far_im, 0);
+ulcnet_prepost_views(state, &in, &out);
 /* Bind in.* to the accelerator inputs and every out.*_out to the address of
- * the matching in.* state (a float host registers its buffers with
- * UlcnetModelIoStateBuffers instead of NULL; views() returns them). The
- * runtime reads all state inputs before it writes any state output. */
+ * the matching in.* state (a float host registers its buffers in the config
+ * instead; views() returns them). The runtime reads all state inputs before
+ * it writes any state output. */
 if (run_accelerator(&in, &out) == 0 &&
-    ulcnet_model_io_validate_run(state) == 0 &&
-    ulcnet_model_io_post_frame(state, 0, enhanced_re, enhanced_im) == 0) {
+    ulcnet_prepost_validate_run(state) == ULCNET_PREPOST_OK &&
+    ulcnet_prepost_post_frame(state, 0, enhanced_re, enhanced_im) == ULCNET_PREPOST_OK) {
     /* enhanced_re/im may now be sent to the synthesis (ac_istft_push_planar). */
 } else {
     /* Output the linear-error hop. A refused validate_run() already advanced
-     * the state generation; a non-finite enhanced bin (post_frame() returns -2)
-     * needs one ulcnet_model_io_reset(state) from the caller. Either way the
-     * next hop's check reloads the board's state (a float host's registered
-     * buffers are zeroed); a run that was never finished leaves the state as
-     * the accelerator wrote it. */
+     * the state generation; a non-finite enhanced bin (post_frame() returns
+     * ULCNET_PREPOST_ERR_NONFINITE) needs one ulcnet_prepost_zero_state(state)
+     * from the caller. Either way the next hop's check reloads the board's
+     * state (a float host's registered buffers are zeroed); a run that was
+     * never finished leaves the state as the accelerator wrote it. */
 }
 ```
 
@@ -306,8 +307,8 @@ model-local `export_onnx.py` is a supported user entry point.
 ## Graph boundary
 
 There is one boundary and no layout switch: the fixed front and back ends run on
-the host (`stream_features`, `host_back_end`; C: `ulcnet_model_io_pre_frame`,
-`ulcnet_model_io_views` and `ulcnet_model_io_post_frame`), the graph binds the four feature tensors and four
+the host (`stream_features`, `host_back_end`; C: `ulcnet_prepost_pre_frame`,
+`ulcnet_prepost_views` and `ulcnet_prepost_post_frame`), the graph binds the four feature tensors and four
 rank-4 state tensors, and the two subband GRU hiddens travel as one `h_gru`.
 `export_onnx.py` and `inference.py calib` take no layout flag, and
 `inference.py calib` exports the graph from the same model instance in the same
@@ -349,15 +350,13 @@ inputs keeps its own quantization scale, and `sqrt`/`atan2`/`pow` stay out of
 the graph.
 
 A descriptor written for any other layout fails `ulcnet_model_io_descriptor_validate()` on
-`layout_version != ULCNET_MODEL_IO_LAYOUT_VERSION`, and
-`ulcnet_prepost_get_mem_size()` and `_init()` refuse a nonzero
-`model_layout_version` other than this build's layout (18 for one frame per
-call, 19 for a packet). The K/V and logit
+`layout_version != ulcnet_model_io_layout_version(grid)`: `ULCNET_MODEL_IO_LAYOUT_VERSION` (18) for one frame per
+call, `ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION` (19) for N of two or more. The K/V and logit
 windows are full windows (D and 5 frames) and the two GRU hiddens are one
 tensor. The mask is a quantization target of its own: the `complex_mask` 1x1
 Conv has no activation, so its range comes from calibration.
 
-`ulcnet_model_io.c/.h` carve the feature tensors, the mask staging and the
+`ulcnet_prepost.c/.h` carve the feature tensors, the mask staging and the
 compressed error spectrum from one caller-owned pool; its size follows the
 grid, not D, and it holds no recurrent state. The state is the application's
 (see "Stateless accelerator deployment"). `views()` NaN-fills only `output`
@@ -368,7 +367,7 @@ in the pool. `validate_run()` updates no state: it checks that `output` (the mas
 finite and, when state is registered, that every element of every registered
 buffer is (a non-finite value left in an older window slot would reach `output`
 on a later frame); on a non-finite value the registered buffers are zeroed
-(cold start), the state generation advances once and -1 is returned.
+(cold start), the state generation advances once and `ULCNET_PREPOST_ERR_NONFINITE` (-2) is returned.
 `post_frame()` then multiplies the compressed error spectrum of a slot by the
 mask and applies the inverse signed power into the caller's arrays, and checks
 that the enhanced spectrum is finite: a finite mask can overflow the inverse
@@ -402,8 +401,8 @@ lifecycle and per-hop sequence of the model streams are described once, in
 frame is the error spectrum because stream 0 is a residual, and it leaves every
 state tensor as the accelerator wrote it (a runtime that reported failure is
 taken not to have written; with in-place state the board zeroes the state
-before the next run); the pool's `build_flags_hash`
-still folds D, so `_init_ex` refuses a pool recorded for another D although the
+before the next run); the stream's pool descriptor (`build_flags_hash`)
+still folds D, so `ulcnet_stream_init()` refuses a descriptor recorded for another D although the
 bytes are equal. The class gate is `tests/test_ulcnet_prepost_c.py`.
 
 The mono and four-channel example applications drive the model

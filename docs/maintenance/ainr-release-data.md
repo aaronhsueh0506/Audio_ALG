@@ -4,8 +4,8 @@
 
 ## 模型選擇
 
-- 模型由呼叫端在 `AinrConfig.model_id` 指定（`ainr.h` 的巨集；標頭不出現模型名稱）；`AINR_MODEL_ID_NONE`（0）與未知值在每個入口（`ainr_get_mem_size()`／`ainr_get_graph_info()`／`ainr_init()`，兩個 family）都回 `AINR_ERR_MODEL_ID`，沒有預設模型。`AinrGraphInfo.model_id` 回報同一個值。
-- 沒有產品標頭與編譯期綁定（`ainr_product.h`、`AINR_PRODUCT_MODEL_ID` 已移除）。一個 `libainr.a`（與一個 `libdfn2_stream.a`）服務三個模型：lite 是 mask-only 模型，由 `DFN2GridSpec.mask_only = 1` 在執行期選定（`dfn2_grids.h` 的 lite 列），不是建置開關。`AINR_ERR_MODEL_ID` 只對 `AINR_MODEL_ID_NONE` 與未知值回。
+- 模型由呼叫端在 `AinrConfig.model_id` 指定（`ainr.h` 的巨集；標頭不出現模型名稱）；0 與未知值在每個入口（`ainr_get_mem_size()`／`ainr_get_graph_info()`／`ainr_init()`，兩個 family）都回 `AINR_ERR_MODEL_ID`，沒有預設模型。`AinrGraphInfo.model_id` 回報同一個值。
+- 沒有產品標頭與編譯期綁定。一個 `libainr.a`（與一個 `libdfn2_stream.a`）服務三個模型：lite 是 mask-only 模型，由 `DFN2GridSpec.mask_only = 1` 在執行期選定（`dfn2_grids.h` 的 lite 列），不是建置開關。`AINR_ERR_MODEL_ID` 只對 0 與未知值回。
 
 | ID 常數 | 值 | 模型 |
 |---|---:|---|
@@ -13,7 +13,7 @@
 | `AINR_MODEL_ID_LITE` | 2 | lite（mask-only），48 kHz 的 mask_lookahead 1 |
 | `AINR_MODEL_ID_FULL_L0` | 3 | full，所有 grid 的 mask_lookahead 0 |
 
-ID 數值在發布紀錄指定正式值之前是暫定。量化資料夾不是函式庫的選擇，由 sample 的 `SAMPLE_MODEL_DIR` 決定；sample 以 `SAMPLE_MODEL_ID`（數字，可用 `-D` 覆蓋）填 `cfg.model_id`。`make -C stream/ainr test-ainr-model-id` 涵蓋模型選擇：NONE 與未知值回 `AINR_ERR_MODEL_ID`，三個模型各自解析自己的 grid。
+ID 數值在發布紀錄指定正式值之前是暫定。量化資料夾不是函式庫的選擇，由 sample 的 `SAMPLE_MODEL_DIR` 決定；sample 以 `SAMPLE_MODEL_ID`（數字，可用 `-D` 覆蓋）填 `cfg.model_id`。`make -C stream/ainr test-model-id` 涵蓋模型選擇：0 與未知值回 `AINR_ERR_MODEL_ID`，三個模型各自解析自己的 grid。
 
 ## Grid 表的模型欄位
 
@@ -34,7 +34,7 @@ N>1 在任何 mask lookahead 都可用：full 的 48 kHz／1024 有 N = 1、2 �
 
 ## Graph 與 ERB 檔
 
-- `graph_io_dfn2.h` 的每一列只描述 graph 的埠（輸入與輸出的 shape、state 數量），不帶檔名；`AinrGraphInfo` 沒有 `file`，函式庫不回報檔名。每支 board sample 對每個模型、grid 與 N 都開同一個平放的檔 `SAMPLE_MODEL_DIR "/nvt_model.bin"`（巨集，預設 `/mnt/sd/audio_model/16x16`；不同量化放在不同資料夾，檔名相同）；放進去的是哪一個 model.bin，由發布端控管，不在本庫。DeepVQE-S 與 Align-ULCNet 同樣開 `nvt_model.bin`（列見 `graph_io_deepvqes.h`、`graph_io_alignulcnet.h`）。
+- `graph_io_dfn2.h` 的每一列只描述 graph 的埠（輸入與輸出的 shape、state 數量），不帶檔名；`AinrGraphInfo` 沒有 `file`，函式庫不回報檔名。每支 board sample 對每個模型、grid 與 N 都開同一個平放的檔 `SAMPLE_MODEL_DIR "/nvt_model.bin"`（巨集，預設 `/mnt/sd/audio_model/16x16`；不同量化放在不同資料夾，檔名相同）；放進去的是哪一個 model.bin，由發布端控管，不在本庫。DeepVQE-S 與 Align-ULCNet 同樣開 `nvt_model.bin`（列見 `graph_io_deepvqe.h`、`graph_io_ulcnet.h`）。
 - graph 與組態不符時，release sample 不做 pre-check：輸入 buffer 依 `gi.ports` 配置並以該 shape 交給加速器，shape 的比對由加速器 SDK 在 `net_set`／`net_proc` 做（比對完整 shape 還是只比 size 未驗證）；兩個 full 模型的 48 kHz graph 埠相同，任何比對都分不出。
 - ERB 矩陣檔依 `(sr, n_erb)` 命名，與量化無關；檔名由 sample 組成 `SAMPLE_TABLE_DIR "/fb_<cfg.sr>_<gi.n_erb>.bin"`（`fb_16000_24.bin`、`fb_32000_28.bin`、`fb_48000_32.bin`；`cfg.sr` 是模型 grid 的取樣率，16 kHz host 上的橋接 sample 用 48000），`gi.n_bins`、`gi.n_erb` 由 `ainr_get_graph_info()` 在 `ainr_init()` 之前給。sample 以 `stream/ainr/ainr_erb_file.h` 的 `ainr_erb_file_load()` 從 `SAMPLE_TABLE_DIR`（預設 `/mnt/sd/audio_model/tables`）讀入並核對檔頭的 `n_bins`、`n_erb`，把兩個表指標與 `n_erb = gi.n_erb` 放進 `AinrConfig`。格式見 `docs/html/models/dfn2/reference/grid.html` 的 ERB 一節（`export_erb_matrix.py --format bin` 的 `erb_matrix.bin` 改名）。
 - 登錄的 graph 是否已交付、量化版本是否與該列的 grid 與 N 相符，本庫沒有核對紀錄。full 16 kHz／256／N=8 與 mask_lookahead 0 模型的 32 kHz、48 kHz 各列都只有 graph 列；交付與是否相符待交付端確認。
@@ -42,10 +42,10 @@ N>1 在任何 mask lookahead 都可用：full 的 48 kHz／1024 有 N = 1、2 �
 ## 驗收入口
 
 ```sh
-make -C stream/ainr test                 # dfn2、freq、latency、blocks、freq-nonfinite、state-generation、pool-gates、atten-lim、model-id、graph-io、link-only
+make -C stream/ainr test                 # model-id、graph-io、block、batching、freq、nonfinite、pool-gates、state-generation、latency、atten-lim
 make -C stream test                      # 單一 libai_audio.a：兩個標頭的每個模型 ID
 ```
 
-`make -C stream/ainr test` 是單一命令：各模型的測項對 full 與 lite（`-DAINR_TEST_MODEL_ID=AINR_MODEL_ID_LITE`）各跑一次，`test-ainr-graph-io` 跑三個 ID，`test-link-only-ainr` 連結同一個 archive 並跑 full 與 lite。
+`make -C stream/ainr test` 是單一命令：各模型的測項對 full 與 lite（`-DAINR_TEST_MODEL_ID=AINR_MODEL_ID_LITE`）各跑一次，`test-graph-io` 跑三個 ID；連結同一個 archive 並跑每個模型 ID 的往返由 `make -C stream test`（`stream/tests/test_ai_audio.c`）涵蓋，兩個 family 各一次。
 
 這些測項以主機與替身加速器執行，不涉及正式 graph、SDK 或目標板。

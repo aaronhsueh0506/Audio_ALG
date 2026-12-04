@@ -27,9 +27,9 @@
 <table>
 <tr><th>階段</th><th>mono(<code>mono_aec_dfn_res</code>)</th><th>4ch(<code>4ch_aec_bf_dfn_res</code>)</th></tr>
 <tr><td>設定</td><td><code>aec_resolve_signal_grid()</code>、<code>aec_config_from_level(&amp;aec_cfg, AEC_LEVEL_BALANCED, sr)</code>,再設 <code>delay_*</code>、<code>residual = AEC_RESIDUAL_FULL</code>(<code>main.c</code> 的 <code>derive_lane()</code>;8 kHz 也可)</td><td><code>array_sample_default_config(&amp;cfg, sr)</code>(<code>AecConfig</code>,<code>n_mics = 4</code>、<code>residual = FULL</code>),改 <code>delay_mode</code>／<code>delay_num_filters</code>／<code>fixed_delay_samples</code>;<code>array_sample_beam_default_params()</code>(陣列幾何、DOA、BF、fallback VAD)。RES 增益級在 array 內,不另設定</td></tr>
-<tr><td>DFN2 設定</td><td>一列 <code>DFN2GridSpec</code>(模型的性質,應用端的表;範例 main 由 <code>--ai-sample-rate</code>／<code>--ai-fft-size</code> 選)→ <code>dfn2_grid_make(&amp;mg, &amp;spec)</code>;讀 ERB 矩陣(正向 bin-major、反向 band-major 各一塊,由應用端持有);<code>dfn2_model_io_descriptor_default(&amp;mg, &amp;desc)</code>;<code>dfn_hop_pool_plan_init(&amp;plan, &amp;mg)</code>,填 <code>plan.stream_cfg.erb_fwd</code>／<code>erb_inv</code>／<code>atten_lim_db</code> 與 <code>plan.model</code>(8／16 kHz host 經 bridge,只收 48 kHz／1024 的模型;host 在模型自己的取樣率時不建 bridge)</td><td>同左(<code>dfn_hop_pool_plan(&amp;plan, sr, cfg.fft_size)</code> 把 <code>cfg.fft_size</code> 交給 bridge)</td></tr>
-<tr><td>查大小</td><td><code>aec_get_mem_size()</code>;<code>dfn_hop_pool_plan()</code> + <code>dfn_hop_pool_bytes()</code>(內含 <code>dfn2_stream_get_mem_size()</code>、換算緩衝,再加 <code>ainr_bridge_get_mem_requirements()</code>,48 kHz 則是 <code>ac_istft_get_mem_size()</code> 與輸出頻譜)</td><td><code>aec_get_mem_requirements()</code>、<code>aec_resolve_signal_grid()</code>(取 <code>n_freqs</code>／<code>fft_size</code>)、<code>aec_get_mem_requirements()</code>、<code>array_sample_beam_get_mem_size()</code>;其餘同左</td></tr>
-<tr><td>init</td><td><code>aec_init()</code>;<code>dfn_hop_pool_build()</code>(<code>dfn2_stream_init_ex()</code>,再 <code>ainr_bridge_init_ex()</code> + <code>dfn_hop_init_bridge()</code> 或 <code>ac_istft_init()</code> + <code>dfn_hop_init_direct()</code>)</td><td><code>aec_init_ex()</code>(<code>aec_init_ex()</code>:四條 lane、estimator、融合與增益級同一塊 pool)、<code>array_sample_beam_init(…, aec)</code>;其餘同左</td></tr>
+<tr><td>DFN2 設定</td><td>一列 <code>DFN2GridSpec</code>(模型的性質,應用端的表;範例 main 由 <code>--ai-sample-rate</code>／<code>--ai-fft-size</code> 選)→ <code>dfn2_grid_make(&amp;spec, &amp;mg)</code>;讀 ERB 矩陣(正向 bin-major、反向 band-major 各一塊,由應用端持有);<code>dfn2_model_io_descriptor_default(&amp;mg, &amp;desc)</code>;<code>dfn_hop_pool_plan_init(&amp;plan, &amp;mg)</code>,填 <code>plan.stream_cfg.erb_fwd</code>／<code>erb_inv</code>／<code>atten_lim_db</code> 與 <code>plan.model</code>(8／16 kHz host 經 bridge,只收 48 kHz／1024 的模型;host 在模型自己的取樣率時不建 bridge)</td><td>同左(<code>dfn_hop_pool_plan(&amp;plan, sr, cfg.fft_size)</code> 把 <code>cfg.fft_size</code> 交給 bridge)</td></tr>
+<tr><td>查大小</td><td><code>aec_get_mem_size()</code>;<code>dfn_hop_pool_plan()</code> + <code>dfn_hop_pool_bytes()</code>(內含 <code>dfn2_stream_get_mem_size()</code>、換算緩衝,再加 <code>ainr_bridge_get_mem_size()</code>,48 kHz 則是 <code>ac_istft_get_mem_size()</code> 與輸出頻譜)</td><td><code>aec_get_mem_requirements()</code>、<code>aec_resolve_signal_grid()</code>(取 <code>n_freqs</code>／<code>fft_size</code>)、<code>aec_get_mem_requirements()</code>、<code>array_sample_beam_get_mem_size()</code>;其餘同左</td></tr>
+<tr><td>init</td><td><code>aec_init()</code>;<code>dfn_hop_pool_build()</code>(<code>dfn2_stream_init()</code>,再 <code>ainr_bridge_init()</code> + <code>dfn_hop_init_bridge()</code> 或 <code>ac_istft_init()</code> + <code>dfn_hop_init_direct()</code>)</td><td><code>aec_init_ex()</code>(<code>aec_init_ex()</code>:四條 lane、estimator、融合與增益級同一塊 pool)、<code>array_sample_beam_init(…, aec)</code>;其餘同左</td></tr>
 <tr><td>每 hop</td><td><code>aec_process_linear()</code>、<code>aec_process_residual()</code>、<code>aec_get_residual()</code>、P 形成(<code>aec_apply_gain()</code>)、<code>dfn_hop_process()</code>(或 begin／nn／end)</td><td><code>array_sample_beam_process[_with_activity]()</code>、<code>array_sample_beam_fuse()</code>(<code>aec_process_residual()</code> + <code>aec_get_residual()</code>)、P 形成(<code>aec_apply_gain()</code>)、<code>dfn_hop_*</code></td></tr>
 <tr><td>hop 之間</td><td><code>aec_set_level()</code>、<code>dfn_hop_set_atten_lim()</code></td><td><code>aec_set_level(aec, …)</code>(array 的增益級)、<code>dfn_hop_set_atten_lim()</code></td></tr>
 <tr><td>reset</td><td><code>aec_reset()</code> + <code>dfn_hop_reset()</code>(並更新所記的 <code>aec_post_reset_serial()</code>)</td><td><code>array_sample_beam_reset()</code>(連帶 reset array 的 lane、estimator 與增益級)+ <code>dfn_hop_reset()</code></td></tr>
@@ -246,7 +246,7 @@ int four_dfn_run(void) {
 <tr><th>呼叫</th><th>成功</th><th>失敗／拒絕</th><th>呼叫端該做什麼</th></tr>
 <tr><td><code>dfn2_grid_make()</code></td><td>0(<code>DFN2_GRID_OK</code>,grid 已寫入)</td><td>負的狀態碼(<code>dfn2_grid_status_text()</code> 轉成字串);grid 未動</td><td>修正 spec 或換 grid,不要 init</td></tr>
 <tr><td><code>aec_resolve_signal_grid()</code>(<code>AEC_OK</code>／<code>AEC_ERR_ARG</code>)、<code>*_get_mem_requirements()</code>、<code>array_sample_*_get_mem_size()</code>、<code>dfn_hop_pool_plan()</code></td><td>0</td><td>-1(<code>aec_get_mem_size()</code> 回 0);輸出未定義</td><td>不要 init;檢查格點與延遲設定</td></tr>
-<tr><td><code>aec_init()</code>／<code>aec_init_ex()</code>(array 與 mono 相同)、<code>dfn_*_init[_ex]()</code>、<code>array_sample_beam_init()</code>、<code>ac_istft_init()</code></td><td>物件指標(已是 reset 狀態)</td><td>NULL:pool 未 16-byte 對齊、太小、設定被拒、或 <code>_ex</code> 的 descriptor 與目前 build 不符</td><td>重新查大小並配置;pool 內容可以是髒的</td></tr>
+<tr><td><code>aec_init()</code>／<code>aec_init_ex()</code>(array 與 mono 相同)、<code>dfn_*_init()</code>、<code>array_sample_beam_init()</code>、<code>ac_istft_init()</code></td><td>物件指標(已是 reset 狀態)</td><td>NULL:pool 未 16-byte 對齊、太小、設定被拒、或傳入的 descriptor 與目前 build 不符(<code>dfn2_stream_init()</code>、<code>ainr_bridge_init()</code>)</td><td>重新查大小並配置;pool 內容可以是髒的</td></tr>
 <tr><td><code>aec_process_linear()</code>、<code>aec_process_residual()</code>、<code>aec_get_residual()</code>(mono)</td><td><code>AEC_OK</code>,<code>AecResidualView</code> 已填(借用至下一次 process／reset)</td><td><code>AEC_ERR_ARG</code>／<code>AEC_ERR_MODE</code>／<code>AEC_ERR_SEQUENCE</code>;<code>residual</code> 低於 <code>FULL</code> 時 <code>res_gain</code> 為 NULL、<code>aec_apply_gain()</code> 回 <code>AEC_ERR_MODE</code></td><td>全部一起 reset</td></tr>
 <tr><td><code>array_sample_beam_process*()</code></td><td><code>AEC_OK</code></td><td><code>AEC_ERR_ARG</code>(NULL／非有限樣本,狀態未動)、<code>AEC_ERR_DSP</code>(lane 拒絕,array 已 reset)</td><td>全部一起 reset</td></tr>
 <tr><td><code>array_sample_beam_fuse()</code></td><td><code>AEC_OK</code>,<code>AecResidualView</code> 已填</td><td><code>AEC_ERR_SEQUENCE</code>(沒有本 hop 的 beam,未改)、<code>AEC_ERR_ARG</code>(NULL,未改)、<code>AEC_ERR_MODE</code>(<code>STATE</code> 的 array,未改)、<code>AEC_ERR_DSP</code> 等其他拒絕(含非有限或溢位的融合輸出):helper 與 array 已整個 reset</td><td>全部一起 reset</td></tr>
@@ -267,7 +267,7 @@ int four_dfn_run(void) {
   | aec_get_mem_size(&amp;aec_cfg)|                           |                           |
   |--------------------------&gt;|                           |                           |
   |&lt;- bytes(0 = 設定被拒) ----|                           |                           |
-  | dfn_hop_pool_plan(&amp;plan, sr, fft_size):dfn2_stream_get_mem_size() + 換算緩衝 + ainr_bridge_get_mem_requirements()(8 / 16 kHz host)
+  | dfn_hop_pool_plan(&amp;plan, sr, fft_size):dfn2_stream_get_mem_size() + 換算緩衝 + ainr_bridge_get_mem_size()(8 / 16 kHz host)
   |------------------------------------------------------&gt;|                           |
   | 0(plan.stream_req / bridge_req 已填;dfn_hop_pool_bytes(&amp;plan) 為尾段大小)| -1(reject-first) |
   |&lt;------------------------------------------------------|                           |
@@ -278,8 +278,8 @@ int four_dfn_run(void) {
   |&lt;- Aec* | NULL ------------|                           |                           |
   | dfn_hop_pool_build(&amp;plan, cur, n_freqs, hop_size, &amp;hop)
   |------------------------------------------------------&gt;|                           |
-  |   dfn2_stream_init_ex(&amp;plan.stream_cfg, mem, bytes, &amp;plan.stream_req)(erb_inv 不是 partition of unity 在這裡被拒)
-  |   ainr_bridge_init_ex(mem, bytes, &amp;plan.bridge_cfg, &amp;plan.bridge_req) + dfn_hop_init_bridge()      8 / 16 kHz host
+  |   dfn2_stream_init(&amp;plan.stream_cfg, mem, bytes, &amp;plan.stream_req)(erb_inv 不是 partition of unity 在這裡被拒)
+  |   ainr_bridge_init(&amp;plan.bridge_cfg, mem, bytes, &amp;plan.bridge_req, &amp;bridge) + dfn_hop_init_bridge()      8 / 16 kHz host
   |   ac_istft_init(mem, ib, &amp;scfg) + dfn_hop_init_direct()                  僅 48 kHz host ---------&gt;|
   | 0 | -1(對齊、大小、stale descriptor、格點不符皆會被拒);出來即 reset 狀態           |
   |&lt;------------------------------------------------------|                           |
@@ -300,9 +300,9 @@ int four_dfn_run(void) {
   | (4ch:array_sample_post_reset_due(&amp;handled, &amp;v) -> 橋內合成 reset / 48 kHz 延後 L 個 hop 清 hop.istft) |       |
   | aec_apply_gain(aec, NULL, P) -> P = B*G_res;cng_on 時 aec_apply_cng(aec, NULL, P)  |                          |
   |-- dfn_hop_begin(&amp;hop, B, P) ------------&gt;|                          |                          |
-  |                          |                          | B、P 乘 dfn2_stft_scale;dfn2_stream_pre_process_freq_dual(est, app, &amp;job) |
+  |                          |                          | dfn2_stream_pre_process_freq(est = B, app = P, &amp;job)(串流乘 dfn2_stft_scale) |
   |                          |                          |-------------------------&gt;|                          |
-  |                          |                          | 0 = 沒有 job(前 M 個 hop)、1 = SUBMIT(之後每個 hop)| -1(非有限或超過 2^63 的 bin:state 不動) |
+  |                          |                          | 1,job.action = BYPASS(前 M 個 hop 沒有 job)或 SUBMIT(之後每個 hop)| STREAM_ERR_RANGE(-2,非有限或超過 2^63 的 bin:state 不動)、STREAM_ERR_CONTRACT(-1) |
   |                          |                          |&lt;-------------------------|                          |
 -- 路徑 A:dfn_hop_process = begin + 迴圈{ nn_begin; nn_end(dfn_hop_infer(&amp;hop, &amp;job)) } + end -----------------------------
   |                          |                          | dfn_hop_infer(&amp;hop, &amp;job):plan 的 model.infer(user, &amp;job.inputs, &amp;job.outputs)
@@ -316,7 +316,7 @@ int four_dfn_run(void) {
   |-- job.inputs -&gt; 加速器 -&gt; job.outputs(輸出預填 NaN,要寫滿) ----------------------------------------------&gt;|
   |&lt;- rc -----------------------------------------------------------------------------------------------------|
   |-- dfn_hop_nn_end(&amp;hop, rc) ------------------------&gt;|                          |                          |
-  |                          |                          | dfn2_stream_post_process_freq(stream, rc, re, im, &amp;valid);valid ? 乘 dfn2_stft_unscale : 全零 |
+  |                          |                          | dfn2_stream_post_process_freq(stream, rc, re, im);dfn2_stream_valid_frames() ? 輸出 : 全零 |
   |                          |                          |-------------------------&gt;|                          |
   |                          |                          |                          | rc != 0 -&gt; post_frame_identity()(時鐘照走);輸出未寫或非有限 -&gt; validate_run 被拒(state generation +1)-&gt; post_frame_identity()
 -- 收尾(兩條路徑相同) ----------------------------------------------------------------------------------------------------
@@ -342,16 +342,16 @@ int four_dfn_run(void) {
   |                          |-------------------------&gt;|                          |                          |
   |                          |                          | FIFO 每滿 512:ac_stft_push x2(sqrt-Hann 1024/512)   |
   |                          |&lt;- 1:frame.estimate_spec(B48)/ apply_spec(P48)/ out_spec | 0:本 hop 沒有幀 |
-  |                          | B48、P48 乘 dfn2_stft_scale;dfn2_stream_pre_process_freq_dual(est, app, &amp;job)     |
+  |                          | dfn2_stream_pre_process_freq(est = B48, app = P48, &amp;job)(串流乘 dfn2_stft_scale)   |
   |                          |----------------------------------------------------&gt;|                          |
-  |                          | 0 或 1(前 M 個 48 kHz 幀沒有 job,模型不跑)|                          |
+  |                          | 1(前 M 個 48 kHz 幀的 job.action 是 BYPASS,模型不跑)|                          |
   |                          |&lt;----------------------------------------------------|                          |
   |&lt;- 1 = job 已開 | 0 = 本 hop 沒有幀 | -1 ------------|                          |                          |
   |-- job.inputs -&gt; 加速器 -&gt; job.outputs -------------------------------------------------------------------&gt;|
   |&lt;- rc -----------------------------------------------------------------------------------------------------|
   | dfn_hop_nn_end(&amp;hop, rc) |                          |                          |                          |
   |-------------------------&gt;|                          |                          |                          |
-  |                          | dfn2_stream_post_process_freq(stream, rc, re, im, &amp;valid) -&gt; frame.out_spec(乘 dfn2_stft_unscale,或全零) |
+  |                          | dfn2_stream_post_process_freq(stream, rc, re, im) -&gt; frame.out_spec(valid_frames 為 0 時全零) |
   |                          |----------------------------------------------------&gt;|                          |
   |                          | ainr_bridge_model_end(bridge)                       |                          |
   |                          |-------------------------&gt;|                          |                          |

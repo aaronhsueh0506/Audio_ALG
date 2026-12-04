@@ -170,7 +170,7 @@ lanes, the shared estimator, the alignment ring, the fusion buffers and the gain
     objects with their own size queries and inits: the sample helper array_sample_beam_get_mem_size /
     array_sample_beam_init (SRP-PHAT, BF), anr_get_mem_size / anr_init,
     ac_istft_get_mem_size / ac_istft_init (the 4ch_static sample synthesis carries its own window table; optionally borrow aec_synthesis_window(a) as in mono),
-    ulcnet_stream_get_mem_size(&cfg, &req) / ulcnet_stream_init_ex(&cfg, mem, bytes, &req) (cfg.grid from ulcnet_grid_make, cfg.freq_only = 1; the spectrum entries run no STFT, so an AcStft for the raw far hop and an AcIstft for the output come with ac_*_get_mem_size / init),
+    ulcnet_stream_get_mem_size(&cfg, &desc) / ulcnet_stream_init(&cfg, mem, bytes, &desc) (cfg.grid from ulcnet_grid_make(&spec, &grid), cfg.freq_only = 1; the spectrum entries run no STFT, so an AcStft for the raw far hop and an AcIstft for the output come with ac_*_get_mem_size / init),
     for DFN2 the example tail of dfn/dfn_hop_pool.h: dfn_hop_pool_plan_init(&plan, &model_grid) / dfn_hop_pool_plan /
     dfn_hop_pool_bytes / dfn_hop_pool_build (the model stream dfn2_stream in memory mode with freq_only, the conversion buffers, then the
     AinrBridge, or the synthesis when the host rate equals the model grid's; model_grid from dfn2_grid_make;
@@ -213,8 +213,8 @@ AEC delay change does not reset them:
 ```
 // ULCNet (stream/aiaec/ulcnet/ulcnet_stream.h, the spectrum entries)
 ac_stft_push_planar(far_stft, far, far_re, far_im);                // the application's analysis (mono: also err_stft on formed_hop)
-pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, delay, &io);
-if (pre == 1)                                                      // 1 = a frame is open (UlcnetHopIO), 0 = the reprime hop
+pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, &event, &io);
+if (pre == 1 && io.action == STREAM_WORK_SUBMIT)                   // 1 = the call is open (UlcnetHopIO); BYPASS = the reprime hop
     rc = run_npu(&io);                                             // io.outputs.output is NaN-prefilled; write every value
 ulcnet_stream_post_process_freq(stream, rc, out_re, out_im);       // rc != 0 or a non-finite mask / output => the error spectrum
 ac_istft_push_planar(ulc_istft, out_re, out_im, out);              // the application's WOLA, exactly one hop
@@ -242,9 +242,9 @@ caller drives directly (`ulcnet_prepost_state_generation()`). The counter advanc
 commit (a non-finite head or one beyond `DFN2_PREPOST_HEAD_LIMIT`, and for Align-ULCNet also a finite head whose enhanced spectrum is not finite) of a real frame, and on a run
 status that is neither 0 nor `STREAM_RUN_NOT_STARTED` (`ainr.h` / `aiaec.h`: the callback reports `STREAM_RUN_NOT_STARTED` for a failure before the accelerator
 was started, `STREAM_RUN_FAILED` for one from the start on, 0 only when every head was read back); a committed frame leaves it alone, and so does
-`STREAM_RUN_NOT_STARTED` (except an Align-ULCNet packet, N > 1, with an event hop: +1). The callback keeps one value, the generation at the last zeroing, and zeroes the
+`STREAM_RUN_NOT_STARTED` (except an Align-ULCNet call of N > 1 hops with an event hop: +1). The callback keeps one value, the generation at the last zeroing, and zeroes the
 accelerator's state before a run when the generation it is handed differs; it records the value only when the zeroing succeeded, and reports
-`STREAM_RUN_NOT_STARTED` otherwise. No separate "recovery pending" flag exists. A block whose `StreamWork.action` is `STREAM_WORK_BYPASS` is not run. It starts at 1 for the DFN2 objects and at 0 for the Align-ULCNet ones:
+`STREAM_RUN_NOT_STARTED` otherwise. No separate "recovery pending" flag exists. A block whose `StreamWork.action` is `STREAM_WORK_BYPASS` is not run. It starts at 1 for every model object:
 compare it, never assume the value. A float host that drives a pre/post class registers its own state buffers in that class's config
 instead, and the library zeroes and checks them; the DFN2 model stream and bridge register none.
 

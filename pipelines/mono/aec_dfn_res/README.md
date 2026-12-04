@@ -9,7 +9,7 @@ model stream (`stream/ainr/dfn2/dfn2_stream.h`, memory mode, `freq_only`; below 
 `stream/ainr/bridge/ainr_bridge.h` around it) separately, forms P in
 `rig_process()`, and `dfn/dfn_hop.h` runs the network between the post-RES spectrum and the
 synthesis. `dfn/dfn_hop_pool.h` sizes and carves the DFN tail of the pool (the model stream, the
-scale-conversion buffers, then the synthesis and the output spectrum, or the bridge):
+planar spectrum buffers, then the synthesis and the output spectrum, or the bridge):
 
 ```text
 mic/ref -> aec_process_linear(aec, mic, ref); aec_process_residual(aec, NULL)
@@ -76,7 +76,7 @@ the bridge delay on a native grid (the same test pins the delay with a
 near-end impulse, the frame schedule, and, where the delay is a whole number of native samples, the pass-band
 error against the conventional 16/8 kHz output, observed at about 1e-5 against a gate of 1e-3 for the shipped pair,
 on streams that carry hard-reset events with the bridge's synthesis cleared on the hop of the event). The bridge's own
-native-grid synthesis (`ainr_bridge_get_host_hops()`) equals the hand-written chain bit for bit at 16 kHz/256,
+native-grid synthesis (`ainr_bridge_get_host_hops()` of `ainr_bridge_internal.h`) equals the hand-written chain bit for bit at 16 kHz/256,
 16 kHz/512 and 8 kHz/256 on streams that fire the guard and reset the post chain, and stays within the window rounding
 of `aec_process()` (audiolib's default window against the AEC's table; observed below 1e-7); a bridge that ignores
 the event or clears one hop late fails both gates.
@@ -106,10 +106,10 @@ DFN2 grid. Neither the DFN2 library nor the pipeline units hold a grid (see [`AI
 (default 48000 / 1024) with `dfn2_grid_make()`, using the two-row table of `dfn/dfn_example_args.h`
 (16000/256 -> n_erb 24, df_bins 96, lookahead 0/0; 48000/1024 -> 32, 96, 1/1; no 32 kHz row, the AEC has none; any other
 pair is refused with the list, exit 2) and hands it to `DfnHopPoolPlan.stream_cfg.grid` (`dfn_hop_pool_plan_init()`). The model stream takes its rate and FFT size from that grid, and
-`DfnHop` its input and output scales (1/sqrt(n_fft) and its inverse). A host at the model's rate needs no bridge:
+the model stream applies the input and output scales (1/sqrt(n_fft) and its inverse) on its `_freq` entries. A host at the model's rate needs no bridge:
 `--ai-sample-rate 16000 --ai-fft-size 256` with the 16 kHz host runs straight through the model stream (hop 128, algorithmic latency 128
-samples for the 0/0 row, pool 301,312 B), against 800 samples and
-454,720 B for the shipped 48 kHz model with the same 16 kHz host through the bridge. The bridge exists only for the shipped
+samples for the 0/0 row, pool 302,368 B), against 800 samples and
+458,832 B for the shipped 48 kHz model with the same 16 kHz host through the bridge. The bridge exists only for the shipped
 48 kHz / 1024 model (`dfn_hop_pool_plan()` returns -1 on any other model grid) and its hosts stay 8 kHz and 16 kHz, so a 16 kHz model
 refuses a host of another rate ("pool query rejected", exit 1), and the 48 kHz host needs the 48 kHz model. The banner prints the model
 grid and whether the model stream runs on the host grid or through the bridge. `tests/test_mono_dfn.c` and the Python reference cover the shipped grid; `dfn/tests/test_dfn_hop.c` holds the hop to a hand-written recipe on the model stream, and `make test-dfn-grids` runs it on the 16 and 32 kHz test grids.
@@ -157,9 +157,9 @@ App                 Aec           DfnHop + DFN2Stream (+ AinrBridge)        AcIs
  |-- dfn2_grid_make (row of --ai-sample-rate / --ai-fft-size); load the ERB file (--erb)
  |-- aec_resolve_signal_grid; aec_config_from_level; aec_get_mem_size / aec_init -->|
  |-- dfn_hop_pool_plan_init / dfn_hop_pool_plan / dfn_hop_pool_bytes / dfn_hop_pool_build:
- |     dfn2_stream_get_mem_size / dfn2_stream_init_ex (memory mode, freq_only), the six conversion buffers, then
+ |     dfn2_stream_get_mem_size / dfn2_stream_init (memory mode, freq_only), the six conversion buffers, then
  |     ac_istft_init + dfn_hop_init_direct                               (host at the DFN2 rate: 48 kHz as shipped)
- |     or ainr_bridge_get_mem_requirements / ainr_bridge_init_ex + dfn_hop_init_bridge   (8 / 16 kHz host)
+ |     or ainr_bridge_get_mem_size / ainr_bridge_init + dfn_hop_init_bridge   (8 / 16 kHz host)
  |   per hop: aec_process_linear --> aec_process_residual --> follow_post_reset --> aec_get_residual
  |            --> aec_apply_gain (+ aec_apply_cng, off by default) -> P = B * G_res
  |            --> dfn_hop_begin(B, P) --> while (dfn_hop_nn_begin == 1) { model; dfn_hop_nn_end } --> dfn_hop_end --> out
@@ -178,7 +178,7 @@ model grid (the grid of the plan; 48 kHz / 1024 / 512 as shipped), `dfn2_stft_sc
 bridge's FIR resamplers and frame schedule, the AEC and DFN2 model constants. Public functions are the
 `dfn2_stream_*` of `stream/ainr/dfn2/dfn2_stream.h`, the `ainr_bridge_*` of `stream/ainr/bridge/ainr_bridge.h` and the
 `dfn_hop_*` / `dfn_hop_pool_*` of `dfn/dfn_hop.h` / `dfn/dfn_hop_pool.h`; the stream and the bridge carry 32-byte descriptors
-(`DFN2_STREAM_LAYOUT_VERSION`, `AINR_BRIDGE_LAYOUT_VERSION`), which `dfn_hop_pool_build()` hands to their `_init_ex`.
+(`DFN2_STREAM_LAYOUT_VERSION`, `AINR_BRIDGE_LAYOUT_VERSION`), which `dfn_hop_pool_build()` hands to their `init` (`dfn2_stream_init()`, `ainr_bridge_init()`).
 
 ## Compute admission
 
@@ -199,13 +199,13 @@ resampler count and must be included in the board measurement.
 
 Pool printed by the skeleton (`mono_aec_dfn_res`, matched delay, five-filter bank, NE10; the sum
 of `aec_get_mem_size()`, the post spectrum buffer of the RES path and the DFN tail of
-`dfn_hop_pool_bytes()`, each part 16-byte aligned): 454,720 bytes at the 16 kHz default (the AEC and the RES post spectrum plus a
-DFN tail of 214,448 bytes: the model stream 84,272, the six conversion buffers 12,312 and the bridge 117,856),
-921,648 bytes at 48 kHz (a DFN tail of 143,536 bytes: the stream and the buffers as above, the synthesis 42,832 and the
+`dfn_hop_pool_bytes()`, each part 16-byte aligned): 458,832 bytes at the 16 kHz default (the AEC and the RES post spectrum plus a
+DFN tail of 218,560 bytes: the model stream 88,400, the six conversion buffers 12,312 and the bridge 117,840),
+925,776 bytes at 48 kHz (a DFN tail of 147,664 bytes: the stream and the buffers as above, the synthesis 42,832 and the
 output spectrum 4,104; the conventional MMSE-LSA chain on the 48 kHz
-grid needs 956,240 bytes) and 427,984 bytes at 8 kHz (tail 216,080). The 16 kHz / 256 model on a 16 kHz host: 301,312 bytes
-(tail 61,040: stream 45,552, buffers 3,096, synthesis 11,344, spectrum 1,032). The stream is a `freq_only` one
-(`DFN2StreamConfig.freq_only`, set by `dfn_hop_pool_plan()`): its pool is the `DFN2Prepost` (79,984 of the 84,272 bytes), with no
+grid needs 956,240 bytes) and 432,096 bytes at 8 kHz (tail 220,192). The 16 kHz / 256 model on a 16 kHz host: 302,368 bytes
+(tail 62,096: stream 46,608, buffers 3,096, synthesis 11,344, spectrum 1,032). The stream is a `freq_only` one
+(`DFN2StreamConfig.freq_only`, set by `dfn_hop_pool_plan()`): its pool is the `DFN2Prepost` (79,968 of the 88,400 bytes), with no
 analysis, synthesis or PCM buffer, since the hop uses the spectrum entries only. Model weights, accelerator activation/
 workspace memory and the recurrent state are external to this descriptor (the state of the shipped graph is
 1,280 + 30,720 float32 values, registered by a float host or held by the accelerator); adding int8 weights alone

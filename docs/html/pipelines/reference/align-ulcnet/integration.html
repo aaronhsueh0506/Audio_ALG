@@ -25,10 +25,10 @@
 <h2 id="section-1">1. 呼叫順序</h2>
 <table>
 <tr><th>階段</th><th>mono(<code>mono_alignulcnet</code>)</th><th>4ch(<code>4ch_alignulcnet</code>)</th></tr>
-<tr><td>設定</td><td><code>ulcnet_grid_make(&amp;grid, &amp;spec)</code>;<code>aec_config_from_level(&amp;cfg, AEC_LEVEL_BALANCED, grid.sample_rate)</code> 加 <code>fft_size = grid.n_fft</code>、<code>delay_*</code>、<code>residual = AEC_RESIDUAL_STATE</code>(<code>main.c</code> 的 <code>derive_lane()</code>)</td><td><code>ulcnet_grid_make(&amp;grid, &amp;spec)</code>;<code>array_sample_default_config(&amp;cfg, grid.sample_rate)</code>;<code>fft_size = grid.n_fft</code>、<code>residual = AEC_RESIDUAL_STATE</code>、<code>delay_*</code>;helper 參數 <code>array_sample_beam_default_params()</code></td></tr>
-<tr><td>模型 descriptor</td><td><code>ulcnet_model_io_descriptor_default(&amp;grid, &amp;desc)</code>(板端由匯出 metadata 填;<code>grid.delay_depth</code> 必須等於匯出時的 D)→ <code>ulcnet_model_io_descriptor_validate(&amp;grid, &amp;desc)</code> 與 <code>ulcnet_model_io_descriptor_frames(&amp;desc) == 1</code></td><td>同左</td></tr>
+<tr><td>設定</td><td><code>ulcnet_grid_make(&amp;spec, &amp;grid)</code>;<code>aec_config_from_level(&amp;cfg, AEC_LEVEL_BALANCED, grid.sample_rate)</code> 加 <code>fft_size = grid.n_fft</code>、<code>delay_*</code>、<code>residual = AEC_RESIDUAL_STATE</code>(<code>main.c</code> 的 <code>derive_lane()</code>)</td><td><code>ulcnet_grid_make(&amp;spec, &amp;grid)</code>;<code>array_sample_default_config(&amp;cfg, grid.sample_rate)</code>;<code>fft_size = grid.n_fft</code>、<code>residual = AEC_RESIDUAL_STATE</code>、<code>delay_*</code>;helper 參數 <code>array_sample_beam_default_params()</code></td></tr>
+<tr><td>模型 descriptor</td><td><code>ulcnet_model_io_descriptor_default(&amp;grid, &amp;desc)</code>(板端由匯出 metadata 填;<code>grid.delay_depth</code> 必須等於匯出時的 D)→ <code>ulcnet_model_io_descriptor_validate(&amp;grid, &amp;desc)</code> 與 <code>desc.frames_per_call == 1</code></td><td>同左</td></tr>
 <tr><td>查大小</td><td><code>aec_get_mem_size()</code>、<code>ulcnet_stream_get_mem_size(&amp;scfg, &amp;sreq)</code>、<code>ac_stft_get_mem_size()</code>／<code>ac_istft_get_mem_size()</code></td><td><code>aec_get_mem_requirements()</code>、<code>array_sample_beam_get_mem_size()</code>、<code>ulcnet_stream_get_mem_size(&amp;scfg, &amp;sreq)</code>、<code>ac_stft_get_mem_size()</code>／<code>ac_istft_get_mem_size()</code></td></tr>
-<tr><td>init</td><td><code>aec_init()</code>、<code>ulcnet_stream_init_ex(&amp;scfg, mem, bytes, &amp;sreq)</code>(串流不登錄 state:板端 state 在加速器裡)、<code>ac_stft_init()</code> ×2、<code>ac_istft_init()</code></td><td><code>aec_init_ex()</code>、<code>array_sample_beam_init(…, aec)</code>、<code>ulcnet_stream_init_ex()</code>、<code>ac_stft_init()</code>、<code>ac_istft_init()</code></td></tr>
+<tr><td>init</td><td><code>aec_init()</code>、<code>ulcnet_stream_init(&amp;scfg, mem, bytes, &amp;sreq)</code>(串流不登錄 state:板端 state 在加速器裡)、<code>ac_stft_init()</code> ×2、<code>ac_istft_init()</code></td><td><code>aec_init_ex()</code>、<code>array_sample_beam_init(…, aec)</code>、<code>ulcnet_stream_init()</code>、<code>ac_stft_init()</code>、<code>ac_istft_init()</code></td></tr>
 <tr><td>每 hop</td><td><code>aec_process_linear()</code>、<code>aec_process_residual()</code>、<code>aec_get_residual()</code>、<code>aec_get_linear()</code>、兩次 <code>ac_stft_push_planar()</code>、<code>ulcnet_stream_pre_process_freq()</code>、(回 1 時)加速器、<code>ulcnet_stream_post_process_freq()</code>、<code>ac_istft_push_planar()</code></td><td><code>array_sample_beam_process_with_activity()</code>、<code>ac_stft_push_planar()</code>、<code>beam.spectrum</code> 拆成平面、<code>ulcnet_stream_pre_process_freq()</code>、(回 1 時)加速器、<code>ulcnet_stream_post_process_freq()</code>、<code>ac_istft_push_planar()</code></td></tr>
 <tr><td>hop 之間</td><td>無 setter(沒有可調的強度面)</td><td>無 setter</td></tr>
 <tr><td>reset</td><td><code>aec_reset()</code> + <code>ulcnet_stream_reset()</code> + <code>ac_stft_reset()</code> ×2 + <code>ac_istft_reset()</code></td><td><code>array_sample_beam_reset()</code>(連帶 array)+ <code>ulcnet_stream_reset()</code> + <code>ac_stft_reset()</code> + <code>ac_istft_reset()</code></td></tr>
@@ -36,7 +36,7 @@
 </table>
 
 <h2 id="section-2">2. mono 範例</h2>
-<p>完整函式:grid、lane、descriptor 檢查、pool 切分、init、每 hop、destroy。<code>board_run_stateless()</code>、<code>board_sync_state()</code>、<code>next_hop()</code>、<code>emit_hop()</code> 由板端提供;<code>board_run_stateless()</code> 讀完所有 state 輸入後才寫輸出,並把每個 <code>*_out</code> 寫到對應輸入的位址(見 <a href="configuration.html#details">Align-ULCNet pipeline 參數與狀態</a>)。板端 state 在加速器裡:啟動時載入量化 0,之後每次跑加速器前比對 <code>io.state_generation</code>(init 後為 0,reset、alignment 邊界與被拒的 frame 各加 1),與上次看到的值不同就重載;推論失敗後也重填。範例已在 <code>-Wall -Wextra -Werror</code> 下編譯。</p>
+<p>完整函式:grid、lane、descriptor 檢查、pool 切分、init、每 hop、destroy。<code>board_run_stateless()</code>、<code>board_sync_state()</code>、<code>next_hop()</code>、<code>emit_hop()</code> 由板端提供;<code>board_run_stateless()</code> 讀完所有 state 輸入後才寫輸出,並把每個 <code>*_out</code> 寫到對應輸入的位址(見 <a href="configuration.html#details">Align-ULCNet pipeline 參數與狀態</a>)。板端 state 在加速器裡:啟動時載入量化 0,之後每次跑加速器前比對 <code>io.state_generation</code>(init 後為 1,reset、alignment 邊界與被拒的 frame 各加 1),與上次看到的值不同就重載;推論失敗後也重填。範例已在 <code>-Wall -Wextra -Werror</code> 下編譯。</p>
 <pre>#include "aec.h"
 #include "audio_stft.h"
 #include "ulcnet_stream.h"
@@ -45,16 +45,16 @@
 #include &lt;string.h&gt;
 
 /* 板端提供:無狀態的單幀 tensor invocation(回 0 = 已寫滿 outputs)、state 同步、取 hop 與輸出 */
-extern int  board_run_stateless(const UlcnetModelIoInputs *in, UlcnetModelIoOutputs *out);
+extern int  board_run_stateless(const UlcnetPrepostInputs *in, UlcnetPrepostOutputs *out);
 extern void board_sync_state(uint32_t generation);      /* 與上次看到的值不同就把加速器的 state 重載為量化 0 */
 extern int  next_hop(float *mic, float *ref);
 extern void emit_hop(const float *out, int n);
 
 int mono_ulcnet_run(void) {
     /* 1. 模型的 grid(執行期值;delay_depth 必須等於匯出時的 D)與 residual = STATE 的 Aec */
-    const UlcnetGridSpec spec = { .sample_rate = 16000, .n_fft = 512, .delay_depth = 8 };
+    const UlcnetGridSpec spec = { .sample_rate = 16000, .n_fft = 512, .delay_depth = 8, .frames_per_call = 1 };
     UlcnetGrid grid;
-    if (ulcnet_grid_make(&amp;grid, &amp;spec) != ULCNET_GRID_OK) return -1;
+    if (ulcnet_grid_make(&amp;spec, &amp;grid) != ULCNET_GRID_OK) return -1;
     AecConfig aec_cfg;
     aec_config_from_level(&amp;aec_cfg, AEC_LEVEL_BALANCED, grid.sample_rate);   /* 此鏈不使用其增益 */
     aec_cfg.fft_size = grid.n_fft;
@@ -66,13 +66,13 @@ int mono_ulcnet_run(void) {
     UlcnetModelIoDescriptor desc;
     if (ulcnet_model_io_descriptor_default(&amp;grid, &amp;desc) != 0 ||
         ulcnet_model_io_descriptor_validate(&amp;grid, &amp;desc) != 0 ||
-        ulcnet_model_io_descriptor_frames(&amp;desc) != 1) return -1;
+        desc.frames_per_call != 1) return -1;
 
     /* 3. Aec、模型串流、應用端的 STFT／ISTFT 與六段頻譜平面,同一塊 pool;串流不登錄 state(state 在加速器裡) */
     UlcnetStreamConfig scfg;
-    UlcnetStreamMemReq sreq;
+    StreamPoolDesc sreq;
     memset(&amp;scfg, 0, sizeof(scfg));
-    scfg.grid = grid;                                    /* frames_per_call 0:一 hop 一次推論 */
+    scfg.grid = grid;                                    /* grid.frames_per_call = 1:一 hop 一次推論 */
     scfg.freq_only = 1;                                  /* 只用頻譜進出口:pool 不含 STFT／ISTFT */
     if (ulcnet_stream_get_mem_size(&amp;scfg, &amp;sreq) != 0) return -1;
     AcStftConfig fcfg;
@@ -87,7 +87,7 @@ int mono_ulcnet_run(void) {
         return -1;
     unsigned char *cur = (unsigned char *)pool;
     Aec *aec = aec_init(cur, aec_b, &amp;aec_cfg);                              cur += ALIGN16(aec_b);
-    UlcnetStream *stream = ulcnet_stream_init_ex(&amp;scfg, cur, stream_b, &amp;sreq);   cur += ALIGN16(stream_b);
+    UlcnetStream *stream = ulcnet_stream_init(&amp;scfg, cur, stream_b, &amp;sreq);   cur += ALIGN16(stream_b);
     AcStft *err_stft = ac_stft_init(cur, stft_b, &amp;fcfg);                    cur += ALIGN16(stft_b);   /* formed_hop 的分析 */
     AcStft *far_stft = ac_stft_init(cur, stft_b, &amp;fcfg);                    cur += ALIGN16(stft_b);   /* 原始 ref 的分析 */
     AcIstft *istft = ac_istft_init(cur, istft_b, &amp;fcfg);                    cur += ALIGN16(istft_b);
@@ -104,7 +104,7 @@ int mono_ulcnet_run(void) {
     while (next_hop(mic, ref)) {
         AecResidualView rctx = { .struct_size = sizeof(rctx) };
         AecLinearView lctx = { .struct_size = sizeof(lctx) };
-        UlcnetStreamDelay delay;
+        UlcnetStreamEvent delay;
         UlcnetHopIO io;
         int pre = -1, ai_rc = STREAM_RUN_NOT_STARTED;
         if (aec_process_linear(aec, mic, ref) == AEC_OK &amp;&amp; aec_process_residual(aec, NULL) == AEC_OK &amp;&amp;
@@ -113,13 +113,13 @@ int mono_ulcnet_run(void) {
             delay.solid   = lctx.delay_state != AEC_LINEAR_DELAY_UNLOCKED;
             (void)ac_stft_push_planar(err_stft, rctx.formed_hop, err_re, err_im);   /* rctx.formed_hop = error 的時域 hop */
             (void)ac_stft_push_planar(far_stft, ref, far_re, far_im);               /* 模型 far = 原始 ref */
-            pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, delay, &amp;io);
+            pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, &amp;delay, &amp;io);
         }
-        if (pre == 1) {                                  /* 本 hop 有一幀;0 = alignment 邊界後的 identity hop */
+        if (pre == 1 &amp;&amp; io.action == STREAM_WORK_SUBMIT) {   /* BYPASS = alignment 邊界後的 identity hop */
             board_sync_state(io.state_generation);
             ai_rc = board_run_stateless(&amp;io.inputs, &amp;io.outputs);
         }
-        if (pre &gt;= 0 &amp;&amp; ulcnet_stream_post_process_freq(stream, ai_rc, out_re, out_im) == 1 &amp;&amp;
+        if (pre == 1 &amp;&amp; ulcnet_stream_post_process_freq(stream, ai_rc, out_re, out_im) == 1 &amp;&amp;
             ac_istft_push_planar(istft, out_re, out_im, out) == grid.hop) { emit_hop(out, grid.hop); continue; }
         aec_reset(aec);  ulcnet_stream_reset(stream);                               /* 被拒:一起 reset,連同應用端的 STFT／ISTFT */
         ac_stft_reset(err_stft);  ac_stft_reset(far_stft);  ac_istft_reset(istft);
@@ -138,16 +138,16 @@ int mono_ulcnet_run(void) {
 #include &lt;stdlib.h&gt;
 #include &lt;string.h&gt;
 
-extern int  board_run_stateless(const UlcnetModelIoInputs *in, UlcnetModelIoOutputs *out);
+extern int  board_run_stateless(const UlcnetPrepostInputs *in, UlcnetPrepostOutputs *out);
 extern void board_sync_state(uint32_t generation);      /* 同 mono */
 extern int  next_hop4(float *mics_interleaved, float *ref, int *vad);   /* mics: [grid.hop][4] */
 extern void emit_hop(const float *out, int n);
 
 int four_ulcnet_run(void) {
     /* 1. 模型的 grid 與 array:front-only(residual = STATE,不 fuse;此鏈沒有 RES) */
-    const UlcnetGridSpec spec = { .sample_rate = 16000, .n_fft = 512, .delay_depth = 8 };
+    const UlcnetGridSpec spec = { .sample_rate = 16000, .n_fft = 512, .delay_depth = 8, .frames_per_call = 1 };
     UlcnetGrid grid;
-    if (ulcnet_grid_make(&amp;grid, &amp;spec) != ULCNET_GRID_OK) return -1;
+    if (ulcnet_grid_make(&amp;spec, &amp;grid) != ULCNET_GRID_OK) return -1;
     AecConfig cfg;
     array_sample_default_config(&amp;cfg, grid.sample_rate);
     ArraySampleBeamParams bp = array_sample_beam_default_params();   /* 陣列幾何等依實際麥克風填 */
@@ -159,14 +159,14 @@ int four_ulcnet_run(void) {
     AecMemReq req;
     UlcnetModelIoDescriptor desc;
     UlcnetStreamConfig scfg;
-    UlcnetStreamMemReq sreq;
+    StreamPoolDesc sreq;
     size_t aec_b, beam_b;
     memset(&amp;scfg, 0, sizeof(scfg));
     scfg.grid = grid;
     scfg.freq_only = 1;                                  /* 只用頻譜進出口 */
     if (ulcnet_model_io_descriptor_default(&amp;grid, &amp;desc) != 0 ||          /* 板端由匯出 metadata 填 */
         ulcnet_model_io_descriptor_validate(&amp;grid, &amp;desc) != 0 ||
-        ulcnet_model_io_descriptor_frames(&amp;desc) != 1 ||
+        desc.frames_per_call != 1 ||
         aec_get_mem_requirements(&amp;cfg, &amp;req) != 0 ||
         array_sample_beam_get_mem_size(&amp;cfg, &amp;bp, &amp;beam_b) != 0 ||
         ulcnet_stream_get_mem_size(&amp;scfg, &amp;sreq) != 0) return -1;
@@ -178,7 +178,7 @@ int four_ulcnet_run(void) {
     ArraySampleBeam *unit = NULL;
     if (aec)
         unit = array_sample_beam_init((unsigned char *)upool + aec_b, beam_b, &amp;cfg, &amp;bp, aec);
-    UlcnetStream *stream = ulcnet_stream_init_ex(&amp;scfg, spool, (size_t)sreq.bytes, &amp;sreq);
+    UlcnetStream *stream = ulcnet_stream_init(&amp;scfg, spool, (size_t)sreq.bytes, &amp;sreq);
     /* 應用端的 framing:far 的 AcStft 與輸出 AcIstft(audiolib 預設,累加式合成),各依 ac_*_get_mem_size() 配置 */
     AcStftConfig fcfg;
     ac_stft_config_default(&amp;fcfg, grid.n_fft);
@@ -204,7 +204,7 @@ int four_ulcnet_run(void) {
     float mics[4 * 512], far[512], out[512];                /* &gt;= 4 * grid.hop、grid.hop */
     int vad;
     while (next_hop4(mics, far, &amp;vad)) {
-        ArraySampleBeamResult beam;  ArraySampleBeamInfo info;  UlcnetStreamDelay delay;
+        ArraySampleBeamResult beam;  ArraySampleBeamInfo info;  UlcnetStreamEvent delay;
         UlcnetHopIO io;
         int pre = -1, ai_rc = STREAM_RUN_NOT_STARTED;
         if (array_sample_beam_process_with_activity(unit, mics, far, vad, vad, NULL, &amp;beam, &amp;info)
@@ -212,13 +212,13 @@ int four_ulcnet_run(void) {
             delay.changed = info.delay.changed;  delay.solid = info.delay.solid;
             (void)ac_stft_push_planar(far_stft, far, far_re, far_im);
             for (int k = 0; k &lt; grid.n_bins; ++k) { err_re[k] = beam.spectrum[k].r;  err_im[k] = beam.spectrum[k].i; }
-            pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, delay, &amp;io);
+            pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, &amp;delay, &amp;io);
         }
-        if (pre == 1) {
+        if (pre == 1 &amp;&amp; io.action == STREAM_WORK_SUBMIT) {
             board_sync_state(io.state_generation);
             ai_rc = board_run_stateless(&amp;io.inputs, &amp;io.outputs);
         }
-        if (pre &gt;= 0 &amp;&amp; ulcnet_stream_post_process_freq(stream, ai_rc, out_re, out_im) == 1 &amp;&amp;
+        if (pre == 1 &amp;&amp; ulcnet_stream_post_process_freq(stream, ai_rc, out_re, out_im) == 1 &amp;&amp;
             ac_istft_push_planar(istft, out_re, out_im, out) == grid.hop) { emit_hop(out, grid.hop); continue; }
         array_sample_beam_reset(unit);  ulcnet_stream_reset(stream);   /* 被拒:一起 reset,連同應用端的 STFT／ISTFT */
         ac_stft_reset(far_stft);  ac_istft_reset(istft);
@@ -234,8 +234,8 @@ int four_ulcnet_run(void) {
 <tr><td><code>ulcnet_grid_make()</code></td><td>0(<code>ULCNET_GRID_OK</code>,grid 已寫入)</td><td>負的狀態碼(取樣率、n_fft、delay_depth 不合法);grid 未動</td><td>修正 spec,不要 init</td></tr>
 <tr><td><code>*_get_mem_requirements()</code>、<code>*_get_mem_size()</code></td><td>0／大小</td><td>-1 或 0 大小(延遲組合被拒;<code>ulcnet_stream_get_mem_size()</code> 對無效 grid 或範圍外的 <code>frames_per_call</code> 回 -1,<code>req</code> 未動)</td><td>不要 init</td></tr>
 <tr><td><code>ulcnet_model_io_descriptor_validate()</code></td><td>0</td><td>-1:非 raw-far、layout 不符、D 超出 [2, 64]、格點不符</td><td>換成這個 grid 的 graph;不要 init</td></tr>
-<tr><td><code>aec_init()</code>、<code>aec_init_ex()</code>、<code>array_sample_beam_init()</code>、<code>ulcnet_stream_init_ex()</code></td><td>物件指標</td><td>NULL:pool 未對齊(串流依 <code>req.alignment</code>,16-byte)、太小、config 無效、<code>_ex</code> 的 descriptor 不符;被拒的 init 不動 pool</td><td>重新查大小並配置</td></tr>
-<tr><td><code>ulcnet_stream_pre_process_freq()</code></td><td>1(幀已開,<code>io</code> 有效)、0(本 hop 無模型幀:alignment 邊界後的 identity hop,<code>io</code> 全零)</td><td>-1:NULL 引數、上一 hop 還沒 <code>post_process_freq</code>、封包串流;串流未動。<code>ULCNET_STREAM_ERR_RANGE</code>(-2):輸入有 NaN／Inf(PCM 入口:或超過 2^112);串流未動,下一次呼叫與沒收過這次輸入的串流一樣</td><td>reset 前端 + 串流 + 應用端的 STFT／ISTFT</td></tr>
+<tr><td><code>aec_init()</code>、<code>aec_init_ex()</code>、<code>array_sample_beam_init()</code>、<code>ulcnet_stream_init()</code></td><td>物件指標</td><td>NULL:pool 未對齊(串流依 descriptor 的 <code>alignment</code>,16-byte)、太小、config 無效、串流的 descriptor 不符(必填、整份相等);被拒的 init 不動 pool</td><td>重新查大小並配置</td></tr>
+<tr><td><code>ulcnet_stream_pre_process_freq()</code></td><td>1(<code>io.action</code> 為 SUBMIT:幀已開,<code>io</code> 有效;BYPASS:本 hop 無模型幀,alignment 邊界後的 identity hop,<code>io</code> 全零)</td><td><code>STREAM_ERR_CONTRACT</code>(-1):NULL 引數、上一 hop 還沒 <code>post_process_freq</code>、freq_only 串流呼叫 PCM 入口;串流未動。<code>STREAM_ERR_RANGE</code>(-2):輸入有 NaN／Inf(PCM 入口:或超過 2^112);串流未動,下一次呼叫與沒收過這次輸入的串流一樣</td><td>reset 前端 + 串流 + 應用端的 STFT／ISTFT</td></tr>
 <tr><td>加速器(<code>run_accelerator()</code>)</td><td>0(mask 寫滿)</td><td>非 0 不是錯誤:把它交給 <code>post_process_freq</code>,該幀 identity,generation 不動</td><td>定點加速器重填量化 0(state 可能寫了一半)</td></tr>
 <tr><td><code>ulcnet_stream_post_process_freq(ai_rc)</code></td><td>1;每次輸出整個頻譜(hop #0 也是)</td><td><code>ai_rc == STREAM_RUN_OK</code> 但 mask 沒寫滿、mask 或增強頻譜有非有限值不是錯誤:該幀 identity、state generation +1;<code>ai_rc</code> 為 STREAM_RUN_NOT_STARTED 以外的非 0 值也是 identity、generation +1。-1 只在 NULL 引數或沒有對應的 <code>pre_process_freq</code>(此時不寫輸出)</td><td>-1 時 reset 前端 + 串流 + 應用端的 STFT／ISTFT;generation 變了就重載量化 0</td></tr>
 <tr><td><code>ac_istft_push_planar()</code></td><td><code>grid.hop</code></td><td>回的不是整個 hop 時由應用端判定為失敗</td><td>reset 前端 + 串流 + 應用端的 STFT／ISTFT</td></tr>
@@ -245,18 +245,18 @@ int four_ulcnet_run(void) {
 <h2 id="sequence">逐 hop 時序</h2><h2 id="section-5">1. 初始化(mono;4ch 把 <code>Aec</code> 換成 <code>aec_init_ex()</code> 加 <code>array_sample_beam_init()</code>,串流同樣用 <code>ulcnet_stream_get_mem_size()</code>,應用端另備 <code>AcStft</code>／<code>AcIstft</code>)</h2>
 <pre>App(main.c)                 Aec                   UlcnetStream                                        NPU
   |                          |                          |                                                 |
-  | ulcnet_grid_make(&amp;grid, &amp;spec)   spec = {sample_rate, n_fft, delay_depth};delay_depth 必須等於匯出時的 D(範例 main:--sample-rate 選表的一列) |
+  | ulcnet_grid_make(&amp;spec, &amp;grid)   spec = {sample_rate, n_fft, delay_depth};delay_depth 必須等於匯出時的 D(範例 main:--sample-rate 選表的一列) |
   | aec_config_from_level(&amp;aec_cfg, BALANCED, grid.sample_rate) + fft_size = grid.n_fft / delay_* / residual = AEC_RESIDUAL_STATE(derive_lane())|
   | ulcnet_model_io_descriptor_default(&amp;grid, &amp;desc)        該 grid 的契約(板端由匯出 metadata 填)                |
-  | ulcnet_model_io_descriptor_validate(&amp;grid, &amp;desc) == 0 且 ulcnet_model_io_descriptor_frames(&amp;desc) == 1,否則不啟動 |
+  | ulcnet_model_io_descriptor_validate(&amp;grid, &amp;desc) == 0 且 desc.frames_per_call == 1,否則不啟動 |
   | aec_get_mem_size(&amp;aec_cfg)                          |                                                 |
   |-------------------------&gt;|                          |                                                 |
   | scfg.grid = grid; scfg.freq_only = 1; ulcnet_stream_get_mem_size(&amp;scfg, &amp;sreq) (framing 由應用端另查)|
   |----------------------------------------------------&gt;|                                                 |
   | aec_init(pool, aec_b, &amp;aec_cfg)                     |                                                 |
   |-------------------------&gt;|                          |                                                 |
-  |-- ulcnet_stream_init_ex(&amp;scfg, mem, sreq.bytes, &amp;sreq) --&gt;|                                           |
-  |                          |                          | NULL = 未對齊／太小／config 無效／descriptor 不符;成功:generation 0,state 屬於應用端,不在 pool
+  |-- ulcnet_stream_init(&amp;scfg, mem, sreq.bytes, &amp;sreq) --&gt;|                                           |
+  |                          |                          | NULL = 未對齊／太小／config 無效／descriptor 不符(必填);成功:generation 1,state 屬於應用端,不在 pool
   | ac_stft_init(far) -&gt; [ac_stft_init(err)] -&gt; ac_istft_init   (應用端;AcStft 持有 FftHandle 與視窗表)   |
   | 加速器的 state 載入量化 0                                                                             |
   |----------------------------------------------------------------------------------------------------&gt;|</pre>
@@ -271,13 +271,13 @@ int four_ulcnet_run(void) {
   |-------------------------&gt;|                          |                                                 |
   | delay.changed = (delay_state == CHANGED);  delay.solid = (delay_state != UNLOCKED)                    |
   | ac_stft_push_planar(err_stft, rctx.formed_hop, err_re, err_im);  ac_stft_push_planar(far_stft, ref, far_re, far_im)   (應用端) |
-  | ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, delay, &amp;io)                    |
+  | ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, &amp;delay, &amp;io)                    |
   |----------------------------------------------------&gt;|                                                 |
   |                          |                          | delay.changed 或 首次 solid:ulcnet_prepost_reset(state generation +1)並武裝 reprime = 1
-  |                          |                          | 輸入範圍檢查(在邊界檢查之前;超出回 ULCNET_STREAM_ERR_RANGE,什麼都不動);暫存誤差頻譜
-  |                          |                          | reprime &gt; 0 ? 遞減,identity,io 清零,回 0  :  ulcnet_prepost_pre_frame(error_mag、far_mag、error_cos、error_sin)＋ulcnet_prepost_views(mask 預填 NaN),回 1
-  |&lt;- 1(io.inputs、io.outputs、io.state_generation)| 0(reprime 幀)| -1 ---|                              |
--- 回 1 時:呼叫端跑加速器 ----------------------------------------------------------------------------------------------
+  |                          |                          | 輸入範圍檢查(在邊界檢查之前;超出回 STREAM_ERR_RANGE,什麼都不動);暫存誤差頻譜
+  |                          |                          | reprime &gt; 0 ? 遞減,identity,io 清零(action = BYPASS),回 1  :  ulcnet_prepost_pre_frame(error_mag、far_mag、error_cos、error_sin)＋ulcnet_prepost_views(mask 預填 NaN),回 1
+  |&lt;- 1(io.action = SUBMIT:io.inputs、io.outputs、io.state_generation;BYPASS:reprime 幀,io 全零)| 負值 ---|                              |
+-- action 為 SUBMIT 時:呼叫端跑加速器 ----------------------------------------------------------------------------------------------
   | io.state_generation 與上次不同 -&gt; 重載量化 0                                                          |
   |-- io.inputs.* -&gt; 加速器 -&gt; io.outputs.output(每個值都要寫);ai_rc = STREAM_RUN_OK | 其他 ----------------------&gt;|
 -- 收尾 ----------------------------------------------------------------------------------------------------------------
@@ -301,10 +301,10 @@ int four_ulcnet_run(void) {
   | AEC_OK;beam.spectrum(BF 後頻譜)、info.delay.{changed, solid}                   |                          |
   |&lt;-------------------------|                          |                          |                          |
   | ac_stft_push_planar(far_stft, far, far_re, far_im);  err_re／err_im ← beam.spectrum  (應用端;不重建、不再分析) |
-  | ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, {changed, solid}, &amp;io)          |
+  | ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, &amp;{changed, solid}, &amp;io)          |
   |-------------------------------------------------------------------------------&gt;|                          |
   |                          |                          | delay.changed 或 首次 solid:state generation +1 + reprime = 1;其餘同 mono
-  | 回 1 -&gt; 加速器(io.inputs -&gt; io.outputs.output) -&gt; ulcnet_stream_post_process_freq(stream, ai_rc, out_re, out_im) |
+  | io.action == SUBMIT -&gt; 加速器(io.inputs -&gt; io.outputs.output) -&gt; ulcnet_stream_post_process_freq(stream, ai_rc, out_re, out_im) |
   |-------------------------------------------------------------------------------&gt;|-------------------------&gt;|
   | ac_istft_push_planar(istft, out_re, out_im, out):out = 一個 hop(hop #0 也是整個 hop)                     |
 -- 拆開形式(需要用 lane 頻譜算 mask / VAD 時) ----------------------------------------------------------------------------

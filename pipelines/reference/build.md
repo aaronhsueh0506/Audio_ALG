@@ -98,7 +98,7 @@ not 1/1) reach the test units alone (`DFN_TEST_CFLAGS`, through `dfn/tests/dfn_t
 signature: a different test grid or pair gets its own `bin/` and `obj/` directories. A model or pool of another pair is refused at
 run time (descriptor, pool hash); there is no link-time pair symbol.
 `4ch/Makefile` takes the same two pair variables (for `test_4ch_dfn` alone). The DFN2 model delays its
-output by `M + D` frames of 48 kHz; the rate bridge adds `ainr_bridge_added_delay_samples()` native samples (the floor; `ainr_bridge_added_delay_exact()` returns the exact value as a multiple of 1/3 sample), which grow
+output by `M + D` frames of 48 kHz; the rate bridge adds `ainr_bridge_added_delay_samples()` native samples (the floor; `ainr_bridge_added_delay_exact()` of `ainr_bridge_internal.h` returns the exact value as a multiple of 1/3 sample), which grow
 with `M + D` (shipped pair: 672, 629 and 330 samples at 16 kHz hop 128, 16 kHz hop 256 and 8 kHz hop 128). `make test-pairs`
 rebuilds and runs the DFN C tests for each pair of `DFN_TEST_PAIRS` (default `0/0 0/1 2/0 2/4`); the mono DFN2 example is rebuilt and run with them too, but it takes no pair (see the Makefile comment), so that leg only shows it builds, links and runs beside the pair's test programs. Each
 test prints the pair it was built with and (the stage test, the mono composition) the stage latency it measured;
@@ -107,7 +107,7 @@ reached a test build is red. The other pairs are not exercised by it. `make test
 test grids (with the test header's pair 1/1, not the 0/0 of those rows in the example table: it runs the same code at another
 grid, it does not test a table row).
 
-`make` builds the mono executables and the DFN2 archive (`libaudio_pipeline_dfn.a`: `dfn2_stream.o`, `ainr_bridge.o`, the DFN2 pre/post objects). A unit that includes `dfn/dfn_hop.h` or `dfn/dfn_hop_pool.h` compiles with `-I ../stream/ainr/dfn2 -I ../stream/ainr/bridge -I ../stream/common -I ../stream/ainr` (`DFN_HOP_INC`; `-I ../stream/ainr` is for `dfn2_grids.h`, `ainr.h`, `ainr_erb_file.h`). There is no mono
+`make` builds the mono executables and the DFN2 archive (`libaudio_pipeline_dfn.a`: `dfn2_stream.o`, `ainr_bridge.o`, `dfn2_grid.o`, the DFN2 pre/post objects). A unit that includes `dfn/dfn_hop.h` or `dfn/dfn_hop_pool.h` compiles with `-I ../stream/ainr/dfn2 -I ../stream/ainr/bridge -I ../stream/common -I ../stream/ainr` (`DFN_HOP_INC`; `-I ../stream/ainr` is for `dfn2_grids.h`, `ainr.h`, `ainr_erb_file.h`). There is no mono
 library archive: the mono examples link the producer libraries (`libaec.a`, `libanr.a`,
 `libaudio_common.a`) directly and carry their grid derivation and per-hop chain in their own
 sources. The 4-channel array is not a pipeline archive: it is an instance of the AEC library (`libaec.a`,

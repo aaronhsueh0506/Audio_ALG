@@ -12,7 +12,7 @@
 <h1>四聲道 · DFN2</h1>
 <h2>概要</h2>
 <p><code>pipelines/4ch/aec_bf_dfn_res/main.c</code>:建在四麥克風 <code>Aec</code> array(<code>aec.h</code>,<code>AecConfig.n_mics = AEC_ARRAY_MICS</code>:共用 delay、四條線性 AEC lane、投影融合與唯一一個 RES 增益級)與 sample 層的 SRP-PHAT／BF helper(<code>array_sample_beam.h</code>)上的範例,把傳統鏈的 post-beam MMSE-LSA 換成 DeepFilterNet2。array 在 <code>libaec.a</code> 內,沒有獨立的 archive;一次 <code>aec_get_mem_requirements()</code> / <code>aec_init_ex()</code>(範例在一塊記憶體內建好)在同一塊 pool 內建出四條 lane、MATCHED 下共用的 <code>DelayAec</code>、融合緩衝與增益級,應用不建 lane、也不注入任何物件。範例另外建 <code>dfn/dfn_hop.h</code> 的 <code>DfnHop</code>(模型串流 <code>DFN2Stream</code>,16 kHz 時外加 rate bridge <code>AinrBridge</code>);DFN2 尾段由 <code>dfn/dfn_hop_pool.h</code> 算大小並切塊,<code>main.c</code> 加上 array、helper 與 P 緩衝。</p>
-<p>每 hop 呼叫 <code>array_sample_beam_process()</code>(<code>aec_process_linear()</code> 加 helper 的 SRP-PHAT、BF 與 fallback VAD)與 <code>array_sample_beam_fuse()</code>(轉呼叫 <code>aec_process_residual()</code> 並以 <code>aec_get_residual()</code> 填 <code>AecResidualView</code>,<code>res_gain</code> 是 array 增益級的輸出),再以 <code>aec_apply_gain(aec, NULL, post)</code> 形成 P。範例<b>自己</b>擁有 P 緩衝、comfort-noise 開關與(48 kHz 時)ISTFT,在 <code>dfn_form()</code> 明寫 <code>aec_apply_gain</code>(選用 <code>aec_apply_cng</code>)形成 P,再把 B、P 交給 <code>DfnHop</code>,由它驅動模型串流層 <code>stream/ainr/dfn2</code> 的 <code>dfn2_stream_pre_process_freq_dual()</code>／<code>dfn2_stream_post_process_freq()</code>(記憶體模式);array 不含 NR／合成,也不含 beamformer(自家 beamformer 的產品見 <a href="../aec-nr-res/index.html">四聲道 · AEC／NR／RES</a>)。中段的 DFN2 與 mono 是同一份程式碼,signal/timing 契約見 <a href="../../mono/dfn2/index.html">Mono · DFN2</a>,本頁只寫四聲道特有的部分。</p>
+<p>每 hop 呼叫 <code>array_sample_beam_process()</code>(<code>aec_process_linear()</code> 加 helper 的 SRP-PHAT、BF 與 fallback VAD)與 <code>array_sample_beam_fuse()</code>(轉呼叫 <code>aec_process_residual()</code> 並以 <code>aec_get_residual()</code> 填 <code>AecResidualView</code>,<code>res_gain</code> 是 array 增益級的輸出),再以 <code>aec_apply_gain(aec, NULL, post)</code> 形成 P。範例<b>自己</b>擁有 P 緩衝、comfort-noise 開關與(48 kHz 時)ISTFT,在 <code>dfn_form()</code> 明寫 <code>aec_apply_gain</code>(選用 <code>aec_apply_cng</code>)形成 P,再把 B、P 交給 <code>DfnHop</code>,由它驅動模型串流層 <code>stream/ainr/dfn2</code> 的 <code>dfn2_stream_pre_process_freq()</code>／<code>dfn2_stream_post_process_freq()</code>(記憶體模式);array 不含 NR／合成,也不含 beamformer(自家 beamformer 的產品見 <a href="../aec-nr-res/index.html">四聲道 · AEC／NR／RES</a>)。中段的 DFN2 與 mono 是同一份程式碼,signal/timing 契約見 <a href="../../mono/dfn2/index.html">Mono · DFN2</a>,本頁只寫四聲道特有的部分。</p>
 <p class="note"><b>核心跑產品自己的取樣率(預設 16 kHz),只有 DFN2 模型在模型的取樣率(出貨 48 kHz)。</b><code>--sample-rate</code> 接受 16000 或 48000,<b>沒有 8 kHz</b>。48 kHz 時模型串流直接吃核心的頻譜;16 kHz 時範例改建一個 <code>AinrBridge</code>(<code>stream/ainr/bridge/ainr_bridge.{h,c}</code>,本身不含模型)負責原生格點 ↔ 48 kHz 的來回,每個 native hop 進一個、出一個。四條 AEC lane、SRP-PHAT／BF、RES 與 CNG 一律留在產品取樣率,呼叫端不必在 API 之外先 resample。Bridge 的排程、prefill 與 added delay 與 mono 共用(<a href="../../mono/dfn2/index.html">Mono · DFN2</a>)。</p>
 <h3>估計用 B、套用在 P(四聲道版本)</h3>
 <p><b>B</b> = <code>v.base_spec</code>(<code>AecResidualView</code> 的渲染基底;沒有貢獻 lane 的輸出守衛觸發時就是 <b>E</b> = <code>v.error_spec</code>,pre-RES 的 beamformed 線性誤差頻譜,RES 據以估計)只送進網路做<b>估計</b>;<b>P</b> = <code>dfn_form()</code> 組出的頻譜(<code>B * G_res</code> + comfort noise)才是三個 head <b>套用</b>的對象;理由與 mono 相同,comfort-noise fill(<code>--cng</code> 才開)<b>預設關閉</b>。</p>
@@ -22,8 +22,8 @@
 <tr><th>項目</th><th>值</th><th>出處</th></tr>
 <tr><td>格點</td><td><b>模型:48 kHz / FFT 1024 / hop 512 / 513 bins</b>(出貨 grid,在 <code>DfnHopPoolPlan.stream_cfg.grid</code>,由 <code>DFN2GridSpec</code> 經 <code>dfn2_grid_make()</code> 建出,main 以 <code>--ai-*</code> 選;bridge 只收 48 kHz／1024)。<b>核心:16k/256(預設)、16k/512、48k/1024</b> 三個格點都可以當 host,<b>無 8 kHz</b>(array 自己就沒有);<code>array_sample_default_config(&amp;cfg, sample_rate)</code> 填該取樣率的預設 <code>fft_size</code>。骨架沒有 fft 旗標,16k/512 由 <code>test_4ch_dfn</code> 涵蓋</td><td><code>4ch/aec_bf_dfn_res/main.c</code>;<code>dfn_example_args.h</code></td></tr>
 <tr><td>兩個格點怎麼接</td><td>48 kHz 核心:各 lane 以同一張窗、同一個 overlap 分析,beamformer 只是逐 bin 加權,B(與 E)直接就是合法的 DFN2 分析幀。16 kHz 核心:<code>AinrBridge</code> 做原生 WOLA → 升頻 ×3 → 48 kHz 分析 → <code>DfnHop</code> 跑模型串流 → 48 kHz WOLA → 降頻;輸出是通帶內的容差等值,不是逐位元等值</td><td><code>dfn2_stream.h</code>;<code>ainr_bridge.h</code>;<code>dfn/dfn_hop.h</code></td></tr>
-<tr><td>邊界尺度</td><td>入 <code>dfn2_stft_scale(n_fft)</code>、出 <code>dfn2_stft_unscale(n_fft)</code>(= 1/sqrt(n_fft) 與其反數;出貨 grid 為 <code>2^-5</code>/<code>2^5</code>):pipeline 頻譜是 audio-scale 未正規化 STFT,DFN2 邊界要 <code>torch.stft(normalized=True)</code>。函式庫不含 FFT／窗,<code>AcStft</code>／<code>AcIstft</code> 的 <code>spec_scale</code>／<code>ispec_scale</code> 維持 1.0,兩個比例由 <code>DfnHop</code> 各套一次(模型串流的頻譜入口是 model scale)</td><td><code>pipelines/dfn/dfn_hop.h</code></td></tr>
-<tr><td>版本</td><td><code>DFN2_STREAM_LAYOUT_VERSION = 8</code>、<code>AINR_BRIDGE_LAYOUT_VERSION = 1</code>,<code>descriptor_version</code> 皆 1。4ch array 的 <code>AEC_LAYOUT_VERSION = 5</code>(<code>AecMemReq</code>,涵蓋整個 array pool)。<code>dfn_hop</code>／<code>dfn_hop_pool</code> 是範例碼,沒有 layout version 或 descriptor</td><td><code>dfn2_stream.h</code>、<code>ainr_bridge.h</code>、<code>aec.h</code></td></tr>
+<tr><td>邊界尺度</td><td>pipeline 頻譜是 audio-scale 未正規化 STFT,DFN2 邊界要 <code>torch.stft(normalized=True)</code>(乘 <code>dfn2_stft_scale(n_fft)</code>、除回 <code>dfn2_stft_unscale(n_fft)</code>,= 1/sqrt(n_fft) 與其反數;出貨 grid 為 <code>2^-5</code>/<code>2^5</code>)。模型串流的頻譜入口收發 audio scale,換算在串流內;函式庫不含 FFT／窗,<code>AcStft</code>／<code>AcIstft</code> 的 <code>spec_scale</code>／<code>ispec_scale</code> 維持 1.0,<code>DfnHop</code> 不換算</td><td><code>stream/ainr/dfn2/dfn2_stream.h</code></td></tr>
+<tr><td>版本</td><td><code>DFN2_STREAM_LAYOUT_VERSION = 9</code>、<code>AINR_BRIDGE_LAYOUT_VERSION = 2</code>(<code>ainr_bridge_internal.h</code>),<code>descriptor_version</code> 皆 1。4ch array 的 <code>AEC_LAYOUT_VERSION = 5</code>(<code>AecMemReq</code>,涵蓋整個 array pool)。<code>dfn_hop</code>／<code>dfn_hop_pool</code> 是範例碼,沒有 layout version 或 descriptor</td><td><code>dfn2_stream.h</code>、<code>ainr_bridge.h</code>、<code>aec.h</code></td></tr>
 </table>
 <p class="note"><b>Fail-open = 傳統核心的等值(延後)。</b>沒有模型、<code>infer()</code> 回非 0 或輸出未寫/非有限時,該幀走 identity(輸出同 <code>dfn2_prepost_post_frame_identity()</code>),輸出即「手寫傳統鏈(<code>conv_chain_4ch.h</code>,第二個 array 加明寫的增益,降噪器關)延後 L = M + D 個 hop」(出貨 pair 1/1 的 L = 2);48 kHz 由 C 測試逐 byte 釘死,16 kHz 為通帶容差(見 <a href="../../reference/dfn2/configuration.html#details">DFN2 pipeline 參數與狀態</a>)。遞迴 state 不在函式庫內,輸出被拒或執行狀態不是 0／<code>STREAM_RUN_NOT_STARTED</code> 時 state generation(<code>job.state_generation</code>／<code>dfn_hop_state_generation()</code>)加 1;沒有模型與 <code>STREAM_RUN_NOT_STARTED</code> 不推進。</p>
 
@@ -62,8 +62,8 @@ P 的形成(main.c 的 dfn_form(),自寫):
        post = P [n_freqs] Complex
 
 dfn_hop_begin(&amp;hop, E, P)                                    (phase 0 → 1;四聲道範例的 E 參數傳入 B = v.base_spec)
- ├─【48 kHz】dfn_hop_open_frame(E, P, &amp;job):換尺度 + dfn2_stream_pre_process_freq_dual()   ← 與 mono 同一份
- │      est = E*dfn2_stft_scale(n_fft), app = P*dfn2_stft_scale(n_fft) → 範圍檢查(非有限或超過 2^63 整塊拒絕)→ pre_process_freq_dual()
+ ├─【48 kHz】dfn_hop_open_frame(E, P, &amp;job):dfn2_stream_pre_process_freq()   ← 與 mono 同一份
+ │      est = E, app = P(audio scale)→ 串流乘 dfn2_stft_scale(n_fft)、範圍檢查(非有限或超過 2^63 整塊拒絕)→ 特徵與視窗
  │      每 hop 回 1 = job 已開(前 M 個 hop 回 0,沒有 job:不開 frame、模型不跑;輸出頻譜到第 L 個 hop 才有)
  └─【16 kHz】ainr_bridge_begin(bridge, E, P)
         原生 AcIstft(E、P 各一個)→ 兩顆 audio_resampler 升到 48 kHz(×3)→ 48 kHz FIFO
@@ -71,14 +71,14 @@ dfn_hop_begin(&amp;hop, E, P)                                    (phase 0 → 1;
 while (dfn_hop_nn_begin(&amp;hop, &amp;job) &gt; 0) {            (phase 1 → 2;每 hop 0..2 次)
     rc = run_npu(&amp;job);          ← 呼叫端:DFN2PrepostInputs → 加速器 → DFN2PrepostOutputs
     dfn_hop_nn_end(&amp;hop, rc);                          (phase 2 → 1)
-}   【48 kHz】dfn_hop_close_frame(rc, out_spec) = dfn2_stream_post_process_freq():rc = 0 → 驗證並 commit(輸出未寫／非有限 → 整包 post_frame_identity());
+}   【48 kHz】dfn_hop_close_frame(rc, out_spec) = dfn2_stream_post_process_freq() + dfn2_stream_valid_frames():rc = 0 → 驗證並 commit(輸出未寫／非有限 → 整包 post_frame_identity());
         rc = STREAM_RUN_NOT_STARTED → identity;其他 rc → zero_state + identity(generation +1) ← fail-open
     【16 kHz】bridge:48 kHz FIFO 每滿 512,ainr_bridge_model_begin() 交出一幀,hop 對它 open_frame／close_frame;
         ainr_bridge_model_end() → 降頻 → 原生 out FIFO
 
 dfn_hop_end(&amp;hop, out)                                       (phase → 0)
  ├─【48 kHz】沒被取走或沒關的 job 走 identity;ac_istft_push(istft, out_spec, out)
- │       out_spec = valid ? Y*dfn2_stft_unscale(n_fft)(frame t-L) : 全零
+ │       out_spec = valid ? Y(audio scale;frame t-L) : 全零
  └─【16 kHz】沒關或沒取走的幀走 identity,再 ainr_bridge_finish(bridge, out):從 out FIFO(init 預填 prefill 個零)取剛好一個 native hop
 
 dfn_hop_process(&amp;hop, E, P, out) = 上面四個呼叫的序列,模型由 plan 的 model.infer(經 dfn_hop_infer)執行
@@ -97,7 +97,7 @@ bridge 原生 WOLA    e0,p0(各 128) e1,p1         e2,p2         e3,p3         e
 
 幀排程:16 k/hop 128 → 0,1,1,1;16 k/hop 256 → 1,2(ainr_bridge.h)。
 <b>一個 hop 內最多兩次推論</b>,板端算力預算該看這個峰值而非平均</pre>
-<p class="note"><b>B 與 P 一路都是兩個指標。</b><code>AecResidualView.base_spec</code> 與 <code>dfn_form()</code> 組出的 P 緩衝是分開的兩塊,<code>dfn_hop_begin()</code> 的 E(傳入 B)／P 換成 model scale 後分別送進 <code>dfn2_stream_pre_process_freq_dual()</code> 的 est／app(見 <a href="../../mono/dfn2/index.html">Mono · DFN2</a> 同名註)。</p>
+<p class="note"><b>B 與 P 一路都是兩個指標。</b><code>AecResidualView.base_spec</code> 與 <code>dfn_form()</code> 組出的 P 緩衝是分開的兩塊,<code>dfn_hop_begin()</code> 的 E(傳入 B)／P 分別送進 <code>dfn2_stream_pre_process_freq()</code> 的 est／app(見 <a href="../../mono/dfn2/index.html">Mono · DFN2</a> 同名註)。</p>
 
 <h2>I/O 表</h2>
 <h3>pipeline 邊界</h3>
@@ -124,11 +124,11 @@ bridge 原生 WOLA    e0,p0(各 128) e1,p1         e2,p2         e3,p3         e
 <tr><td>48 kHz 合成 <code>AcIstft</code>(FFT、sqrt-Hann 窗表、OLA 累加器)</td><td>42,832 B(48 kHz)</td><td>pool(呼叫端,由 <code>DfnHop</code> 引用)</td><td>只在 48 kHz 存在;16 kHz 由 bridge 合成</td></tr>
 <tr><td>comfort-noise 產生器</td><td>array 內(不在應用的 state 中)</td><td>array pool</td><td>種子 <code>AEC_CNG_SEED</code>(42),由 array 在硬重置與 <code>aec_reset()</code> 時重設;CNG 在 <code>dfn_form()</code> 產生並已包在 P 裡,模型串流與 bridge <b>沒有 comfort-noise 程式碼</b></td></tr>
 <tr><td>相位與 job 狀態(<code>DfnHop</code>)</td><td>純量與 <code>DfnHopJob</code></td><td>C struct(非擁有)</td><td>phased API 的序列閘,違反回非 0</td></tr>
-<tr><td>模型串流 <code>DFN2Stream</code> pool(不含遞迴狀態與 ERB 矩陣)與 6 × 513 float 換算緩衝(12,312 B)</td><td>與 mono 變體同一份:串流 84,272 B(48 kHz／1024、1/1,ne10 現查;<code>freq_only</code>,其中 <code>DFN2Prepost</code> 79,984 B,<code>DFN2_PREPOST_CARVE_VERSION = 14</code>;<code>DFN2_STREAM_LAYOUT_VERSION = 8</code>)</td><td>DFN2 尾段</td><td>逐項組成見 <a href="../../mono/dfn2/index.html">Mono · DFN2</a> 的 State 表與 <a href="../../../models/dfn2/reference/core.html">DeepFilterNet2 頻域與模型契約</a></td></tr>
+<tr><td>模型串流 <code>DFN2Stream</code> pool(不含遞迴狀態與 ERB 矩陣)與 6 × 513 float 換算緩衝(12,312 B)</td><td>與 mono 變體同一份:串流 88,400 B(48 kHz／1024、1/1,ne10 現查;<code>freq_only</code>,其中 <code>DFN2Prepost</code> 79,968 B,<code>DFN2_PREPOST_CARVE_VERSION = 15</code>;<code>DFN2_STREAM_LAYOUT_VERSION = 9</code>)</td><td>DFN2 尾段</td><td>逐項組成見 <a href="../../mono/dfn2/index.html">Mono · DFN2</a> 的 State 表與 <a href="../../../models/dfn2/reference/core.html">DeepFilterNet2 頻域與模型契約</a></td></tr>
 <tr><td>遞迴狀態 <code>h_gru</code>、<code>df_convp_history</code></td><td>出貨 graph 128,000 B(32,000 float)</td><td>板端 runtime(定點副本)</td><td>模型串流登錄 NULL／0,不在任何 pool;<code>job.state_generation</code>(<code>dfn_hop_state_generation()</code>)init 後為 1,reset、被拒的 commit 與執行已開始卻失敗的幀（<code>STREAM_RUN_NOT_STARTED</code> 以外的非 0 狀態）各加 1,板端與上次歸零時的值不同就把 state 重載成量化後的零</td></tr>
-<tr><td><b>只在 16 kHz 存在:<code>AinrBridge</code> pool</b></td><td><b>117,856 B(ne10;fft 256,<code>ainr_bridge_get_mem_requirements()</code>)</b>,不含模型串流;DFN2 尾段合計 214,448 B(骨架 <code>pool</code> 行減去 array、helper 與 P 緩衝)</td><td>helper 與 P 緩衝之後</td><td>E、P 各一顆升頻器與自己的 FIFO,降頻器共用一顆;out FIFO 預填 <code>prefill</code> 個零(fft 256 → 128、fft 512 → 85)。逐項見 <a href="../../reference/dfn2/configuration.html#details">DFN2 pipeline 參數與狀態</a></td></tr>
+<tr><td><b>只在 16 kHz 存在:<code>AinrBridge</code> pool</b></td><td><b>117,840 B(ne10;fft 256,<code>ainr_bridge_get_mem_size()</code>)</b>,不含模型串流;DFN2 尾段合計 218,560 B(骨架 <code>pool</code> 行減去 array、helper 與 P 緩衝)</td><td>helper 與 P 緩衝之後</td><td>E、P 各一顆升頻器與自己的 FIFO,降頻器共用一顆;out FIFO 預填 <code>prefill</code> 個零(fft 256 → 128、fft 512 → 85)。逐項見 <a href="../../reference/dfn2/configuration.html#details">DFN2 pipeline 參數與狀態</a></td></tr>
 <tr><td>NN 權重</td><td>—</td><td><b>不在本 pool 內</b></td><td>屬於板端 runtime</td></tr>
-<tr><td><b>合計 pool</b></td><td><b>16 kHz 預設:1,532,128 B(ne10)</b><br>48 kHz:5,049,376 B(ne10)<br>16 kHz 核心 + 16000/256 模型(模型串流直接在核心格點):1,378,720 B(ne10)</td><td>caller 擁有</td><td>matched、n=5、cng=0、atten_lim 0 現查值(骨架印出的 <code>pool</code> 行,為 array、helper、P 緩衝與 DFN2 尾段各塊對齊後的和);換 rate/backend/編譯選項/相依庫 一律以各自的大小查詢重查</td></tr>
+<tr><td><b>合計 pool</b></td><td><b>16 kHz 預設:1,536,240 B(ne10)</b><br>48 kHz:5,053,504 B(ne10)<br>16 kHz 核心 + 16000/256 模型(模型串流直接在核心格點):1,379,776 B(ne10)</td><td>caller 擁有</td><td>matched、n=5、cng=0、atten_lim 0 現查值(骨架印出的 <code>pool</code> 行,為 array、helper、P 緩衝與 DFN2 尾段各塊對齊後的和);換 rate/backend/編譯選項/相依庫 一律以各自的大小查詢重查</td></tr>
 </table>
 
 <h2>延遲與 warm-up</h2>

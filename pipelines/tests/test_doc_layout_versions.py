@@ -12,7 +12,7 @@ descriptor 的 ``bytes`` 只是下界，擋得住成長、擋不住等量的語�
 只檢查**具名巨集**的宣稱（``AEC_LAYOUT_VERSION = N``）。文件裡另有
 「layout vN 起新增…」這類**沿革**敘述不是在陳述目前值，刻意不納入；
 AIAEC 兩個 C 類別的版號（``ULCNET_MODEL_IO_LAYOUT_VERSION``、
-``DEEPVQE_PREPOST_LAYOUT_VERSION``）與 Align-ULCNet 模型串流的
+``DEEPVQE_MODEL_IO_LAYOUT_VERSION``）與 Align-ULCNet 模型串流的
 ``ULCNET_STREAM_LAYOUT_VERSION`` 以具名巨集形式納入，AINR 各模型自有的版號則不在此表。
 """
 
@@ -36,8 +36,8 @@ def _aec_include():
 _SOURCES = {
     'ULCNET_MODEL_IO_LAYOUT_VERSION':
         'lib/aiaec/ulcnet/ulcnet_model_io.h',
-    'DEEPVQE_PREPOST_LAYOUT_VERSION':
-        'lib/aiaec/deepvqe_s/deepvqe_prepost.h',
+    'DEEPVQE_MODEL_IO_LAYOUT_VERSION':
+        'lib/aiaec/deepvqe_s/deepvqe_model_io.h',
     'ULCNET_STREAM_LAYOUT_VERSION':
         'stream/aiaec/ulcnet/ulcnet_stream.h',
 }

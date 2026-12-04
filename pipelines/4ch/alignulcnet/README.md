@@ -65,8 +65,8 @@ IFFT plus one RFFT and one extra hop of latency per hop), so the pipeline has no
 reconstructed beam hop to hand out. The array's pool layout version
 (`AEC_LAYOUT_VERSION`) describes the array pool only; a descriptor
 whose layout version differs from the current build is refused by
-`aec_init_ex()`. The stream's pool has its own descriptor (`UlcnetStreamMemReq`,
-`ULCNET_STREAM_LAYOUT_VERSION`), checked by `ulcnet_stream_init_ex()`.
+`aec_init_ex()`. The stream's pool has its own descriptor (`StreamPoolDesc`,
+`ULCNET_STREAM_LAYOUT_VERSION`), checked by `ulcnet_stream_init()`.
 
 Spectrogram-consistency note: `bf_spectrum` is per-bin weighted, i.e. an
 inconsistent spectrogram, and a WOLA round trip would project it onto a
@@ -88,11 +88,11 @@ UlcnetHopIO io;
 ArraySampleBeamResult beam;  ArraySampleBeamInfo info;
 int ai_rc = STREAM_RUN_NOT_STARTED;
 array_sample_beam_process_with_activity(unit, mics, far, vad, vad, NULL, &beam, &info);  /* lanes, DOA, BF */
-UlcnetStreamDelay delay = { info.delay.changed, info.delay.solid };
+UlcnetStreamEvent delay = { info.delay.changed, info.delay.solid };
 ac_stft_push_planar(far_stft, far, far_re, far_im);      /* the application's far analysis */
 for (k = 0; k < grid.n_bins; ++k) { err_re[k] = beam.spectrum[k].r; err_im[k] = beam.spectrum[k].i; }
-pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, delay, &io);  /* reprime / model restart */
-if (pre == 1)                                            /* 1 = a frame to run, 0 = the reprime hop */
+pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, &delay, &io);  /* reprime / model restart */
+if (pre == 1 && io.action == STREAM_WORK_SUBMIT)         /* SUBMIT = a frame to run, BYPASS = the reprime hop */
     ai_rc = run_accelerator(NULL, &io.inputs, &io.outputs);   /* write every value of io.outputs.output */
 ulcnet_stream_post_process_freq(stream, ai_rc, out_re, out_im);   /* accepted only if ai_rc == STREAM_RUN_OK and finite, else beam.spectrum */
 ac_istft_push_planar(istft, out_re, out_im, out);        /* the application's WOLA, one hop */
@@ -146,7 +146,7 @@ no state to the helper: the pool sizes and the layout version are unchanged.
 App       Aec (array, residual = STATE)                   ArraySampleBeam      UlcnetStream (spectrum entries)   accelerator (board)
  |-- array_sample_default_config (ulcnet_example_unit_config()); aec_get_mem_requirements / aec_init_ex -->|
  |-- array_sample_beam_default_params; array_sample_beam_get_mem_size / _init(aec) -->|
- |-- ulcnet_grid_make(--sample-rate); ulcnet_stream_get_mem_size(&cfg, &req) / ulcnet_stream_init_ex; ac_stft_init / ac_istft_init
+ |-- ulcnet_grid_make(--sample-rate); ulcnet_stream_get_mem_size(&cfg, &desc) / ulcnet_stream_init; ac_stft_init / ac_istft_init
  |   per hop: array_sample_beam_process_with_activity(mics, far, vad, vad, NULL, &beam, &info)   [or _process_front + mask/VAD + _process_beam]
  |            --> ac_stft_push_planar(far) --> ulcnet_stream_pre_process_freq(planes of beam.spectrum, far, {info.delay.changed, info.delay.solid}, &io)
  |            --> returns 1 --> run_accelerator(io.inputs, io.outputs) --> ulcnet_stream_post_process_freq(ai_rc, out) --> ac_istft_push_planar(out)
@@ -167,7 +167,7 @@ The matched-filter bank size `n` is a product deployment decision, so it is a
 command-line argument rather than a literal in `main.c`; the resolved profile
 and the pool it costs are printed at start-up — at the default matched/n=5
 profile, that banner reads a 2,185,456 B unit pool (the array plus the helper; the 16 kHz row of the example's table is fft 512) plus a
-10,720 B stream pool at 16 kHz and a 4,492,352 B unit pool plus a 20,960 B stream pool at 48 kHz
+10,656 B stream pool at 16 kHz and a 4,492,352 B unit pool plus a 20,896 B stream pool at 48 kHz
 (`--sample-rate 48000`); the application's framing line follows (49,920 B at 16 kHz, 98,048 B at 48 kHz: the far `AcStft`, the output
 `AcIstft` and six spectrum planes). The stream pool follows the grid, not `D`, and holds no analysis or synthesis
 object (`freq_only`). Read the numbers from your

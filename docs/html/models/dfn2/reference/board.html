@@ -13,19 +13,19 @@
 <p>給負責 AI3 接線的人。<code>ainr.h</code> 在 host 端算好 pool，並在 init 之前由 <code>ainr_get_graph_info()</code> 回報圖（埠表、ERB 表大小、延遲 <code>queue_frames</code>）；state generation 由 <code>ainr_state_generation()</code> 給；開圖、送張量、執行、讀回與 state 重載是板端 sample 的程式。<a href="../index.html">產品首頁</a>列組態與每包三步，這一頁補啟動後的細節。</p>
 
 <h2 id="pool">Pool</h2>
-<p><code>ainr_get_mem_size()</code> 回 <code>StreamMemReq</code>（<code>bytes</code> 與 <code>alignment</code> 兩欄，定義在 <code>ainr.h</code>）。呼叫端配 <code>bytes</code> 個位元組、對齊 <code>alignment</code>（<code>AINR_ALIGNMENT</code> = 16），交給 <code>ainr_init()</code>。init 自己重算所需大小：pool 小於它或沒有對齊就回 <code>AINR_ERR_POOL</code>（pool 不會被寫入）；較大的 pool 可以。</p>
-<p>PCM 家族的 pool 含完整的內層 stream：FFT、STFT、ISTFT 與 PCM 緩衝；ERB 表不在 pool 裡，由 <code>AinrConfig.erb_fwd</code>／<code>erb_inv</code> 借用，<code>AinrConfig.n_erb</code> 是它們的 band 數（不等於 grid 的 n_erb 回 <code>AINR_ERR_ERB_TABLES</code>），pool 大小不讀它們。<code>_freq</code> 家族的分析與合成在呼叫端，內層 stream 是 <code>freq_only</code>（<code>DFN2StreamConfig.freq_only</code>）：pool 只有前後處理，加上這一包 N 個 frame 的音訊尺度換算暫存（est 與 app 各 N × n_bins），所以比 PCM 家族小。N &gt; 1 的一包由 <code>DFN2Prepost</code> 的區塊暫存直接收 STFT 與交出 ISTFT 的輸入，沒有跨包的預滾暫存。</p>
+<p><code>ainr_get_mem_size()</code> 回 <code>StreamMemReq</code>（<code>bytes</code> 與 <code>alignment</code> 兩欄，定義在 <code>ainr.h</code>）。呼叫端配 <code>bytes</code> 個位元組、對齊 <code>alignment</code>（16），交給 <code>ainr_init()</code>。init 自己重算所需大小：pool 小於它或沒有對齊就回 <code>AINR_ERR_POOL</code>（pool 不會被寫入）；較大的 pool 可以。</p>
+<p>PCM 家族的 pool 含完整的內層 stream：FFT、STFT、ISTFT 與 PCM 緩衝；ERB 表不在 pool 裡，由 <code>AinrConfig.erb_fwd</code>／<code>erb_inv</code> 借用，<code>AinrConfig.n_erb</code> 是它們的 band 數（不等於 grid 的 n_erb 回 <code>AINR_ERR_ERB_TABLES</code>），pool 大小不讀它們。<code>_freq</code> 家族的分析與合成在呼叫端，內層 stream 是 <code>freq_only</code>（<code>DFN2StreamConfig.freq_only</code>）：pool 只有前後處理與這一包 N 個 frame 的 work 平面（增強頻譜，N × n_bins 的實部與虛部），所以比 PCM 家族小。N &gt; 1 的一包由 <code>DFN2Prepost</code> 的區塊暫存直接收 STFT 與交出 ISTFT 的輸入，沒有跨包的預滾暫存。</p>
 <p>下表是在本庫 host 建置（arm64 macOS、<code>SIMD=1</code>、<code>BACKEND=ne10</code>）以 <code>ainr_get_mem_size()</code>、<code>ainr_get_mem_size_freq()</code> 實際讀出的值，單位 bytes。目標板的值隨指標寬度與編譯設定而異，請在板上呼叫同一組函式取得。</p>
 <table>
 <thead><tr><th>組態</th><th>PCM</th><th>頻譜 → 頻譜（<code>_freq</code>）</th></tr></thead>
 <tbody>
-<tr><th>full 16 kHz／256／N=1</th><td>63248</td><td>47712</td></tr>
-<tr><th>full 16 kHz／256／N=8</th><td>104064</td><td>102976</td></tr>
-<tr><th>full 48 kHz／1024／N=1</th><td>151888</td><td>92576</td></tr>
-<tr><th>lite 48 kHz／1024／N=1</th><td>91616</td><td>32304</td></tr>
-<tr><th>mask_lookahead 0 的模型 32 kHz／512／N=1</th><td>92880</td><td>62752</td></tr>
-<tr><th>mask_lookahead 0 的模型 32 kHz／512／N=4</th><td>113520</td><td>95728</td></tr>
-<tr><th>mask_lookahead 0 的模型 48 kHz／1024／N=2</th><td>160848</td><td>109744</td></tr>
+<tr><th>full 16 kHz／256／N=1</th><td>63248</td><td>46688</td></tr>
+<tr><th>full 16 kHz／256／N=8</th><td>111264</td><td>94704</td></tr>
+<tr><th>full 48 kHz／1024／N=1</th><td>151888</td><td>88480</td></tr>
+<tr><th>lite 48 kHz／1024／N=1</th><td>91616</td><td>28208</td></tr>
+<tr><th>mask_lookahead 0 的模型 32 kHz／512／N=1</th><td>92880</td><td>60704</td></tr>
+<tr><th>mask_lookahead 0 的模型 32 kHz／512／N=4</th><td>119664</td><td>87488</td></tr>
+<tr><th>mask_lookahead 0 的模型 48 kHz／1024／N=2</th><td>164944</td><td>101536</td></tr>
 </tbody></table>
 
 <h2 id="info">圖資訊與埠表</h2>

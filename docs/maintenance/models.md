@@ -74,7 +74,7 @@ Do not claim trained-model quality without a trained checkpoint.
 
 ### 11.4 C pre/post archive
 
-`AINR/Makefile` builds `libainr_prepost.a` — `dfn2_process`, `dfn2_model_io`,
+`AINR/Makefile` builds `libainr_prepost.a` — `dfn2_grid`, `dfn2_process`, `dfn2_model_io`,
 `dfn2_prepost`, `dfn3_process`, `dfn3_model_io`, `dfn3_prepost`, `gtcrn_process` and
 RNNoise-ERB's `process.c` (member `rnnoise_process.o`; RNNoise-ERB's own Makefile builds its
 tests). The members call audiolib, so a link of the archive takes audiolib's archive too.
@@ -113,7 +113,7 @@ make -C AINR/RNNoise-ERB test   # ERB table, feature contract, features, framing
       and hash equal to an independent Python layout mirror for both models, a foreign pool refused) and `tests/test_dfn_lookahead_link.py`
       (one build links and runs the full and the mask-only model) pass;
       `tests/test_dfn2_lookahead_pairs.py` builds the C suites on the 48, 32 and 16 kHz test grids for the shipped pair and 2/4;
-      a pool or `MemReq` recorded under another carve version (`DFN2_PREPOST_CARVE_VERSION` = 14) is refused. DeepFilterNet3
+      a stream pool descriptor recorded under another carve version (`DFN2_PREPOST_CARVE_VERSION` = 15) is refused. DeepFilterNet3
       is the same (`DFN3GridSpec` -> `dfn3_grid_make()`; its pair refusals are in `tests/test_dfn3_stream_c.py`).
 - [ ] DeepFilterNet2 frames per call (`export_onnx.py --frames-per-call N`, N in 1..64; the C side takes it as
       `DFN2GridSpec.frames_per_call`): N = 1 is the one-frame graph byte for byte; for N > 1 the chunked stream equals
@@ -212,22 +212,22 @@ make -C AIAEC SIMD=0 WERROR=1 test             # lib + pytest
       `CC`/`AR`/`CFLAGS`/`CPPFLAGS`/`SIMD`/`WERROR`) and a signature collision
       is refused rather than reinterpreted; resolve it with `print-lib-path`.
 - [ ] The SIMD knob changes every member that includes `utility/simd_kernel_nn.h`
-      (`ulcnet_model_io`, `deepvqe_process`, `deepvqe_prepost`); never mix a `SIMD=0` archive with a `SIMD=1`
+      (`ulcnet_process`, `deepvqe_process`, `deepvqe_prepost`); never mix a `SIMD=0` archive with a `SIMD=1`
       application, and resolve the archive with `print-lib-path`.
 - [ ] Each pre/post class (`ulcnet_prepost`, `deepvqe_prepost`) holds per-frame
       functions and the model state (`pre_frame`, `views`, `validate_run`, `post_frame`, `zero_state`); the
       per-call lifecycle is the model stream's (`ulcnet_stream`, `deepvqe_stream`). It is a translation
-      unit of its own that uses `ulcnet_model_io` / `deepvqe_process`, which stay
+      unit of its own that uses `ulcnet_process` / `deepvqe_process`, which stay
       independently linkable for their own parity tests, and its byte-identity
       tests against the hand-composed path pass.
 - [ ] The grid is a run-time value (`UlcnetGridSpec` -> `ulcnet_grid_make()`,
       `DeepVqeGridSpec` -> `deepvqe_grid_make()`): both classes run 16000/512 and
       48000/1024 from one build (`test_class_matches_the_hand_composed_path` with `grid=16000,512` and `grid=48000,1024`),
-      a pool recorded for another grid or delay depth is refused by `init_ex`
-      (`test_stale_pool_gate_holds_and_the_pool_follows_the_grid`), and a refused
+      a pool descriptor recorded for another grid or delay depth is refused by the stream's `init`
+      (`test_pool_follows_the_grid_not_d` for the class pool; the stream gates are in `stream/aiaec/*/tests/lifecycle.c`), and a refused
       `validate_run` advances the state generation and zeroes any registered state
       (DeepVQE-S: `test_state_generation_counts_restarts`; Align-ULCNet: `test_reset_clears_state` and
-      `test_per_frame_functions_refuse_misuse_and_report_each_failure`; 0 after init for both classes).
+      `test_per_frame_functions_refuse_misuse_and_report_each_failure`; 1 after init for both classes).
 
 ## 13. Customer header set
 
@@ -235,11 +235,11 @@ The product path of DFN2, DeepVQE-S and Align-ULCNet (`ainr.h` / `aiaec.h`) uses
 
 | Header | For |
 |---|---|
-| `stream/ainr/ainr.h` | DFN2 product (PCM, PCM -> spectrum, spectrum -> spectrum); `cfg.model_id` picks the model (`AINR_MODEL_ID_FULL` 1, `AINR_MODEL_ID_LITE` 2, `AINR_MODEL_ID_FULL_L0` 3; NONE / unknown are `AINR_ERR_MODEL_ID`); `ainr_get_graph_info()` reports the graph (ports, the ERB table size `n_bins` / `n_erb`, `queue_frames`; no file name); every entry refuses an N without a graph row with `AINR_ERR_NO_GRAPH` |
+| `stream/ainr/ainr.h` | DFN2 product (PCM, PCM -> spectrum, spectrum -> spectrum); `cfg.model_id` picks the model (`AINR_MODEL_ID_FULL` 1, `AINR_MODEL_ID_LITE` 2, `AINR_MODEL_ID_FULL_L0` 3; 0 / unknown are `AINR_ERR_MODEL_ID`); `ainr_get_graph_info()` reports the graph (ports, the ERB table size `n_bins` / `n_erb`, `queue_frames`; no file name); every entry refuses an N without a graph row with `AINR_ERR_NO_GRAPH` |
 | `stream/ainr/bridge/ainr_bridge.h` | DFN2 on an 8 / 16 kHz host (the 48 kHz model behind a rate bridge) |
 | `stream/ainr/ainr_erb_file.h` | sample-side loader of the ERB matrix file, which the sample names `fb_<cfg.sr>_<gi.n_erb>.bin` (`ainr_erb_file_load()` checks the header `n_bins` / `n_erb`, header-only; the library reads no file) |
-| `stream/aiaec/aiaec.h` | DeepVQE-S and Align-ULCNet product, one archive; `cfg.model_id` picks the model (`AIAEC_MODEL_ID_E2E` 1 = DeepVQE-S, `AIAEC_MODEL_ID_HYBRID` 10 = Align-ULCNet; NONE / unknown are `AIAEC_ERR_MODEL_ID`; the header carries no model name); `aiaec_get_graph_info()` reports the graph (ports and input kind; no file name); every entry refuses an N without a graph row with `AIAEC_ERR_NO_GRAPH` |
-| `stream/aiaec/front/aiaec_front.h` | the hybrid model's standalone sample (links `libaiaec_front.a` and the AEC library; the end-to-end model is `AIAEC_ERR_INPUT_KIND`, NONE or an unknown id `AIAEC_ERR_MODEL_ID`) |
+| `stream/aiaec/aiaec.h` | DeepVQE-S and Align-ULCNet product, one archive; `cfg.model_id` picks the model (`AIAEC_MODEL_ID_E2E` 1 = DeepVQE-S, `AIAEC_MODEL_ID_HYBRID` 10 = Align-ULCNet; 0 / unknown are `AIAEC_ERR_MODEL_ID`; the header carries no model name); `aiaec_get_graph_info()` reports the graph (ports and input kind; no file name); every entry refuses an N without a graph row with `AIAEC_ERR_NO_GRAPH` |
+| `stream/aiaec/front/aiaec_front.h` | the hybrid model's standalone sample (links `libaiaec_front.a` and the AEC library; the end-to-end model is `AIAEC_ERR_INPUT_KIND`, 0 or an unknown id `AIAEC_ERR_MODEL_ID`) |
 | `stream/common/stream_run.h` (library-internal, not shipped) | `StreamMemReq`, `StreamPortShape` and `StreamWiring` (the reported graph), `StreamWork` (the block's tensors, action and state generation) and the run status values `STREAM_RUN_OK`, `STREAM_RUN_NOT_STARTED`, `STREAM_RUN_FAILED` (header-only, SDK-free). `ainr.h` and `aiaec.h` carry its guarded block verbatim, so each is self-contained and both compile in one unit: edit `stream_run.h`, then paste the block into both (`check-public-headers` pins the copies). The model streams, `stream_mem.h`, `graph_io.h` and `stream_check.h` include it |
 | `stream/common/stream_check.h` (debug, with the `stream/common` root) | optional debug aid: `stream_check_ports(&gi.ports, ...)` and `stream_check_work(&gi.ports, &work)`, in its own archive `libstream_check.a` (`make -C stream/common`, `print-lib-path`); no product library carries it and the release board samples do not link it |
 

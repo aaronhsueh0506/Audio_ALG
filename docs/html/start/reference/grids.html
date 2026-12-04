@@ -58,7 +58,7 @@ centered 與串流（center=False）framing 在穩態逐 bit 等價。</p>
 （<code>UlcnetGridSpec</code> = <code>sample_rate</code>、<code>n_fft</code>、<code>delay_depth</code>），
 範例 main 以 <code>--sample-rate 16000|48000</code>（預設 16000）選；一支 binary 兩個 grid 皆可，
 exporter 只收這兩個（<code>SUPPORTED_GRIDS</code>），16 k 的 checkpoint 不能當 48 k 用</td>
-<td rowspan="2"><code>ulcnet_model_io.h</code>（<code>UlcnetGrid</code>）、<code>ulcnet_prepost.h</code>（framing 契約）、
+<td rowspan="2"><code>ulcnet_grid.h</code>（<code>UlcnetGrid</code>）、<code>ulcnet_prepost.h</code>（framing 契約）、
 <code>stream/aiaec/ulcnet/ulcnet_stream.h</code>；<code>ta_bins</code> 由 exporter 的 <code>ta_bins_for()</code> 導出</td></tr>
 <tr><td>48 k</td><td><b>1024 / 512（513）</b>；ta_bins 52</td></tr>
 <tr><td rowspan="3">DFN2 變體（mono + 4ch）<br>
@@ -66,7 +66,7 @@ exporter 只收這兩個（<code>SUPPORTED_GRIDS</code>），16 k 的 checkpoint
 <td>host：mono 8/16/48 k、4ch 16/48 k</td>
 <td>host 自己的格點清單（mono 8k/256、16k/256 預設、16k/512、48k/1024；4ch 無 8 k）</td>
 <td rowspan="3"><b>host 留在產品取樣率，只有 DFN2 模型在模型的取樣率（出貨 48 k）</b>：host 在該取樣率時直接餵模型串流，
-其他格點由 <code>stream/ainr/bridge/ainr_bridge.{h,c}</code>（<code>AINR_BRIDGE_LAYOUT_VERSION = 1</code>）
+其他格點由 <code>stream/ainr/bridge/ainr_bridge.{h,c}</code>（<code>AINR_BRIDGE_LAYOUT_VERSION = 2</code>）
 做原生 WOLA → 升頻 → 48 k 分析 → 模型串流 → 48 k WOLA → 降頻。
 呼叫端<b>不</b>需要在 API 之外先 resample</td>
 <td rowspan="3"><code>stream/ainr/dfn2/dfn2_stream.c</code>（<code>DFN2StreamConfig.grid</code>）、
@@ -78,8 +78,8 @@ exporter 只收這兩個（<code>SUPPORTED_GRIDS</code>），16 k 的 checkpoint
 <tr><td>其他</td><td>拒絕（<code>dfn_hop_pool_plan()</code> 回 -1）</td></tr>
 <tr><td><a href="../../models/dfn2/reference/grid.html">AINR DFN2</a></td><td>出貨 48 k；其他 grid 由應用端於執行期給定（板端表有 16 k／32 k，暫定）</td>
 <td>出貨 1024 / 512（513）；<b>非上游 960/480</b>（2 的次方限制；DF 截止 4500 Hz
-vs 上游 4800 Hz）</td><td>執行期給定：應用端填 <code>DFN2GridSpec</code>、呼叫 <code>dfn2_grid_make()</code>，函式庫沒有格點常數（pool 由 <code>dfn2_prepost_get_mem_size()</code> 依 grid 算）；lookahead pair 是 spec 的欄位（出貨 1/1）</td>
-<td><code>dfn2_grid.h</code>、<code>dfn2_process.c</code></td></tr>
+vs 上游 4800 Hz）</td><td>執行期給定：應用端填 <code>DFN2GridSpec</code>、呼叫 <code>dfn2_grid_make(&amp;spec, &amp;grid)</code>，函式庫沒有格點常數（pool 由 <code>dfn2_prepost_get_mem_size()</code> 依 grid 算）；lookahead pair 是 spec 的欄位（出貨 1/1）</td>
+<td><code>dfn2_grid.h</code>、<code>dfn2_grid.c</code></td></tr>
 <tr><td><a href="../../models/dfn3/reference/core.html">AINR DFN3</a></td><td>48 k</td><td>1024 / 512（513）；32 ERB bands、96 DF bins</td><td>執行期給定：<code>DFN3GridSpec</code>→<code>dfn3_grid_make()</code>；mask／DF lookahead pair 是 spec 的欄位（15 組合法 pair，出貨 1/1）</td><td><code>dfn3_process.h</code></td></tr>
 <tr><td>AINR GTCRN</td><td>16 k（模型的取樣率，不是 grid 欄位）</td><td>512 / 256（257）</td><td>執行期給定：<code>GTCRNGridSpec</code>（<code>n_fft</code>、<code>erb_low_bins</code>、<code>erb_high_bands</code>）→<code>gtcrn_grid_make()</code></td>
 <td><code>gtcrn_process.h</code></td></tr>
@@ -212,17 +212,19 @@ rolling 排程後兩者天生 hop-locked，不需再靠 centered 排程的 0/2/1
 <tr><td><code>AEC_LAYOUT_VERSION</code> = 5</td>
 <td>AEC 函式庫 <code>aec.h</code>（sibling 檢出）</td>
 <td><code>Aec</code> pool 的版號，單支與 4ch array（<code>AecConfig.n_mics = 4</code>：共享 delay + 4 lanes + 融合與增益級，全在同一塊 pool）共用 <code>AecMemReq</code>；SRP-PHAT/BF 在 sample helper <code>array_sample_beam.h</code>，沒有 descriptor</td></tr>
-<tr><td><code>DFN2_STREAM_LAYOUT_VERSION</code> = 8</td>
+<tr><td><code>DFN2_STREAM_LAYOUT_VERSION</code> = 9</td>
 <td><code>stream/ainr/dfn2/dfn2_stream.h</code></td><td>DFN2 模型串流（兩支 pipeline 範例走它）</td></tr>
-<tr><td><code>AINR_BRIDGE_LAYOUT_VERSION</code> = 1</td>
-<td><code>stream/ainr/bridge/ainr_bridge.h</code></td><td>原生格點 ↔ 48 kHz 的取樣率橋接器（範例直接用 <code>AinrBridge</code>）</td></tr>
+<tr><td><code>AINR_BRIDGE_LAYOUT_VERSION</code> = 2</td>
+<td><code>stream/ainr/bridge/ainr_bridge_internal.h</code></td><td>原生格點 ↔ 48 kHz 的取樣率橋接器（範例直接用 <code>AinrBridge</code>）</td></tr>
 <tr><td><code>ULCNET_MODEL_IO_LAYOUT_VERSION</code> = 18</td>
 <td><code>lib/aiaec/ulcnet/ulcnet_model_io.h</code></td><td>Align-ULCNet 模型 I/O 與 state 排列</td></tr>
-<tr><td><code>DEEPVQE_PREPOST_LAYOUT_VERSION</code> = 4</td>
-<td><code>lib/aiaec/deepvqe_s/deepvqe_prepost.h</code></td><td>DeepVQE-S 前後處理 class</td></tr>
-<tr><td><code>DFN2_PREPOST_CARVE_VERSION</code> = 14／<code>DFN3_PREPOST_CARVE_VERSION</code> = 9</td>
+<tr><td><code>DEEPVQE_MODEL_IO_LAYOUT_VERSION</code> = 4</td>
+<td><code>lib/aiaec/deepvqe_s/deepvqe_model_io.h</code></td><td>DeepVQE-S 模型 I/O 與 state 排列</td></tr>
+<tr><td><code>ULCNET_STREAM_LAYOUT_VERSION</code> = 7／<code>DEEPVQE_STREAM_LAYOUT_VERSION</code> = 7</td>
+<td><code>stream/aiaec/ulcnet/ulcnet_stream.h</code>、<code>stream/aiaec/deepvqe_s/deepvqe_stream.h</code></td><td>兩個 AIAEC 模型串流的 pool 版面</td></tr>
+<tr><td><code>DFN2_PREPOST_CARVE_VERSION</code> = 15／<code>DFN3_PREPOST_CARVE_VERSION</code> = 9</td>
 <td><code>lib/ainr/dfn2/dfn2_prepost.h</code>、<code>lib/ainr/dfn3/dfn3_prepost.h</code></td><td>carve 走訪順序，進 <code>build_flags_hash</code></td></tr>
-<tr><td><code>ULCNET_PREPOST_CARVE_VERSION</code> = 10／<code>DEEPVQE_PREPOST_CARVE_VERSION</code> = 9</td>
+<tr><td><code>ULCNET_PREPOST_CARVE_VERSION</code> = 11／<code>DEEPVQE_PREPOST_CARVE_VERSION</code> = 10</td>
 <td><code>lib/aiaec/ulcnet/ulcnet_prepost.h</code>、<code>lib/aiaec/deepvqe_s/deepvqe_prepost.h</code></td><td>同上</td></tr>
 <tr><td><code>GTCRN_PROCESS_CARVE_VERSION</code> = 1／<code>RNNOISE_CARVE_VERSION</code> = 1</td>
 <td><code>lib/ainr/gtcrn/gtcrn_process.h</code>、<code>lib/ainr/rnnoise_erb/process.h</code></td><td>同上</td></tr>
@@ -313,7 +315,7 @@ post-RES 頻譜（P = B·G_res，開啟 CNG 時再加 comfort noise；DFN2 變�
 16 k/hop 256 → 629（39.3 ms），總 885 = 55.3 ms；
 8 k/hop 128 → 330（41.3 ms），總 458 = 57.3 ms（mono 專有）。
 (L+1)×512×sr/48000 是整數除法；L+1 不是 3 的倍數時模型延遲含小數個原生樣本，<code>ainr_bridge_added_delay_samples()</code> 向下取整（pair 0/1：501／458／244；pair 2/4：1354／1311／671），
-<code>ainr_bridge_added_delay_exact()</code> 回精確值（分子／6：pair 0/1 為 501 1/3、458 1/3、244 2/3；pair 2/4 為 1354 2/3、1311 2/3、671 1/3）。延遲由脈衝釘住（重心對精確值，容差 0.01 樣本），但訊號經兩顆 FIR resampler 往返，<b>不是</b>逐位元等值
+<code>ainr_bridge_internal.h</code> 的 <code>ainr_bridge_added_delay_exact()</code> 回精確值（分子／6：pair 0/1 為 501 1/3、458 1/3、244 2/3；pair 2/4 為 1354 2/3、1311 2/3、671 1/3）。延遲由脈衝釘住（重心對精確值，容差 0.01 樣本），但訊號經兩顆 FIR resampler 往返，<b>不是</b>逐位元等值
 （<code>stream/ainr/bridge/ainr_bridge.c</code>、
 <code>stream/ainr/bridge/tests/test_ainr_bridge.c</code>）</td></tr>
 </table>

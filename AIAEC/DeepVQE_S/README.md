@@ -14,7 +14,7 @@ The model ships one self-contained config per board grid: `config_16k_256.ini`, 
 python3 train.py --config config_16k_512.ini --packed-dir /path/to/packed/all --gpu 0 --mmap
 ```
 
-The 16 kHz / FFT 256 graph row (`stream/aiaec/graph_io_deepvqes.h`, reported by `aiaec_get_graph_info()`, N = 1 only) takes the `config_16k_256.ini` model (`similarity_channels` 8, `score_kernel` 9,5, `gru_hidden` 256: `align_key_ring` `[1,8,63,33]`, `align_score_history` `[1,8,9,63]`, `h_gru` `[1,1,1,256]`); the 16 kHz / FFT 512 and 48 kHz rows take the constructor defaults of `config_16k_512.ini` and `config_48k.ini` (D = 32 and 47). A FFT 256 graph trained with the constructor defaults does not match its row and is left to the accelerator SDK at `net_set` / `net_proc` (the sample sizes its buffers from the row; whether the SDK compares the full shape or only the size is unverified).
+The 16 kHz / FFT 256 graph row (`stream/aiaec/graph_io_deepvqe.h`, reported by `aiaec_get_graph_info()`, N = 1 only) takes the `config_16k_256.ini` model (`similarity_channels` 8, `score_kernel` 9,5, `gru_hidden` 256: `align_key_ring` `[1,8,63,33]`, `align_score_history` `[1,8,9,63]`, `h_gru` `[1,1,1,256]`); the 16 kHz / FFT 512 and 48 kHz rows take the constructor defaults of `config_16k_512.ini` and `config_48k.ini` (D = 32 and 47). A FFT 256 graph trained with the constructor defaults does not match its row and is left to the accelerator SDK at `net_set` / `net_proc` (the sample sizes its buffers from the row; whether the SDK compares the full shape or only the size is unverified).
 
 ## ONNX and calibration
 
@@ -125,6 +125,6 @@ python3 inference.py calib --checkpoint checkpoint_cle.pth \
 The exported graph lists inputs as the signal inputs (`mic`, `far`) followed by the 16 state inputs, and outputs as the head
 (`output`, the CCM taps) followed by the 16 state outputs named `<input>_out`; state `k` is input `2 + k` and output `1 + k`
 with equal shapes (18 inputs, 17 outputs). `StreamWork` carries the block's mic/far views and the CCM
-taps, and `aiaec_get_graph_info()` reports the 16 state shapes (`AiaecGraphInfo.ports`, a `peer` per state port) from the library's table (`stream/aiaec/graph_io_deepvqes.h`); the sample binds by position, never by
+taps, and `aiaec_get_graph_info()` reports the 16 state shapes (`AiaecGraphInfo.ports`, a `peer` per state port) from the library's table (`stream/aiaec/graph_io_deepvqe.h`); the sample binds by position, never by
 name. `AIAEC/tests/test_aiaec_bind_info_pin.py` compares the `StreamWork` views of real pre calls with a fresh export and asserts this
 name order. Fixed-point state ports need `zero_point` 0 at both ends (the sample's `state_ports_guard` refuses a graph that does not).

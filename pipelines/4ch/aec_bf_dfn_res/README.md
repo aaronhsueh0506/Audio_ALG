@@ -90,7 +90,7 @@ builds and runs `test_4ch_dfn`, then the skeleton (default, `--delay-num-filters
 `--sample-rate 48000`, `--ai-sample-rate 16000 --ai-fft-size 256`) and checks that `--sample-rate 16000Hz`, `--sample-rate 8000` and
 `--atten-lim 12dB` exit with 2, and that a 32 kHz model grid (not in the table: the AEC has no 32 kHz grid) is a rejected argument (exit 2).
 
-`libaudio_pipeline_dfn.a` holds the DFN2 model stream (`dfn2_stream.o`), the sample-rate bridge (`ainr_bridge.o`), the DFN2 host
+`libaudio_pipeline_dfn.a` holds the DFN2 model stream (`dfn2_stream.o`), the sample-rate bridge (`ainr_bridge.o`), the DFN2 grid (`dfn2_grid.o`) and host
 pre/post objects; link it ahead of the producer archives (the SRP/BF archives of audiolib, `libaec` (which holds the array),
 `libanr` and `libaudio_common`). The
 sample objects `array_sample_beam.o` and `array_sample_driver.o` are linked into
@@ -168,9 +168,9 @@ requires the final int8/fp runtime and board cycle measurement.
 Pool printed by the skeleton (`4ch_aec_bf_dfn_res`, matched delay, five-filter bank, NE10; the
 array (four lanes, shared estimator, ring, fusion buffers and gain stage in one pool), the SRP/BF helper,
 the P buffer, and the DFN tail of `dfn_hop_pool_bytes()`, each part 16-byte
-aligned; shipped pair): 1,532,128 bytes at the 16 kHz default (array plus helper 1,316,640 bytes, the P buffer, and a DFN tail of
-214,448 bytes: the model stream 84,272, the six conversion buffers 12,312 and the bridge 117,856) and
-5,049,376 bytes at 48 kHz (array plus helper 4,901,728 bytes; DFN tail 143,536: the stream and the buffers, the synthesis 42,832
+aligned; shipped pair): 1,536,240 bytes at the 16 kHz default (array plus helper 1,316,640 bytes, the P buffer, and a DFN tail of
+218,560 bytes: the model stream 88,400, the six conversion buffers 12,312 and the bridge 117,840) and
+5,053,504 bytes at 48 kHz (array plus helper 4,901,728 bytes; DFN tail 147,664: the stream and the buffers, the synthesis 42,832
 and the output spectrum 4,104). The stream is a `freq_only` one (`DFN2StreamConfig.freq_only`, set by `dfn_hop_pool_plan()`):
 its pool holds the `DFN2Prepost` and no analysis, synthesis or PCM buffer. The array's own pool is 524,448 bytes at
 16 kHz/256 (the lanes 383,232 of it; `residual = STATE` 420,736 bytes).

@@ -29,7 +29,7 @@
 <h2 id="section-1">參考</h2>
 <ul>
 <li><a href="../index.html">DeepVQE-S 整合入口</a></li>
-<li><a href="../../../../../lib/aiaec/deepvqe_s/deepvqe_prepost.h">頻域 C 標頭</a></li>
+<li><a href="../../../../../lib/aiaec/deepvqe_s/deepvqe_prepost.h">頻域 C 標頭</a>（<a href="../../../../../lib/aiaec/deepvqe_s/deepvqe_model_io.h">graph 契約</a>）</li>
 <li><a href="../../../../../AIAEC/DeepVQE_S/README.md">模型設定與範例</a></li>
 </ul>
 
@@ -114,9 +114,7 @@ graph state 歸應用端（浮點 host 登錄、目標平台由加速器持有�
 <p><b>C 類別的顯式 state 邊界＝16 個 tensor</b>（<code>DEEPVQE_STATE_COUNT</code>），全部 rank 4。
 <code>DeepVqeStateId</code> 的列舉順序<b>就是</b> graph 在兩個 signal input 之後的 input 順序
 （<code>_streaming_export.py</code> 的 <code>input_names[2:]</code> 原文），輸出在 head 之後也用
-同一個順序，所以按索引綁定的 adapter 必須用這個列舉，按名字綁定的用
-<code>deepvqe_prepost_state_name(id)</code>／<code>_state_name_out(id)</code>
-（graph 輸出名一律是輸入名加 <code>_out</code>）：</p>
+同一個順序，所以按索引綁定的 adapter 必須用這個列舉（<code>deepvqe_model_io.h</code>；函式庫沒有名稱查詢函式，輸入名見下表，graph 輸出名一律是輸入名加 <code>_out</code>，匯出器的 input_names 與列舉由測試逐項比對）：</p>
 <table>
 <tr><th>#</th><th><code>DeepVqeStateId</code></th><th>graph input 名</th><th>shape（D = delay_depth）</th></tr>
 <tr><td>0</td><td>ALIGN_KEY_RING</td><td><code>state_align_key_ring</code></td><td>(1, 4, D, 65)　newest-first</td></tr>
@@ -131,7 +129,7 @@ graph state 歸應用端（浮點 host 登錄、目標平台由加速器持有�
 <tr><td>13–15</td><td>UP1 / UP2 / UP3_HISTORY</td><td><code>state_up1/2/3_history</code></td><td>(1, 32, 4, 65) / (1, 40, 4, 33) / (1, 24, 4, 17)</td></tr>
 </table>
 <p>上表是建構子預設模型（sim 通道 4、score window 5 幀、GRU 192）在 16 kHz／512 的形狀，16 kHz／512 與 48 kHz 的板端列即此模型。
-16 kHz／256 的 graph 列（函式庫內部的 <code>stream/aiaec/graph_io_deepvqes.h</code>，經 <code>aiaec_get_graph_info()</code> 回報）依 <code>AIAEC/DeepVQE_S/config_16k_256.ini</code> 的 <code>[model]</code>
+16 kHz／256 的 graph 列（函式庫內部的 <code>stream/aiaec/graph_io_deepvqe.h</code>，經 <code>aiaec_get_graph_info()</code> 回報）依 <code>AIAEC/DeepVQE_S/config_16k_256.ini</code> 的 <code>[model]</code>
 （<code>similarity_channels</code> 8、<code>score_kernel</code> 9,5、<code>gru_hidden</code> 256），有三個 state 不同：
 <code>state_align_key_ring</code> (1, 8, D, 33)、<code>state_align_score_history</code> (1, 8, 9, D)、<code>h_gru</code> (1, 1, 1, 256)（D = 63）；
 其餘 13 個與建構子預設相同，只隨 grid 的頻率軸與 D 改變。以建構子預設在 16 kHz／256 訓練的 graph 與這一列不符（state 形狀不同）；sample 不比對形狀，由加速器 SDK 在 <code>net_set</code>／<code>net_proc</code> 處理，SDK 比對完整形狀還是只比對大小未驗證。</p>
@@ -146,18 +144,18 @@ conv window = causal conv kernel 4 幀（3 幀過去加目前一幀）、alignme
 <code>output</code> = packed CCM taps <code>[1,1,257,18]</code>；末軸保持
 <code>[time][frequency][RI]</code> 次序，與 <code>deepvqe_process.h</code> 的
 <code>taps[n_bins][3][3][2]</code> 攤平後同一塊記憶體，不需 transpose 或 copy。</p>
-<p><b>Descriptor（13 欄）</b>：<code>DeepVqePrepostDescriptor</code> =
+<p><b>Descriptor（13 欄）</b>：<code>DeepVqeModelIoDescriptor</code>（<code>deepvqe_model_io.h</code>）=
 <code>layout_version</code>／<code>delay_depth</code>／<code>sample_rate</code>／
 <code>fft_size</code>／<code>hop_size</code>／<code>spectrum_bins</code>／<code>time_order</code>／
 <code>freq_taps</code>／<code>conv_window_frames</code>／<code>score_window_frames</code>／
 <code>gru_layers</code>／<code>gru_hidden</code>／<code>state_tensor_count</code>。
-<code>deepvqe_prepost_descriptor_default(&amp;grid, &amp;desc)</code> 填外部欄位，<code>_descriptor_validate(&amp;grid, &amp;desc)</code>
+<code>deepvqe_model_io_descriptor_default(&amp;grid, &amp;desc)</code> 填外部欄位，<code>deepvqe_model_io_descriptor_validate(&amp;grid, &amp;desc)</code>
 把<b>除 <code>delay_depth</code> 之外</b>的外部欄位釘在 grid 與本 build 的常數上（<code>delay_depth</code> 是 export 期的部署參數，只檢查範圍）；
 <code>conv_window_frames</code>／<code>score_window_frames</code>／<code>gru_layers</code>／<code>gru_hidden</code> 四欄屬於模型內部，default 給 0、validate 不讀。
-<code>DEEPVQE_PREPOST_LAYOUT_VERSION</code> = 4（<code>mic</code>/<code>far</code> 的名稱與元素數 2×n_bins 不隨 layout 變，state 是完整 window、<code>h_gru</code> 是 rank 4；1–3 已退役。版號由匯出器與 host 測試釘住；板端 sample 不讀版號，只依位置核對埠的數量、shape、格式與配對，shape 不變的 layout 變更在板端攔不下），且刻意<b>不</b>與
+<code>DEEPVQE_MODEL_IO_LAYOUT_VERSION</code> = 4（<code>mic</code>/<code>far</code> 的名稱與元素數 2×n_bins 不隨 layout 變，state 是完整 window、<code>h_gru</code> 是 rank 4；小於 4 的版號不重用。版號由匯出器與 host 測試釘住；板端 sample 不讀版號，只依位置核對埠的數量、shape、格式與配對，shape 不變的 layout 變更在板端攔不下），且刻意<b>不</b>與
 <code>ULCNET_MODEL_IO_LAYOUT_VERSION</code> 共用：兩個模型的 boundary 各走各的，共用號碼會讓
-一邊的 bump 看起來像另一邊的。D 範圍 <code>DEEPVQE_PREPOST_MIN_D</code>=1 …
-<code>MAX_D</code>=256，沒有預設值：應用端給匯出該模型時的 D（0.5 秒搜尋範圍：16 kHz／512（hop 256）為 32，16 kHz／256（hop 128）為 63，<code>ceil(0.5 × 16000 / hop)</code>）。</p>
+一邊的 bump 看起來像另一邊的。D 範圍 <code>DEEPVQE_GRID_MIN_D</code>=1 …
+<code>DEEPVQE_GRID_MAX_D</code>=256，沒有預設值：應用端給匯出該模型時的 D（0.5 秒搜尋範圍：16 kHz／512（hop 256）為 32，16 kHz／256（hop 128）為 63，<code>ceil(0.5 × 16000 / hop)</code>）。</p>
 <p><b>Exporter metadata</b>：<code>AIAEC/_streaming_export.py</code> 的
 <code>_C_DESCRIPTORS</code> 把 <code>DeepVQE_S</code> 映到
 <code>_deepvqe_c_descriptor()</code>，它<b>從剛建好的 graph 量</b>這 13 欄（tap 軸、conv／score
@@ -185,14 +183,14 @@ kernel 路徑。</li>
 <h2 id="frequency-api">頻域 API</h2>
 <h3>如何呼叫使用</h3>
 <ol>
-<li><b>grid 是 run-time 值</b>：填 <code>DeepVqeGridSpec</code>（<code>sample_rate</code>、<code>n_fft</code>、<code>delay_depth</code> 取自匯出該模型的設定，<code>frames_per_call</code> 為每次加速器呼叫批幾幀，範圍 <code>[1, DEEPVQE_MODEL_MAX_FRAMES_PER_CALL]</code>，逐幀配置填 <code>1</code>）→ <code>deepvqe_grid_make(&amp;grid, &amp;spec)</code> 回 <code>DEEPVQE_GRID_OK</code> 或第一個失敗的 <code>DEEPVQE_GRID_ERR_*</code>。D = alignment 搜尋深度，範圍 <code>DEEPVQE_PREPOST_MIN_D</code>(1)…<code>MAX_D</code>(256)，<b>沒有預設值</b>，且<b>必須等於匯出該 ONNX 時的 D</b>（<code>export_onnx.py --max-delay-frames</code>，未給則用 checkpoint 的 D；0.5 秒：hop 256 為 32、hop 128 為 63）。</li>
+<li><b>grid 是 run-time 值</b>：填 <code>DeepVqeGridSpec</code>（<code>sample_rate</code>、<code>n_fft</code>、<code>delay_depth</code> 取自匯出該模型的設定，<code>frames_per_call</code> 為每次加速器呼叫批幾幀，範圍 <code>[1, DEEPVQE_MODEL_MAX_FRAMES_PER_CALL]</code>，逐幀配置填 <code>1</code>）→ <code>deepvqe_grid_make(&amp;spec, &amp;grid)</code>（輸入在前）回 <code>DEEPVQE_GRID_OK</code> 或第一個失敗的 <code>DEEPVQE_GRID_ERR_*</code>。D = alignment 搜尋深度，範圍 <code>DEEPVQE_GRID_MIN_D</code>(1)…<code>DEEPVQE_GRID_MAX_D</code>(256)，<b>沒有預設值</b>，且<b>必須等於匯出該 ONNX 時的 D</b>（<code>export_onnx.py --max-delay-frames</code>，未給則用 checkpoint 的 D；0.5 秒：hop 256 為 32、hop 128 為 63）。</li>
 <li><b>framing 由應用端做</b>：用 audiolib 建兩個 <code>AcStft</code>（mic、far）與一個 <code>AcIstft</code>，組態 <code>ac_stft_config_default(&amp;sc, grid.n_fft)</code>（sqrt-Hann、center 0、<code>spec_scale</code> = <code>ispec_scale</code> = 1），合成端另設 <code>sc.ola = AC_OLA_ACCUMULATE</code>（<code>deepvqe_prepost.h</code> 檔頭；無首拍特例，見下方延遲表）。類別不持有 window、<code>FftHandle</code> 或 STFT 物件。</li>
 <li><b>16 個 state 歸應用端</b>（<code>DeepVqeStateId</code> 順序，形狀見 <a href="core.html">DeepVQE-S 頻域與模型契約</a> 的 State 表，函式庫只收元素數）：浮點 host 配 16 塊 float buffer，把 16 組（指標，元素數）登錄進 <code>cfg.state[]</code>／<code>cfg.state_elements[]</code>——全登錄或全不登錄，init 與 reset 時清零，每次 <code>validate_run</code> 整塊檢查有限，不計入 pool 大小與 hash；目標平台不登錄，由加速器持有，把每個 state 輸入與其 <code>*_out</code> 綁在同一塊加速器 buffer。</li>
-<li><code>deepvqe_prepost_config_defaults(&amp;cfg, &amp;grid)</code>（grid 被複製）→ 登錄 state → <code>deepvqe_prepost_get_mem_size(&amp;cfg, &amp;req)</code>（<code>req.alignment</code> = 16）→ <code>deepvqe_prepost_init_ex(pool, req.bytes, &amp;cfg, &amp;req)</code>。D = 32 的 pool（N = 1）：16 kHz／512 為 29,216 B、48 kHz／1024 為 57,888 B（本機量測，不含應用端的 state 與 <code>AcStft</code>／<code>AcIstft</code>）。</li>
-<li>按名稱綁定 graph 的 state 的 host 用 <code>deepvqe_prepost_state_name(id)</code>／<code>_state_name_out(id)</code>；能讀 ONNX／JSON 的 host 可在啟動時把 <code>c_descriptor</code> 讀成 <code>DeepVqePrepostDescriptor</code>，以 <code>deepvqe_prepost_descriptor_validate(&amp;grid, &amp;meta)</code> 檢查。板端 sample 兩者都不做：它依位置綁定，以接線表核對埠（見<a href="../index.html#graph-wiring">Graph 接線</a>）。</li>
+<li><code>deepvqe_prepost_config_defaults(&amp;cfg, &amp;grid)</code>（grid 被複製）→ 登錄 state → <code>deepvqe_prepost_get_mem_size(&amp;cfg)</code>（回傳 <code>size_t</code> 位元組數，0 = 拒絕；pool 對齊 <code>DEEPVQE_PREPOST_ALIGNMENT</code> = 16）→ <code>deepvqe_prepost_init(&amp;cfg, pool, bytes)</code>（NULL = 拒絕）。D = 32 的 pool（N = 1）：16 kHz／512 為 29,152 B、48 kHz／1024 為 57,824 B（本機量測，不含應用端的 state 與 <code>AcStft</code>／<code>AcIstft</code>）。</li>
+<li>能讀 ONNX／JSON 的 host 可在啟動時把 <code>c_descriptor</code> 讀成 <code>DeepVqeModelIoDescriptor</code>，以 <code>deepvqe_model_io_descriptor_validate(&amp;grid, &amp;meta)</code> 檢查。板端 sample 不做：它依位置綁定，以接線表核對埠（見<a href="../index.html#graph-wiring">Graph 接線</a>）。</li>
 <li>每個 hop（從 hop 0 起一次推論）：<code>ac_stft_push_planar</code>×2 → 對每個 frame 呼叫 <code>pre_frame(slot, mic, far)</code>（host 端做 power-law 壓縮 0.3，寫進壓縮後的 planar <code>[1,2,N,n_bins]</code> 視窗）→ 一次 <code>views</code>（只有 <code>taps</code> 預填 NaN）→ 加速器 → <code>validate_run</code>（執行成功才呼叫；被拒則 state 已清零）→ 對每個 frame 呼叫 <code>post_frame(slot, mic, out)</code>（<code>mic</code> 是原始麥克風頻譜，由呼叫端保留到此）→ <code>ac_istft_push_planar</code>。執行沒成功、或 <code>post_frame</code> 回 −2 時改 <code>zero_state</code>（加速器 state 可能已髒），該批的 N 個輸出頻譜為零。呼叫順序屬於 stream（<code>deepvqe_stream.c</code>）；類別沒有「開啟中」旗標或內部計數器。</li>
-<li>目標平台：每次 <code>deepvqe_prepost_state_generation()</code> 改變（<code>reset</code>、被拒的 <code>validate_run</code>、或 <code>zero_state</code>），把加速器自己的 16 個 state 清成零（定點 state 埠兩端的 <code>zero_point</code> 須為 0，見<a href="../index.html">整合入口</a>的 State 一節；float 的 state 清零同樣是填位元組 0，與 <code>FLOAT_IN</code>／<code>FLOAT_OUT</code> 無關）；新建實例的 generation 為 0，做法同 <a href="../../align-ulcnet/reference/core.html#frequency-api">Align-ULCNet 頻域與模型契約</a> 的目標平台片段。</li>
-<li>重新開始：<code>deepvqe_prepost_reset(p)</code>（登錄的 state、CCM ring 歸零、模型視窗清空，generation +1），並自行 <code>ac_stft_reset</code>／<code>ac_istft_reset</code>；結束：<code>_destroy</code>（對 <code>_init</code> 實例是 no-op，登錄的 buffer 與 pool 歸應用端）。</li>
+<li>目標平台：每次 <code>deepvqe_prepost_state_generation()</code> 改變（<code>reset</code>、被拒的 <code>validate_run</code>、或 <code>zero_state</code>），把加速器自己的 16 個 state 清成零（定點 state 埠兩端的 <code>zero_point</code> 須為 0，見<a href="../index.html">整合入口</a>的 State 一節；float 的 state 清零同樣是填位元組 0，與 <code>FLOAT_IN</code>／<code>FLOAT_OUT</code> 無關）；新建實例的 generation 為 1，做法同 <a href="../../align-ulcnet/reference/core.html#frequency-api">Align-ULCNet 頻域與模型契約</a> 的目標平台片段。</li>
+<li>重新開始：<code>deepvqe_prepost_reset(p)</code>（登錄的 state、CCM ring 歸零、模型視窗清空，generation +1），並自行 <code>ac_stft_reset</code>／<code>ac_istft_reset</code>；結束：登錄的 buffer 與 pool 歸應用端，自行釋放。</li>
 </ol>
 <pre>#include &lt;stdlib.h&gt;
 #include &lt;string.h&gt;
@@ -211,11 +209,10 @@ int run_deepvqe(int D, const size_t elems[DEEPVQE_STATE_COUNT],
     const DeepVqeGridSpec spec = { 16000, 512, D, 1 };   /* sample_rate, n_fft, delay_depth, frames_per_call */
     DeepVqeGrid grid;
     DeepVqePrepostConfig cfg;
-    DeepVqePrepostMemReq req;
     AcStftConfig sc;
     int rc = -1;
 
-    if (deepvqe_grid_make(&amp;grid, &amp;spec) != DEEPVQE_GRID_OK) return -1;
+    if (deepvqe_grid_make(&amp;spec, &amp;grid) != DEEPVQE_GRID_OK) return -1;
     if (deepvqe_prepost_config_defaults(&amp;cfg, &amp;grid) != 0) return -1;
     for (int id = 0; id &lt; DEEPVQE_STATE_COUNT; ++id) {      /* 浮點 host：16 組 (指標, 元素數) 全登錄 */
         cfg.state[id] = calloc(elems[id], sizeof(float));
@@ -233,10 +230,9 @@ int run_deepvqe(int D, const size_t elems[DEEPVQE_STATE_COUNT],
     float *buf = calloc(6u * (size_t)grid.n_bins, sizeof(float));
     float *m_re = buf, *m_im = m_re + grid.n_bins, *f_re = m_im + grid.n_bins;
     float *f_im = f_re + grid.n_bins, *o_re = f_im + grid.n_bins, *o_im = o_re + grid.n_bins;
-    void *pool = NULL;
-    DeepVqePrepost *p = NULL;
-    if (deepvqe_prepost_get_mem_size(&amp;cfg, &amp;req) == 0 &amp;&amp; (pool = block(req.bytes)))
-        p = deepvqe_prepost_init_ex(pool, (size_t)req.bytes, &amp;cfg, &amp;req);
+    size_t bytes = deepvqe_prepost_get_mem_size(&amp;cfg);          /* 0 = 拒絕 */
+    void *pool = bytes ? block(bytes) : NULL;
+    DeepVqePrepost *p = pool ? deepvqe_prepost_init(&amp;cfg, pool, bytes) : NULL;
 
     if (p &amp;&amp; mic_stft &amp;&amp; far_stft &amp;&amp; istft &amp;&amp; buf) {
         rc = 0;
@@ -248,10 +244,10 @@ int run_deepvqe(int D, const size_t elems[DEEPVQE_STATE_COUNT],
             ac_stft_push_planar(mic_stft, mic + h * grid.hop, m_re, m_im);   /* center 0：恆 1 幀 */
             ac_stft_push_planar(far_stft, far + h * grid.hop, f_re, f_im);
             if (deepvqe_prepost_pre_frame(p, 0, m_re, m_im, f_re, f_im) != DEEPVQE_PREPOST_OK ||
-                deepvqe_prepost_views(p, &amp;xin, &amp;xout) != 0) { rc = -1; break; }
+                deepvqe_prepost_views(p, &amp;xin, &amp;xout) != DEEPVQE_PREPOST_OK) { rc = -1; break; }
             int ran = npu_run(&amp;xin, &amp;xout);               /* 0：全部寫完 */
             int ok = 0;
-            if (ran == 0 &amp;&amp; deepvqe_prepost_validate_run(p) == 0) {   /* 被拒：state 已清零、generation +1 */
+            if (ran == 0 &amp;&amp; deepvqe_prepost_validate_run(p) == DEEPVQE_PREPOST_OK) {   /* 被拒：state 已清零、generation +1 */
                 ok = deepvqe_prepost_post_frame(p, 0, m_re, m_im, o_re, o_im) == DEEPVQE_PREPOST_OK;
                 if (!ok) deepvqe_prepost_zero_state(p);           /* 增強頻譜溢位：state 清零、generation +1 */
             } else if (ran != 0) {
@@ -261,8 +257,8 @@ int run_deepvqe(int D, const size_t elems[DEEPVQE_STATE_COUNT],
             ac_istft_push_planar(istft, o_re, o_im, dst);         /* AC_OLA_ACCUMULATE：每 hop 恰 grid.hop 個樣本 */
         }
     }
-    deepvqe_prepost_destroy(p);   /* _init 實例：no-op；登錄的 buffer 與 pool 歸應用端 */
-    free(pool); free(buf); free(m0); free(m1); free(m2);
+    free(pool);   /* 登錄的 buffer 與 pool 歸應用端 */
+     free(buf); free(m0); free(m1); free(m2);
     for (int id = 0; id &lt; DEEPVQE_STATE_COUNT; ++id) free(cfg.state[id]);
     return rc;
 }</pre>
@@ -273,32 +269,32 @@ int run_deepvqe(int D, const size_t elems[DEEPVQE_STATE_COUNT],
 <tr><th>呼叫</th><th>失敗回傳</th><th>原因／處置</th></tr>
 <tr><td><code>deepvqe_grid_make</code></td><td><code>DEEPVQE_GRID_ERR_*</code>（grid 不動）</td><td><code>_NULL</code>(-1)、<code>_SAMPLE_RATE</code>(-2)、<code>_N_FFT</code>(-3，audiolib 建不出該 n_fft)、<code>_DELAY_DEPTH</code>(-4，D 超出 1…256)</td></tr>
 <tr><td><code>config_defaults</code></td><td>-1</td><td>NULL 或無效 grid</td></tr>
-<tr><td><code>get_mem_size</code></td><td>-1，<code>*req</code> 不動</td><td>同上，或 state 登錄不一致（有指標無元素數、元素數無指標、16 組沒有全設或全空）</td></tr>
-<tr><td><code>init</code>／<code>init_ex</code></td><td>NULL</td><td>pool 未對齊／太小、config 錯、<code>expected</code> 不符（陳舊 pool；hash 認 grid、D、layout 與 carve 版本）；被拒的呼叫不動 pool</td></tr>
+<tr><td><code>get_mem_size</code></td><td>0</td><td>同上，或 state 登錄不一致（有指標無元素數、元素數無指標、16 組沒有全設或全空，位元組數溢位也算）</td></tr>
+<tr><td><code>init</code></td><td>NULL</td><td>pool 未對齊／太小、config 錯；被拒的呼叫不動 pool（陳舊 pool 由 stream 的 <code>StreamPoolDesc</code> 比對擋下）</td></tr>
 <tr><td><code>pre_frame</code></td><td>-1，什麼都不動</td><td>NULL、slot 不在 [0, N)</td></tr>
 <tr><td><code>views</code></td><td>-1</td><td>NULL；重複呼叫無妨，每次都把 <code>taps</code> 重填 NaN、state 不動</td></tr>
-<tr><td><code>validate_run</code></td><td>-1</td><td>任一 tap 或登錄 buffer 的任一元素（整塊，含較舊的幀）非有限（沒登錄時只檢查 taps）：登錄的 state 全部歸零、CCM ring 清空（冷啟動）、generation +1 一次，呼叫端不必再呼叫 <code>zero_state</code>；NULL 回 −1 且什麼都不動</td></tr>
+<tr><td><code>validate_run</code></td><td><code>DEEPVQE_PREPOST_ERR_NONFINITE</code>（-2）</td><td>任一 tap 或登錄 buffer 的任一元素（整塊，含較舊的幀）非有限（沒登錄時只檢查 taps）：登錄的 state 全部歸零、CCM ring 清空（冷啟動）、generation +1 一次，呼叫端不必再呼叫 <code>zero_state</code>；NULL 回 <code>ERR_ARG</code>（−1）且什麼都不動</td></tr>
 <tr><td><code>post_frame</code></td><td>-1，或 -2</td><td>-1：NULL、slot 不在 [0, N)（什麼都沒推進、輸出不動）。-2：算出的增強頻譜非有限（有限的 tap 乘上接近 FLT_MAX 的 mic 頻譜可能溢位）；CCM ring 已推進，呼叫端接著 <code>zero_state</code> 一次並把該批 N 個輸出頻譜歸零（stream 這樣做）。slot 須依 0…N−1 的順序呼叫，函式庫不檢查順序</td></tr>
 <tr><td><code>zero_state</code></td><td>無回傳</td><td>登錄的 state 全部歸零、CCM ring 清空、generation +1；模型視窗不動；NULL 忽略。用於已啟動而失敗的執行（沒啟動就什麼都不做）</td></tr>
-<tr><td><code>deepvqe_stream_pre_process_packet_freq</code></td><td>-2（<code>DEEPVQE_STREAM_ERR_RANGE</code>），或 -1</td><td>-2：四個平面中任一個 bin 非有限（NaN、±Inf；上限 FLT_MAX），在任何狀態變動之前拒收，pool、generation 與 <code>io</code> 都不動，沒有開啟的 call。-1：契約錯誤（NULL，或上一包尚未 post）</td></tr>
+<tr><td><code>deepvqe_stream_pre_process_freq</code></td><td>-2（<code>STREAM_ERR_RANGE</code>），或 -1（<code>STREAM_ERR_CONTRACT</code>）</td><td>-2：四個平面中任一個 bin 非有限（NaN、±Inf；上限 FLT_MAX），在任何狀態變動之前拒收，pool、generation 與 <code>io</code> 都不動，沒有開啟的 call。-1：契約錯誤（NULL，或上一包尚未 post）</td></tr>
 </table></div>
 
 <h2 id="section-7">函式清單：公開 vs 內部</h2>
 <div class="tbl"><table>
 <tr><th>分類</th><th>函式（<code>deepvqe_prepost.h</code>）</th></tr>
-<tr><td><b>公開（整合者）</b></td><td><code>deepvqe_prepost_config_defaults</code>、<code>_get_mem_size</code>、<code>_init</code>、<code>_init_ex</code>、<code>_create</code>、<code>_destroy</code>、<code>_reset</code>、<code>_zero_state</code>、<code>_state_generation</code>、<code>_descriptor</code>、<code>_pre_frame</code>、<code>_views</code>、<code>_validate_run</code>、<code>_post_frame</code></td></tr>
-<tr><td><b>公開（grid 與邊界查詢）</b></td><td><code>deepvqe_grid_make</code>、<code>deepvqe_grid_validate</code>、<code>deepvqe_prepost_state_name</code>、<code>_state_name_out</code>、<code>_descriptor_default</code>、<code>_descriptor_validate</code>；inline <code>deepvqe_prepost_taps_elements</code></td></tr>
-<tr><td><b>低階（類別內部使用）</b></td><td><code>deepvqe_process.h</code>：<code>deepvqe_ccm_init</code>、<code>deepvqe_ccm_reset</code>、<code>deepvqe_ccm_process</code></td></tr>
+<tr><td><b>公開（整合者）</b></td><td><code>deepvqe_prepost_config_defaults</code>、<code>_get_mem_size</code>、<code>_init</code>、<code>_reset</code>、<code>_zero_state</code>、<code>_state_generation</code>、<code>_grid</code>、<code>_pre_frame</code>、<code>_views</code>、<code>_validate_run</code>、<code>_post_frame</code></td></tr>
+<tr><td><b>公開（grid 與邊界查詢）</b></td><td><code>deepvqe_grid_make(spec, grid)</code>、<code>deepvqe_grid_validate</code>、<code>deepvqe_grid_status_text</code>、<code>deepvqe_model_io_descriptor_default</code>／<code>_validate</code>、<code>deepvqe_registration_check</code>；inline <code>deepvqe_prepost_mic_elements</code>、<code>_far_elements</code>、<code>_taps_elements</code></td></tr>
+<tr><td><b>低階（類別內部使用）</b></td><td><code>deepvqe_process.h</code>：<code>deepvqe_ccm_init</code>、<code>deepvqe_ccm_reset</code>、<code>deepvqe_ccm_process</code>、<code>deepvqe_compress_planar</code></td></tr>
 
-<tr><td><b>內部（<code>static</code>）</b></td><td><code>deepvqe_prepost.c</code>：<code>pp_layout</code>、<code>pp_build_hash</code>、<code>pp_check_config</code>、<code>pp_registration_ok</code>、<code>compress_planar</code>、<code>zero_registered</code>、<code>dv_valid_depth</code>；<code>deepvqe_process.c</code>：<code>ccm_edge_bin</code></td></tr>
+<tr><td><b>內部（<code>static</code>）</b></td><td><code>deepvqe_prepost.c</code>：<code>pp_layout</code>、<code>pp_check_config</code>、<code>pp_zero_registered</code>、<code>pp_registered_all_finite</code>；<code>deepvqe_process.c</code>：<code>ccm_edge_bin</code></td></tr>
 </table></div>
 
 <h2 id="section-8">參數表</h2>
 <h3>外部：第三方可調</h3>
 <div class="tbl"><table>
 <tr><th>名稱</th><th>位置</th><th>型別／範圍</th><th>預設</th><th>何時設定</th><th>說明</th></tr>
-<tr><td><code>sample_rate</code>、<code>n_fft</code></td><td><code>DeepVqeGridSpec</code></td><td>sample_rate &gt; 0；n_fft 為 audiolib 建得出 framing 的大小</td><td>無（必給）</td><td>init 前</td><td>取自匯出該模型的設定，經 <code>deepvqe_grid_make()</code> 得 <code>DeepVqeGrid</code>，複製進 <code>DeepVqePrepostConfig.grid</code>；板端預設 16000／256／128，另登錄 16000／512</td></tr>
-<tr><td><code>delay_depth</code>（D）</td><td><code>DeepVqeGridSpec</code></td><td>整數 1…256</td><td>無（必給）</td><td>init 前；<b>必須等於 export 的 D</b></td><td>attention ring 與 score window 的長度（即應用端 state 的大小）；不改權重形狀，也不改 pool 大小；<code>deepvqe_prepost_descriptor_validate</code> 只檢查 D 的範圍</td></tr>
+<tr><td><code>sample_rate</code>、<code>n_fft</code></td><td><code>DeepVqeGridSpec</code></td><td>sample_rate &gt; 0；n_fft 為 audiolib 建得出 framing 的大小</td><td>無（必給）</td><td>init 前</td><td>取自匯出該模型的設定，經 <code>deepvqe_grid_make(&amp;spec, &amp;grid)</code> 得 <code>DeepVqeGrid</code>，複製進 <code>DeepVqePrepostConfig.grid</code>；板端預設 16000／256／128，另登錄 16000／512</td></tr>
+<tr><td><code>delay_depth</code>（D）</td><td><code>DeepVqeGridSpec</code></td><td>整數 1…256</td><td>無（必給）</td><td>init 前；<b>必須等於 export 的 D</b></td><td>attention ring 與 score window 的長度（即應用端 state 的大小）；不改權重形狀，也不改 pool 大小；<code>deepvqe_model_io_descriptor_validate</code> 只檢查 D 的範圍</td></tr>
 <tr><td><code>state[id]</code>／<code>state_elements[id]</code>（<code>DeepVqeStateId</code>，16 組）</td><td><code>DeepVqePrepostConfig</code></td><td>borrowed <code>float*</code>；元素數（不是位元組）</td><td>NULL／0（不登錄）</td><td>init 前</td><td>浮點 host 16 組全設，目標平台全空；指標有而元素數為 0、或反之，一律拒絕；須與物件同壽命</td></tr>
 <tr><td><code>--max-delay-frames</code>、<code>--opset</code>(17)、<code>--verify</code></td><td><code>export_onnx.py</code></td><td>D</td><td>checkpoint 的 D</td><td>匯出</td><td>匯出器量測剛建好的 graph 並寫 <code>c_descriptor</code> 到 ONNX props 與旁邊的 JSON</td></tr>
 <tr><td>位置參數與 <code>--device</code>、<code>--verify</code>、<code>--mic-dir</code>／<code>--ref-dir</code>／<code>--out-dir</code></td><td><code>inference.py</code></td><td><code>checkpoint mic.wav far.wav out.wav</code></td><td>—</td><td>離線推論</td><td>目錄模式以檔名配對（mic → lpb）；沒給 <code>--ref-dir</code> 則 reference 為靜音（純降噪）；輸出檔名 <code>*_mic.wav</code> 寫成 <code>*_ours.wav</code>；<code>--verify</code> 只列印差異、不改變結束碼</td></tr>
@@ -311,12 +307,12 @@ int run_deepvqe(int D, const size_t elems[DEEPVQE_STATE_COUNT],
 <div class="tbl"><table>
 <tr><th>名稱</th><th>值</th><th>位置</th><th>不開放的原因</th></tr>
 <tr><td>板端 grid</td><td>預設 16000／256／128／129 bins；另登錄 16000／512／256／257 bins</td><td>各 grid 的 <code>config_&lt;grid&gt;.ini [signal]</code>、匯出的 graph</td><td>graph 的頻率軸形狀隨 grid 變，一張 graph 只能在它自己的 grid 跑；本頁的 shape 與頻率階梯 257→129→65→33→17 以 16000／512 為例。函式庫不限定（run-time grid）</td></tr>
-<tr><td><code>DEEPVQE_PREPOST_LAYOUT_VERSION</code></td><td>4（1–3 已退役）</td><td><code>deepvqe_prepost.h</code></td><td>與 exporter 的 <code>DEEPVQE_C_LAYOUT_VERSION</code> 互鎖，在匯出與 host 測試擋下不符的圖（板端 sample 不讀版號）。刻意不與 ULCNet 版號共用</td></tr>
-<tr><td><code>DEEPVQE_COMPRESSION_EXP</code></td><td>0.3</td><td><code>deepvqe_prepost.h</code></td><td>host 前端與訓練共用；<code>export_onnx.py</code> 拒絕其他指數的 checkpoint</td></tr>
-<tr><td><code>DEEPVQE_TIME_ORDER</code>／<code>DEEPVQE_FREQ_TAPS</code>、<code>deepvqe_prepost_taps_elements(grid)</code></td><td>3／3、n_bins×3×3×2</td><td><code>deepvqe_process.h</code>、<code>deepvqe_prepost.h</code></td><td>CCM 形狀；taps 末軸 <code>[time][frequency][RI]</code> 與 C 陣列同一塊記憶體</td></tr>
+<tr><td><code>DEEPVQE_MODEL_IO_LAYOUT_VERSION</code></td><td>4（1–3 不重用）</td><td><code>deepvqe_model_io.h</code></td><td>與 exporter 的 <code>DEEPVQE_C_LAYOUT_VERSION</code> 互鎖，在匯出與 host 測試擋下不符的圖（板端 sample 不讀版號）。刻意不與 ULCNet 版號共用</td></tr>
+<tr><td><code>DEEPVQE_COMPRESSION_EXP</code></td><td>0.3</td><td><code>deepvqe_process.h</code></td><td>host 前端與訓練共用；<code>export_onnx.py</code> 拒絕其他指數的 checkpoint</td></tr>
+<tr><td><code>DEEPVQE_TIME_ORDER</code>／<code>DEEPVQE_FREQ_TAPS</code>、<code>deepvqe_prepost_taps_elements(grid)</code></td><td>3／3、n_bins×3×3×2</td><td><code>deepvqe_process.h</code>、<code>deepvqe_prepost.h</code>（taps 個數）</td><td>CCM 形狀；taps 末軸 <code>[time][frequency][RI]</code> 與 C 陣列同一塊記憶體</td></tr>
 <tr><td>state 形狀（conv window 4 幀、value 通道 24、GRU 1 層；建構子預設 score window 5 幀、sim 通道 4、GRU 192，16 kHz／256 的板端列依 <code>config_16k_256.ini</code> 為 9 幀、8、256）</td><td>見 State 表</td><td>匯出的 graph</td><td>由 checkpoint 拓撲決定；函式庫不持有，descriptor 的四個 interior 欄位（<code>conv_window_frames</code>、<code>score_window_frames</code>、<code>gru_layers</code>、<code>gru_hidden</code>）恆為 0、不被讀取</td></tr>
-<tr><td><code>DeepVqeStateId</code> 與 <code>DEEPVQE_STATE_COUNT</code></td><td>16 個，順序固定</td><td><code>deepvqe_prepost.h</code></td><td>就是 graph 在兩個 signal input 之後的 input 順序；按索引綁定的 adapter 依賴它</td></tr>
-<tr><td><code>DEEPVQE_PREPOST_CARVE_VERSION</code> = 9；<code>DEEPVQE_PREPOST_DESCRIPTOR_VERSION</code>／<code>DEEPVQE_PREPOST_ALIGNMENT</code></td><td>1／16</td><td><code>deepvqe_prepost.h</code></td><td>pool 切分與 32-byte descriptor 版本；進 <code>build_flags_hash</code></td></tr>
+<tr><td><code>DeepVqeStateId</code> 與 <code>DEEPVQE_STATE_COUNT</code></td><td>16 個，順序固定</td><td><code>deepvqe_model_io.h</code></td><td>就是 graph 在兩個 signal input 之後的 input 順序；按索引綁定的 adapter 依賴它</td></tr>
+<tr><td><code>DEEPVQE_PREPOST_CARVE_VERSION</code> = 10；<code>DEEPVQE_PREPOST_ALIGNMENT</code></td><td>10／16</td><td><code>deepvqe_prepost.h</code></td><td>pool 切分版本；進 stream 的 <code>build_flags_hash</code>，由 <code>deepvqe_stream_init()</code> 比對 <code>StreamPoolDesc</code> 把關</td></tr>
 <tr><td>fail-closed 的 skip 政策</td><td><code>"mute_fail_closed"</code></td><td><code>deepvqe_stream.c</code></td><td>由「stream 0 是原始 mic」這個事實決定，不是偏好設定</td></tr>
 </table></div>
 
@@ -341,7 +337,7 @@ deepvqe_prepost_views ---> DeepVqeHopIO{inputs, outputs, state_generation}   （
   |                              (呼叫端:NPU / 替身跑 io.inputs -> io.outputs)
   |                                        |
   v                                        v
-deepvqe_stream_post_process_packet(ai_rc) <-------
+deepvqe_stream_post_process(ai_rc) <-------
   |  ai_rc==0: validate_run（被拒則 state 已清零, generation +1）, 再 post_frame x N（-2 則 zero_state 一次）
   |  ai_rc!=0: 非 NOT_STARTED 則 zero_state（state 清零, generation +1）；失敗的包輸出 N 個零頻譜
   v
@@ -358,29 +354,29 @@ PCM out (int16, 永遠完整 N 個 hop；N=1 時一個 hop)
 </pre>
 
 <h2 id="section-9">訊號泳道圖</h2>
-<p>lifeline：<code>caller</code>（含 <code>AcStft</code>／<code>AcIstft</code>）、<code>deepvqe_stream</code>（本層）、<code>NPU</code>（替身或目標平台 runtime）。沒有模型延遲；PCM 總延遲為一個 hop（stream 自己的框化），與 N 無關，首拍已是真實輸出。圖以 N=1 為例：一包就是一個 hop；N&gt;1 時 pre 一次收 N 個 hop、跑一次加速器、post 一次交出 N 個 hop，單 hop 的 <code>pre_process</code>／<code>post_process</code> 只用於 N=1，N&gt;1 的 stream 回 −1 且不動任何狀態。</p>
+<p>lifeline：<code>caller</code>（含 <code>AcStft</code>／<code>AcIstft</code>）、<code>deepvqe_stream</code>（本層）、<code>NPU</code>（替身或目標平台 runtime）。沒有模型延遲；PCM 總延遲為一個 hop（stream 自己的框化），與 N 無關，首拍已是真實輸出。圖以 N=1 為例：一包就是一個 hop；N&gt;1 時 pre 一次收 N 個 hop、跑一次加速器、post 一次交出 N 個 hop，入口對任何 N 都是同一組（<code>pre_process</code>／<code>post_process</code>，一包 N × hop 個樣本）。</p>
 <pre>
 包    caller                       deepvqe_stream                       NPU
-0     mic_in,far_in -> pre_process_packet -> STFT x2, pre_frame, views -> 跑一次 (CCM ring 全零歷史)
+0     mic_in,far_in -> pre_process -> STFT x2, pre_frame, views -> 跑一次 (CCM ring 全零歷史)
       &lt;-- 1 (job開啟) --------------------------------------------
       ai_rc=run_accelerator ---------------------------------->  寫 taps + state
-      post_process_packet(ai_rc) --> validate_run, post_frame -->
+      post_process(ai_rc) --> validate_run, post_frame -->
       &lt;-- 1 (首拍即真實合成輸出, 前半窗來自零歷史) ---- ISTFT push=hop ----
-1     mic_in,far_in -> pre_process_packet -> STFT x2, pre_frame, views -> 跑一次
+1     mic_in,far_in -> pre_process -> STFT x2, pre_frame, views -> 跑一次
       ai_rc=run_accelerator ---------------------------------->  寫 taps + state
-      post_process_packet(ai_rc) --> validate_run, post_frame -->
+      post_process(ai_rc) --> validate_run, post_frame -->
       &lt;-- 1 (真實輸出) --------------------- ISTFT push=hop ----
   ... (fail-closed 範例) ...
-k     pre_process_packet -> views -----------------------------> 替身回 -1, 不寫 taps
-      post_process_packet(ai_rc=-1) -> zero_state (本拍頻譜貢獻歸零, state 清零, 非直通 mic_in) ->
+k     pre_process -> views -----------------------------> 替身回 -1, 不寫 taps
+      post_process(ai_rc=-1) -> zero_state (本拍頻譜貢獻歸零, state 清零, 非直通 mic_in) ->
       &lt;-- 1 (PCM 仍疊加上一拍 OLA 尾段, 單拍不保證全零; 連續兩拍才靜音) --
 </pre>
 
 <h2 id="section-10">I/O 表</h2>
 <div class="tbl"><table>
 <tr><th>方向</th><th>名稱</th><th>型別／shape</th><th>一次呼叫</th><th>對應時域樣本</th></tr>
-<tr><td>輸入</td><td><code>mic_in</code>、<code>far_in</code></td><td><code>const int16_t*</code>，各長度 N × <code>deepvqe_stream_hop_size(s)</code></td><td>每包 1 次</td><td>N hop（16 kHz／256、N=1 時為 128 samples；16 kHz／512 為 256 samples）</td></tr>
-<tr><td>輸入（可選）</td><td><code>io.inputs</code>（<code>DeepVqePrepostInputs</code>）</td><td><code>mic</code>／<code>far</code> 各 <code>[1,2,N,BINS]</code>（壓縮後平面複數），16 組 state 視圖（<code>DeepVqeStateId</code>）</td><td><code>pre_process_packet</code> 回 1 時有效</td><td>—</td></tr>
+<tr><td>輸入</td><td><code>mic_in</code>、<code>far_in</code></td><td><code>const int16_t*</code>，各長度 N × <code>grid.hop</code></td><td>每包 1 次</td><td>N hop（16 kHz／256、N=1 時為 128 samples；16 kHz／512 為 256 samples）</td></tr>
+<tr><td>輸入（可選）</td><td><code>io.inputs</code>（<code>DeepVqePrepostInputs</code>）</td><td><code>mic</code>／<code>far</code> 各 <code>[1,2,N,BINS]</code>（壓縮後平面複數），16 組 state 視圖（<code>DeepVqeStateId</code>）</td><td>每次成功的 <code>pre_process</code>（回 1）後有效</td><td>—</td></tr>
 <tr><td>輸出</td><td><code>io.outputs</code>（<code>DeepVqePrepostOutputs</code>）</td><td><code>taps</code> <code>[1,N,BINS,TIME_ORDER*FREQ_TAPS*2]</code>（NaN 預填），16 組 <code>state_out</code></td><td>加速器寫一次</td><td>—</td></tr>
 <tr><td>輸出</td><td><code>pcm_out</code></td><td><code>int16_t*</code>，長度同 <code>mic_in</code></td><td>每包 1 次，永遠寫滿</td><td>N hop</td></tr>
 </table></div>
@@ -392,7 +388,7 @@ k     pre_process_packet -> views -----------------------------> 替身回 -1, �
 <tr><td>STFT／ISTFT 歷史</td><td>本層（兩路 <code>AcStft</code>＋一路 <code>AcIstft</code>，pool 內）</td><td><code>AC_OLA_ACCUMULATE</code> 的前一幀後半窗（重疊相加，無包絡正規化）</td><td><code>deepvqe_stream_reset()</code></td></tr>
 <tr><td>CCM ring（原始 mic 歷史）</td><td><code>DeepVqePrepost</code> 內部</td><td>最近 <code>TIME_ORDER</code> 個原始 mic 頻譜，供 tap 套用</td><td>每次 generation 前進都清空（reset、<code>validate_run</code> 的非有限拒收、<code>zero_state</code>），下一幀等於冷啟動；<code>STREAM_RUN_NOT_STARTED</code> 的失敗關閉不動</td></tr>
 <tr><td>16 組遞迴 state</td><td>登錄則呼叫端持有，未登錄則加速器自行持有</td><td>align key/value ring、score history、GRU hidden、far/mic/up/res history 等</td><td>reset 全歸零；<code>validate_run</code> 的非有限拒收與已啟動的失敗（<code>zero_state</code>）歸零「已登錄的 state」（同時清空 CCM ring）</td></tr>
-<tr><td><code>state_generation</code></td><td>轉呼叫 <code>deepvqe_prepost_state_generation()</code></td><td>目前 generation 值</td><td>init=0；reset、非有限拒收（<code>validate_run</code> 或 <code>post_frame</code> 的 −2）、<code>ai_rc</code> 為 <code>STREAM_RUN_NOT_STARTED</code> 以外的非 0 各 +1（一次）；<code>STREAM_RUN_NOT_STARTED</code>（加速器 state 沒動）不推進</td></tr>
+<tr><td><code>state_generation</code></td><td>轉呼叫 <code>deepvqe_prepost_state_generation()</code></td><td>目前 generation 值</td><td>init=1；reset、非有限拒收（<code>validate_run</code> 或 <code>post_frame</code> 的 −2）、<code>ai_rc</code> 為 <code>STREAM_RUN_NOT_STARTED</code> 以外的非 0 各 +1（一次）；<code>STREAM_RUN_NOT_STARTED</code>（加速器 state 沒動）不推進</td></tr>
 </table></div>
 
 <h2 id="section-12">延遲與啟動行為</h2>
