@@ -16,114 +16,6 @@
 #if SK_HAVE_NEON
 #include <arm_neon.h>
 #endif
-#define DF_COMMON_HAVE_NEON SK_HAVE_NEON
-
-/* ERB and complex features of one spectrum. erb_fwd: caller-loaded matrix, raw float32,
- * bin-major [n_bins][n_bands]. */
-#if defined(__GNUC__) && !defined(__clang__)
-/* gcc on 32-bit ARM warns that the scalar tail after the NEON loop cannot reach iteration
- * 2^30 (an error under -Werror); the tail is correct for every df_bins. */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Waggressive-loop-optimizations"
-#endif
-static inline void df_common_features(
-    const float *spec_re, const float *spec_im,
-    const float *erb_fwd, const uint16_t *fwd_lo, const uint16_t *fwd_hi,
-    const uint16_t *band_k0, const uint16_t *band_k1,
-    int n_bins, int n_bands, int df_bins,
-    float analysis_scale, float log_floor,
-    float erb_alpha, float erb_scale, float *erb_state,
-    float spec_alpha, float spec_eps, float *spec_state,
-    float *power, float *erb_work, float *feat_erb, float *feat_spec) {
-    float scale2 = analysis_scale * analysis_scale;
-    memset(erb_work, 0, (size_t)n_bands * sizeof(float));
-    skn_power_scale_f32(power, spec_re, spec_im, (size_t)n_bins, scale2);
-    /* Each band accumulates its bins in ascending k over its nonzero range; a non-finite power
-     * takes its whole row (Inf/NaN times 0 is NaN), walked bin by bin. */
-    if (skn_all_finite_f32(power, (size_t)n_bins)) {
-        /* n_bands is a multiple of 4 (dfn2_grid_make): the kernel runs bands in fours. */
-        skn_erb_forward_banded_f32(power, erb_fwd, band_k0, band_k1, n_bands,
-                                   erb_work);
-    } else {
-        for (int k = 0; k < n_bins; ++k) {
-            float p = power[k];
-            const float *row = erb_fwd + (size_t)k * n_bands;
-            int finite = isfinite(p);
-            int hi = finite ? fwd_hi[k] : n_bands;
-            for (int b = finite ? fwd_lo[k] : 0; b < hi; ++b)
-                erb_work[b] += p * row[b];
-        }
-    }
-    for (int b = 0; b < n_bands; ++b) {
-        float db = 10.0f * log10f(erb_work[b] + log_floor);
-        float mean = erb_alpha * erb_state[b] + (1.0f - erb_alpha) * db;
-        erb_state[b] = mean;
-        feat_erb[b] = (db - mean) / erb_scale;
-    }
-    {
-        int k = 0;
-#if DF_COMMON_HAVE_NEON
-        float32x4_t va = vdupq_n_f32(spec_alpha);
-        float32x4_t vb = vdupq_n_f32(1.0f - spec_alpha);
-        float32x4_t veps = vdupq_n_f32(spec_eps);
-        float32x4_t vscale = vdupq_n_f32(analysis_scale);
-        for (; k + 4 <= df_bins; k += 4) {
-            float32x4_t magnitude = vsqrtq_f32(vld1q_f32(power + k));
-            float32x4_t state = vaddq_f32(
-                vmulq_f32(va, vld1q_f32(spec_state + k)),
-                vmulq_f32(vb, magnitude));
-            float32x4_t denom = vsqrtq_f32(vaddq_f32(state, veps));
-            vst1q_f32(spec_state + k, state);
-            vst1q_f32(feat_spec + k,
-                      vdivq_f32(vmulq_f32(vld1q_f32(spec_re + k), vscale),
-                                denom));
-            vst1q_f32(feat_spec + df_bins + k,
-                      vdivq_f32(vmulq_f32(vld1q_f32(spec_im + k), vscale),
-                                denom));
-        }
-#endif
-        for (; k < df_bins; ++k) {
-            float state = spec_alpha * spec_state[k] +
-                (1.0f - spec_alpha) * sqrtf(power[k]);
-            float denom = sqrtf(state + spec_eps);
-            spec_state[k] = state;
-            feat_spec[k] = spec_re[k] * analysis_scale / denom;
-            feat_spec[df_bins + k] = spec_im[k] * analysis_scale / denom;
-        }
-    }
-}
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
-
-/* enh = noisy*lim + enh*mix, expressed as sk_ema_f32 (state=enh, x=noisy,
- * alpha=mix, beta=lim). */
-static inline void df_common_atten_lim(const float *noisy_re,
-                                       const float *noisy_im,
-                                       float *enh_re, float *enh_im, int bins,
-                                       float atten_lim_db) {
-    float lim, mix;
-    if (atten_lim_db == 0.0f) return;
-    lim = powf(10.0f, -fabsf(atten_lim_db) / 20.0f);
-    mix = 1.0f - lim;
-    sk_ema_f32(enh_re, noisy_re, mix, lim, bins);
-    sk_ema_f32(enh_im, noisy_im, mix, lim, bins);
-}
-
-/* One frame of the deep filter on bins [0, df_bins): each bin sums `taps` complex taps over the
- * source rows (one per tap, oldest first), then mixes with the unfiltered `mix` frame by alpha.
- * out_ *must not alias a source row or the coefficients. */
-static inline void df_common_deep_filter(
-    const float *const *src_re, const float *const *src_im, int taps,
-    const float *coefs, float alpha,
-    const float *mix_re, const float *mix_im,
-    float *out_re, float *out_im, int df_bins) {
-    const float beta = 1.0f - alpha;
-    skn_ctaps_mac_f32(out_re, out_im, (size_t)df_bins, (size_t)taps,
-                      src_re, src_im, coefs);
-    sk_ema_f32(out_re, mix_re, alpha, beta, df_bins);
-    sk_ema_f32(out_im, mix_im, alpha, beta, df_bins);
-}
 
 /* Nonzero span [first, past-the-last) of each of `lines` matrix lines: line i holds m[i*line_step +
  * j*elem_step], j < len (all-zero line: [0, 0); no matrix: full). Rows of [rows][cols]:
@@ -286,31 +178,103 @@ void dfn2_state_reset(DFN2State *st) {
     state_begin(st);
 }
 
+/* ERB and complex features of one spectrum. The ERB matrix is the caller-loaded raw float32,
+ * bin-major [n_bins][n_bands]. */
+#if defined(__GNUC__) && !defined(__clang__)
+/* gcc on 32-bit ARM warns that the scalar tail after the NEON loop cannot reach iteration
+ * 2^30 (an error under -Werror); the tail is correct for every df_bins. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Waggressive-loop-optimizations"
+#endif
 void dfn2_compute_features(DFN2State *st,
                            const float *spec_re, const float *spec_im,
                            float *feat_erb, float *feat_spec) {
     if (!state_ready(st) || !spec_re || !spec_im || !feat_erb || !feat_spec)
         return;
-    df_common_features(
-        spec_re, spec_im, st->erb_fwd, st->erb_fwd_lo, st->erb_fwd_hi,
-        st->erb_fwd_k0, st->erb_fwd_k1, st->grid.n_bins, st->grid.n_erb,
-        st->grid.df_bins,
-        dfn2_stft_scale(st->grid.n_fft), DFN2_ERB_LOG_FLOOR,
-        st->grid.erb_norm_alpha, DFN2_ERB_NORM_SCALE_DB,
-        st->erb_norm_state,
-        st->grid.spec_norm_alpha, DFN2_SPEC_NORM_EPS,
-        st->spec_norm_state,
-        st->scratch_power, st->scratch_erb_db, feat_erb, feat_spec);
-}
+    const int n_bins = st->grid.n_bins;
+    const int n_bands = st->grid.n_erb;
+    const int df_bins = st->grid.df_bins;
+    const float analysis_scale = dfn2_stft_scale(st->grid.n_fft);
+    const float scale2 = analysis_scale * analysis_scale;
+    const float erb_alpha = st->grid.erb_norm_alpha;
+    const float spec_alpha = st->grid.spec_norm_alpha;
+    float *power = st->scratch_power;
+    float *erb_work = st->scratch_erb_db;
+    float *erb_state = st->erb_norm_state;
+    float *spec_state = st->spec_norm_state;
 
+    memset(erb_work, 0, (size_t)n_bands * sizeof(float));
+    skn_power_scale_f32(power, spec_re, spec_im, (size_t)n_bins, scale2);
+    /* Each band accumulates its bins in ascending k over its nonzero range; a non-finite power
+     * takes its whole row (Inf/NaN times 0 is NaN), walked bin by bin. */
+    if (skn_all_finite_f32(power, (size_t)n_bins)) {
+        /* n_bands is a multiple of 4 (dfn2_grid_make): the kernel runs bands in fours. */
+        skn_erb_forward_banded_f32(power, st->erb_fwd, st->erb_fwd_k0, st->erb_fwd_k1, n_bands,
+                                   erb_work);
+    } else {
+        for (int k = 0; k < n_bins; ++k) {
+            float p = power[k];
+            const float *row = st->erb_fwd + (size_t)k * n_bands;
+            int finite = isfinite(p);
+            int hi = finite ? st->erb_fwd_hi[k] : n_bands;
+            for (int b = finite ? st->erb_fwd_lo[k] : 0; b < hi; ++b)
+                erb_work[b] += p * row[b];
+        }
+    }
+    for (int b = 0; b < n_bands; ++b) {
+        float db = 10.0f * log10f(erb_work[b] + DFN2_ERB_LOG_FLOOR);
+        float mean = erb_alpha * erb_state[b] + (1.0f - erb_alpha) * db;
+        erb_state[b] = mean;
+        feat_erb[b] = (db - mean) / DFN2_ERB_NORM_SCALE_DB;
+    }
+    {
+        int k = 0;
+#if SK_HAVE_NEON
+        float32x4_t va = vdupq_n_f32(spec_alpha);
+        float32x4_t vb = vdupq_n_f32(1.0f - spec_alpha);
+        float32x4_t veps = vdupq_n_f32(DFN2_SPEC_NORM_EPS);
+        float32x4_t vscale = vdupq_n_f32(analysis_scale);
+        for (; k + 4 <= df_bins; k += 4) {
+            float32x4_t magnitude = vsqrtq_f32(vld1q_f32(power + k));
+            float32x4_t state = vaddq_f32(
+                vmulq_f32(va, vld1q_f32(spec_state + k)),
+                vmulq_f32(vb, magnitude));
+            float32x4_t denom = vsqrtq_f32(vaddq_f32(state, veps));
+            vst1q_f32(spec_state + k, state);
+            vst1q_f32(feat_spec + k,
+                      vdivq_f32(vmulq_f32(vld1q_f32(spec_re + k), vscale),
+                                denom));
+            vst1q_f32(feat_spec + df_bins + k,
+                      vdivq_f32(vmulq_f32(vld1q_f32(spec_im + k), vscale),
+                                denom));
+        }
+#endif
+        for (; k < df_bins; ++k) {
+            float state = spec_alpha * spec_state[k] +
+                (1.0f - spec_alpha) * sqrtf(power[k]);
+            float denom = sqrtf(state + DFN2_SPEC_NORM_EPS);
+            spec_state[k] = state;
+            feat_spec[k] = spec_re[k] * analysis_scale / denom;
+            feat_spec[df_bins + k] = spec_im[k] * analysis_scale / denom;
+        }
+    }
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+
+/* enh = noisy*lim + enh*mix, expressed as sk_ema_f32 (state=enh, x=noisy, alpha=mix, beta=lim). */
 void dfn2_apply_atten_lim(int n_bins,
                           const float *noisy_re, const float *noisy_im,
                           float *enh_re, float *enh_im,
                           float atten_lim_db) {
+    float lim, mix;
     if (n_bins <= 0 || !noisy_re || !noisy_im || !enh_re || !enh_im ||
         !isfinite(atten_lim_db) || atten_lim_db == 0.0f) return;
-    df_common_atten_lim(noisy_re, noisy_im, enh_re, enh_im,
-                        n_bins, atten_lim_db);
+    lim = powf(10.0f, -fabsf(atten_lim_db) / 20.0f);
+    mix = 1.0f - lim;
+    sk_ema_f32(enh_re, noisy_re, mix, lim, n_bins);
+    sk_ema_f32(enh_im, noisy_im, mix, lim, n_bins);
 }
 
 /* Stage 1 (the mask-only model): out = in * (mask expanded over the full band). */
@@ -347,45 +311,16 @@ int dfn2_enhance_spectrum_stream(DFN2State *st,
     const int n_bins = st->grid.n_bins;
     const int ring = st->grid.ring;
     const int mask_lookahead = st->grid.mask_lookahead;
+    const int mask_only = st->grid.mask_only;
     const size_t row = (size_t)n_bins;
-    if (st->grid.mask_only) {
-        current = st->stream_frame_index;
-        if (current < mask_lookahead) {
-            if (heads_valid) return -1;
-        } else if (!heads_valid || !erb_mask || !isfinite(atten_lim_db)) {
-            return -1;
-        }
-        ++st->stream_frame_index;
-        current_slot = (int)(current % ring);
-        memcpy(st->noisy_ring_re + (size_t)current_slot * row, current_spec_re,
-               row * sizeof(float));
-        memcpy(st->noisy_ring_im + (size_t)current_slot * row, current_spec_im,
-               row * sizeof(float));
-        if (current < mask_lookahead) return 0;
 
-        head_frame = current - mask_lookahead;
-        head_slot = (int)(head_frame % ring);
-        df_mask_spectrum(st, erb_mask, st->noisy_ring_re + (size_t)head_slot * row,
-                         st->noisy_ring_im + (size_t)head_slot * row, out_re, out_im);
-        dfn2_apply_atten_lim(n_bins, st->noisy_ring_re + (size_t)head_slot * row,
-                             st->noisy_ring_im + (size_t)head_slot * row,
-                             out_re, out_im, atten_lim_db);
-        if (output_frame_index) *output_frame_index = head_frame;
-        return 1;
-    }
-    long long target_frame;
-    int target_slot;
-    const int df_bins = st->grid.df_bins;
-    const int df_order = st->grid.df_order;
-    const int df_lookahead = st->grid.df_lookahead;
-    const int df_history = st->grid.df_history;
-    const size_t frame_coefs = (size_t)df_bins * (size_t)df_order * 2u;
-
+    /* Frame 0's heads arrive with input frame mask_lookahead; a misaligned mask would still be
+     * finite, so the timing is enforced here. */
     current = st->stream_frame_index;
     if (current < mask_lookahead) {
         if (heads_valid) return -1;
-    } else if (!heads_valid || !erb_mask || !coefs || !isfinite(alpha) ||
-               !isfinite(atten_lim_db)) {
+    } else if (!heads_valid || !erb_mask || !isfinite(atten_lim_db) ||
+               (!mask_only && (!coefs || !isfinite(alpha)))) {
         return -1;
     }
     ++st->stream_frame_index;
@@ -394,25 +329,32 @@ int dfn2_enhance_spectrum_stream(DFN2State *st,
            row * sizeof(float));
     memcpy(st->noisy_ring_im + (size_t)current_slot * row, current_spec_im,
            row * sizeof(float));
-
-    /* Frame 0's heads arrive with input frame mask_lookahead; a misaligned mask would still be
-     * finite, so the timing is enforced here. */
-    if (current < mask_lookahead) {
-        return 0;
-    }
+    if (current < mask_lookahead) return 0;
 
     head_frame = current - mask_lookahead;
     head_slot = (int)(head_frame % ring);
-    skn_erb_expand_mask_f32(erb_mask, st->erb_inv,
-                            st->erb_inv_lo, st->erb_inv_hi,
-                            n_bins, st->grid.n_erb,
-                            st->scratch_bin_gain);
-    skn_mul_f32(st->masked_re + (size_t)head_slot * row,
-                st->noisy_ring_re + (size_t)head_slot * row,
-                st->scratch_bin_gain, (size_t)n_bins);
-    skn_mul_f32(st->masked_im + (size_t)head_slot * row,
-                st->noisy_ring_im + (size_t)head_slot * row,
-                st->scratch_bin_gain, (size_t)n_bins);
+    if (mask_only) {
+        df_mask_spectrum(st, erb_mask, st->noisy_ring_re + (size_t)head_slot * row,
+                         st->noisy_ring_im + (size_t)head_slot * row, out_re, out_im);
+        dfn2_apply_atten_lim(n_bins, st->noisy_ring_re + (size_t)head_slot * row,
+                             st->noisy_ring_im + (size_t)head_slot * row,
+                             out_re, out_im, atten_lim_db);
+        if (output_frame_index) *output_frame_index = head_frame;
+        return 1;
+    }
+
+    long long target_frame;
+    int target_slot;
+    const int df_bins = st->grid.df_bins;
+    const int df_order = st->grid.df_order;
+    const int df_lookahead = st->grid.df_lookahead;
+    const int df_history = st->grid.df_history;
+    const size_t frame_coefs = (size_t)df_bins * (size_t)df_order * 2u;
+
+    df_mask_spectrum(st, erb_mask, st->noisy_ring_re + (size_t)head_slot * row,
+                     st->noisy_ring_im + (size_t)head_slot * row,
+                     st->masked_re + (size_t)head_slot * row,
+                     st->masked_im + (size_t)head_slot * row);
     memcpy(st->coef_ring + (size_t)head_slot * frame_coefs, coefs,
            frame_coefs * sizeof(float));
     st->alpha_ring[head_slot] = alpha;
@@ -435,11 +377,17 @@ int dfn2_enhance_spectrum_stream(DFN2State *st,
                                     : st->df_zero_row;
     }
     {
+        /* One frame of the deep filter on bins [0, df_bins): each bin sums df_order complex taps over
+         * the source rows, then mixes with the unfiltered target frame by alpha. out_* must not alias
+         * a source row or the coefficients. */
         const float *target_re = st->masked_re + (size_t)target_slot * row;
         const float *target_im = st->masked_im + (size_t)target_slot * row;
-        df_common_deep_filter(st->src_re, st->src_im, df_order,
-                              st->coef_ring + (size_t)target_slot * frame_coefs,
-                              alpha, target_re, target_im, out_re, out_im, df_bins);
+        const float beta = 1.0f - alpha;
+        skn_ctaps_mac_f32(out_re, out_im, (size_t)df_bins, (size_t)df_order,
+                          st->src_re, st->src_im,
+                          st->coef_ring + (size_t)target_slot * frame_coefs);
+        sk_ema_f32(out_re, target_re, alpha, beta, df_bins);
+        sk_ema_f32(out_im, target_im, alpha, beta, df_bins);
         for (int k = df_bins; k < n_bins; ++k) {
             out_re[k] = target_re[k];
             out_im[k] = target_im[k];

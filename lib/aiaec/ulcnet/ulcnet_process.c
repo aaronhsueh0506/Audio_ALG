@@ -32,15 +32,12 @@ ULCNET_TWIN void front_end_scalar(int n_bins, const float *error_re, const float
 #if SK_HAVE_NEON
 /* Two-pass front end: libm calls run per bin into planes the frame owns, then
  * sqrt, divide and direction run four bins at a time. */
-static inline void front_end_tail_one(int n_bins, const float *far_stage, float *error_mag, float *far_mag,
-                                      float *error_cos, float *error_sin, const float *error_ri, int bin) {
+static inline void front_end_tail_one(float *error_mag, float *error_cos, float *error_sin,
+                                      const float *error_ri, int bin) {
     const float c_re = error_ri[2 * bin];
     const float c_im = error_ri[2 * bin + 1];
-    const float f_re = far_stage[bin];
-    const float f_im = far_stage[n_bins + bin];
     const float norm = error_cos[bin];
     error_mag[bin] = sqrtf(c_re * c_re + c_im * c_im + 1e-12f);
-    far_mag[bin] = sqrtf(f_re * f_re + f_im * f_im + 1e-12f);
     error_cos[bin] = norm > 0.0f ? c_re / norm : 1.0f;
     error_sin[bin] = norm > 0.0f ? c_im / norm : 0.0f;
 }
@@ -67,22 +64,18 @@ static inline void front_end_neon(int n_bins, const float *error_re, const float
     }
     for (bin = 0; bin + 4 <= n_bins; bin += 4) {
         const float32x4x2_t c = vld2q_f32(error_ri + 2 * bin);
-        const float32x4_t f_re = vld1q_f32(far_plane_re + bin);
-        const float32x4_t f_im = vld1q_f32(far_plane_im + bin);
         const float32x4_t norm = vld1q_f32(error_cos + bin);
         const uint32x4_t positive = vcgtq_f32(norm, zero);
         vst1q_f32(error_mag + bin, vsqrtq_f32(vaddq_f32(
             vaddq_f32(vmulq_f32(c.val[0], c.val[0]),
                       vmulq_f32(c.val[1], c.val[1])), eps)));
-        vst1q_f32(far_mag + bin, vsqrtq_f32(vaddq_f32(
-            vaddq_f32(vmulq_f32(f_re, f_re), vmulq_f32(f_im, f_im)), eps)));
         vst1q_f32(error_cos + bin,
                   vbslq_f32(positive, vdivq_f32(c.val[0], norm), one));
         vst1q_f32(error_sin + bin,
                   vbslq_f32(positive, vdivq_f32(c.val[1], norm), zero));
     }
-    for (; bin < n_bins; ++bin)
-        front_end_tail_one(n_bins, far_stage, error_mag, far_mag, error_cos, error_sin, error_ri, bin);
+    for (; bin < n_bins; ++bin) front_end_tail_one(error_mag, error_cos, error_sin, error_ri, bin);
+    skn_mag_eps_f32(far_mag, far_plane_re, far_plane_im, (size_t)n_bins, 1e-12f);
 }
 #endif
 

@@ -230,35 +230,35 @@ static int test_ulcnet_frame_finite(void)
     CHECK(s != NULL, "state allocation");
     /* The window views are the registered buffers: a missing registration must
      * not turn the scans below into empty loops. */
-    CHECK(s->key_history != NULL && s->value_history != NULL &&
-          s->logit_history != NULL && s->h_gru != NULL, "state registration");
-    key_stride = s->key_history_elements / channels;
-    logit_stride = s->logit_history_elements / channels;
+    CHECK(s->state[PP_KEY_HISTORY] != NULL && s->state[PP_VALUE_HISTORY] != NULL &&
+          s->state[PP_LOGIT_HISTORY] != NULL && s->state[PP_H_GRU] != NULL, "state registration");
+    key_stride = s->state_elements[PP_KEY_HISTORY] / channels;
+    logit_stride = s->state_elements[PP_LOGIT_HISTORY] / channels;
     depth = logit_stride / STATE_SCORE_FRAMES;
     newest_logit = logit_stride - depth;
     CHECK(key_stride == (size_t)STATE_DEPTH * ta_bins && depth == (size_t)STATE_DEPTH,
           "registered element counts follow the table");
     fill(s->output, ulcnet_prepost_spectrum_ri_elements(&s->grid), 1.0f, 0);
-    fill(s->h_gru, s->h_gru_elements, 1.0f, 0);
-    fill(s->key_history, s->key_history_elements, 1.0f, 0);
-    fill(s->value_history, s->value_history_elements, 1.0f, 0);
-    fill(s->logit_history, s->logit_history_elements, 1.0f, 0);
+    fill(s->state[PP_H_GRU], s->state_elements[PP_H_GRU], 1.0f, 0);
+    fill(s->state[PP_KEY_HISTORY], s->state_elements[PP_KEY_HISTORY], 1.0f, 0);
+    fill(s->state[PP_VALUE_HISTORY], s->state_elements[PP_VALUE_HISTORY], 1.0f, 0);
+    fill(s->state[PP_LOGIT_HISTORY], s->state_elements[PP_LOGIT_HISTORY], 1.0f, 0);
     CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_OK, "a finite frame is accepted");
     for (size_t ch = 0; ch < channels; ch += 5) {
         for (size_t t = 0; t < ta_bins; t += 7) {
-            float* slot = &s->key_history[ch * key_stride + t];
+            float* slot = &s->state[PP_KEY_HISTORY][ch * key_stride + t];
             float keep = *slot;
             *slot = bad;
             CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_ERR_NONFINITE, "a non-finite newest key is refused");
             *slot = keep;
-            slot = &s->value_history[ch * key_stride + t];
+            slot = &s->state[PP_VALUE_HISTORY][ch * key_stride + t];
             keep = *slot;
             *slot = NAN;
             CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_ERR_NONFINITE, "a non-finite newest value is refused");
             *slot = keep;
         }
         for (size_t d = 0; d < depth; ++d) {
-            float* slot = &s->logit_history[ch * logit_stride + newest_logit + d];
+            float* slot = &s->state[PP_LOGIT_HISTORY][ch * logit_stride + newest_logit + d];
             float keep = *slot;
             *slot = -bad;
             CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_ERR_NONFINITE, "a non-finite newest logit is refused");
@@ -266,10 +266,10 @@ static int test_ulcnet_frame_finite(void)
         }
         /* an older frame is read as well */
         {
-            float* old_key = &s->key_history[ch * key_stride + ta_bins];
-            float* oldest_key = &s->key_history[ch * key_stride + key_stride - 1];
-            float* old_value = &s->value_history[ch * key_stride + key_stride - 1];
-            float* old_logit = &s->logit_history[ch * logit_stride];
+            float* old_key = &s->state[PP_KEY_HISTORY][ch * key_stride + ta_bins];
+            float* oldest_key = &s->state[PP_KEY_HISTORY][ch * key_stride + key_stride - 1];
+            float* old_value = &s->state[PP_VALUE_HISTORY][ch * key_stride + key_stride - 1];
+            float* old_logit = &s->state[PP_LOGIT_HISTORY][ch * logit_stride];
             float keep_key = *old_key, keep_oldest = *oldest_key;
             float keep_value = *old_value, keep_logit = *old_logit;
             *old_key = NAN;
@@ -287,7 +287,7 @@ static int test_ulcnet_frame_finite(void)
         }
         CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_OK, "a restored window is accepted again");
     }
-    s->h_gru[s->h_gru_elements - 1] = NAN;
+    s->state[PP_H_GRU][s->state_elements[PP_H_GRU] - 1] = NAN;
     CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_ERR_NONFINITE, "a non-finite hidden state is refused");
     return 1;
 }

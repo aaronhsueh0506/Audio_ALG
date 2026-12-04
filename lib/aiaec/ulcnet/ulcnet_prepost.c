@@ -13,20 +13,17 @@
 
 #define PP_ALIGN ((size_t)ULCNET_PREPOST_ALIGNMENT)
 
+/* The registered recurrent tensors, in the order of the state arrays below. */
+enum { PP_KEY_HISTORY, PP_VALUE_HISTORY, PP_LOGIT_HISTORY, PP_H_GRU, PP_STATE_COUNT };
+
 struct UlcnetPrepost {
     UlcnetGrid grid;
 
     float *output;
 
     /* The application's recurrent state, borrowed: NULL and 0 when none is registered. */
-    float *key_history;
-    float *value_history;
-    float *logit_history;
-    float *h_gru;
-    size_t key_history_elements;
-    size_t value_history_elements;
-    size_t logit_history_elements;
-    size_t h_gru_elements;
+    float *state[PP_STATE_COUNT];
+    size_t state_elements[PP_STATE_COUNT];
 
     /* Feature tensors computed by pre_frame(), and the compressed error spectrum kept for post_frame(). */
     float *error_mag;
@@ -94,18 +91,17 @@ size_t ulcnet_prepost_get_mem_size(const UlcnetPrepostConfig *cfg) {
 
 /* Zero the registered tensors; unregistered (NULL) ones are skipped. */
 static void pp_zero_registered(UlcnetPrepost *p) {
-    if (p->key_history) memset(p->key_history, 0, p->key_history_elements * sizeof(float));
-    if (p->value_history) memset(p->value_history, 0, p->value_history_elements * sizeof(float));
-    if (p->logit_history) memset(p->logit_history, 0, p->logit_history_elements * sizeof(float));
-    if (p->h_gru) memset(p->h_gru, 0, p->h_gru_elements * sizeof(float));
+    int id;
+    for (id = 0; id < PP_STATE_COUNT; ++id)
+        if (p->state[id]) memset(p->state[id], 0, p->state_elements[id] * sizeof(float));
 }
 
 /* Whole state buffers: a non-finite value anywhere in a window would reach `output` on a later frame. */
 static int pp_registered_all_finite(const UlcnetPrepost *p) {
-    return (!p->h_gru || skn_all_finite_f32(p->h_gru, p->h_gru_elements)) &&
-           (!p->key_history || skn_all_finite_f32(p->key_history, p->key_history_elements)) &&
-           (!p->value_history || skn_all_finite_f32(p->value_history, p->value_history_elements)) &&
-           (!p->logit_history || skn_all_finite_f32(p->logit_history, p->logit_history_elements));
+    int id;
+    for (id = 0; id < PP_STATE_COUNT; ++id)
+        if (p->state[id] && !skn_all_finite_f32(p->state[id], p->state_elements[id])) return 0;
+    return 1;
 }
 
 UlcnetPrepost *ulcnet_prepost_init(const UlcnetPrepostConfig *cfg, void *pool, size_t bytes) {
@@ -123,14 +119,14 @@ UlcnetPrepost *ulcnet_prepost_init(const UlcnetPrepostConfig *cfg, void *pool, s
     if (total != want) return NULL;   /* sizing/carve agreement */
 
     p->grid = cfg->grid;
-    p->key_history = cfg->key_history;
-    p->value_history = cfg->value_history;
-    p->logit_history = cfg->logit_history;
-    p->h_gru = cfg->h_gru;
-    p->key_history_elements = cfg->key_history_elements;
-    p->value_history_elements = cfg->value_history_elements;
-    p->logit_history_elements = cfg->logit_history_elements;
-    p->h_gru_elements = cfg->h_gru_elements;
+    p->state[PP_KEY_HISTORY] = cfg->key_history;
+    p->state[PP_VALUE_HISTORY] = cfg->value_history;
+    p->state[PP_LOGIT_HISTORY] = cfg->logit_history;
+    p->state[PP_H_GRU] = cfg->h_gru;
+    p->state_elements[PP_KEY_HISTORY] = cfg->key_history_elements;
+    p->state_elements[PP_VALUE_HISTORY] = cfg->value_history_elements;
+    p->state_elements[PP_LOGIT_HISTORY] = cfg->logit_history_elements;
+    p->state_elements[PP_H_GRU] = cfg->h_gru_elements;
     pp_zero_registered(p);
     p->state_generation = 1u;
     return p;
@@ -191,28 +187,28 @@ int ulcnet_prepost_views(UlcnetPrepost *p, UlcnetPrepostInputs *inputs, UlcnetPr
     inputs->far_mag = p->far_mag;
     inputs->error_cos = p->error_cos;
     inputs->error_sin = p->error_sin;
-    inputs->key_history = p->key_history;
-    inputs->value_history = p->value_history;
-    inputs->logit_history = p->logit_history;
-    inputs->h_gru = p->h_gru;
+    inputs->key_history = p->state[PP_KEY_HISTORY];
+    inputs->value_history = p->state[PP_VALUE_HISTORY];
+    inputs->logit_history = p->state[PP_LOGIT_HISTORY];
+    inputs->h_gru = p->state[PP_H_GRU];
     inputs->spectrum_bins_elements = ulcnet_prepost_spectrum_elements(&p->grid);
-    inputs->key_history_elements = p->key_history_elements;
-    inputs->value_history_elements = p->value_history_elements;
-    inputs->logit_history_elements = p->logit_history_elements;
-    inputs->h_gru_elements = p->h_gru_elements;
+    inputs->key_history_elements = p->state_elements[PP_KEY_HISTORY];
+    inputs->value_history_elements = p->state_elements[PP_VALUE_HISTORY];
+    inputs->logit_history_elements = p->state_elements[PP_LOGIT_HISTORY];
+    inputs->h_gru_elements = p->state_elements[PP_H_GRU];
     inputs->frame_reset = p->frame_reset;
     inputs->frame_reset_elements = ulcnet_prepost_frame_reset_elements(&p->grid);
 
     outputs->output = p->output;
-    outputs->key_history_out = p->key_history;
-    outputs->value_history_out = p->value_history;
-    outputs->logit_history_out = p->logit_history;
-    outputs->h_gru_out = p->h_gru;
+    outputs->key_history_out = p->state[PP_KEY_HISTORY];
+    outputs->value_history_out = p->state[PP_VALUE_HISTORY];
+    outputs->logit_history_out = p->state[PP_LOGIT_HISTORY];
+    outputs->h_gru_out = p->state[PP_H_GRU];
     outputs->spectrum_ri_elements = ulcnet_prepost_spectrum_ri_elements(&p->grid);
-    outputs->key_history_elements = p->key_history_elements;
-    outputs->value_history_elements = p->value_history_elements;
-    outputs->logit_history_elements = p->logit_history_elements;
-    outputs->h_gru_elements = p->h_gru_elements;
+    outputs->key_history_elements = p->state_elements[PP_KEY_HISTORY];
+    outputs->value_history_elements = p->state_elements[PP_VALUE_HISTORY];
+    outputs->logit_history_elements = p->state_elements[PP_LOGIT_HISTORY];
+    outputs->h_gru_elements = p->state_elements[PP_H_GRU];
     return ULCNET_PREPOST_OK;
 }
 

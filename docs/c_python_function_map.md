@@ -77,12 +77,12 @@
 | `PL` pipelines（mono、DFN、4ch、ULCNet 範例）與其 Python 參考 | 224 | 38 | 20 | 18 | 186 | 0 | 55 | 15 |
 | `TP` audiolib (doa/bf/VAD/common/utility) | 61 | 0 | 0 | 0 | 61 | 0 | 0 | 0 |
 | `AC` audiolib | 306 | 39 | 19 | 20 | 267 | 0 | 0 | 12 |
-| `AINR` AINR（DFN2、GTCRN、RNNoise-ERB） | 120 | 40 | 24 | 16 | 80 | 0 | 2 | 12 |
+| `AINR` AINR（DFN2、GTCRN、RNNoise-ERB） | 117 | 37 | 21 | 16 | 80 | 0 | 2 | 12 |
 | `AIAEC` AIAEC（Align-ULCNet、DeepVQE-S、共用 helper） | 62 | 23 | 10 | 13 | 39 | 0 | 0 | 10 |
-| `TOTAL` 合計 | 773 | 140 | 73 | 67 | 633 | 0 | 57 | 49 |
+| `TOTAL` 合計 | 770 | 137 | 70 | 67 | 633 | 0 | 57 | 49 |
 <!-- map:stats:end -->
 
-讀法：773 個 C 函式中，140 個有 Python 對應（mirror 73、partial 67），其中 49 個的配對是推論；633 個是 C-only；未能判斷 0 個。另有 57 個 Python 符號只在 Python。
+讀法：770 個 C 函式中，137 個有 Python 對應（mirror 70、partial 67），其中 49 個的配對是推論；633 個是 C-only；未能判斷 0 個。另有 57 個 Python 符號只在 Python。
 
 「已對應」是**索引**，不是「已驗證一致」。真正量過數值的只有「對拍工具／測試」欄標（C↔Py）的項目，以及備註內註明為一次性量測的數字；其餘靠「已知落差」欄的編號。
 
@@ -161,7 +161,7 @@
 | `lib/ainr/dfn2/dfn2_model_io.c` | all | 15 |
 | `lib/ainr/dfn2/dfn2_prepost.c` | all | 18 |
 | `lib/ainr/dfn2/dfn2_prepost.h` | all | 6 |
-| `lib/ainr/dfn2/dfn2_process.c` | all | 17 |
+| `lib/ainr/dfn2/dfn2_process.c` | all | 14 |
 | `lib/ainr/dfn2/dfn2_grid.c` | all | 6 |
 | `lib/ainr/gtcrn/gtcrn_process.c` | all | 27 |
 | `lib/ainr/rnnoise_erb/process.c` | all | 31 |
@@ -303,12 +303,11 @@
 
 | ID | C 檔:函式 | Python 檔:符號 | 關係 | 已知落差 | 對拍工具／測試 | 備註 |
 |---|---|---|---|---|---|---|
-| AINR-DFN2-01 | `lib/ainr/dfn2/dfn2_process.c: df_common_features, dfn2_compute_features` | `AINR/DeepFilterNet2/train.py:extract_dfn2_features`<br>`pipelines/dfn/dfn2_stage.py:Dfn2Stage._features` | mirror | S-17；D-35 | `AINR/tests/test_python_c_prepost_parity.py`（C↔Py）；`pipelines/dfn/tests/test_dfn2_stage_c_parity.py`（C↔Py） | 1499 幀含數位靜音：ERB 特徵 7.82e-6、SPEC 2.38e-6、EMA 狀態 3.0e-4 dB。補數係數 `1-alpha` 的取整造成約 2e-6 的系統偏差；既有測試只涵蓋 9~30 幀。 |
-| AINR-DFN2-02 | `audiolib/common/utility/simd_kernel_nn.h: skn_erb_forward_banded_f32` | `AINR/DeepFilterNet2/train.py:erb_band_db` | partial | — | `AINR/tests/test_python_c_prepost_parity.py`（C↔Py） | （推論）帶狀 ERB 前向矩陣乘；dB 轉換在 `df_common_features`。核心是共用標頭的 `skn_erb_forward_banded_f32`；DFN3 呼叫同一個函式，呼叫點在 `dfn3_process.c`（該檔不在本表的涵蓋清單內，故無對應列）。 |
+| AINR-DFN2-01 | `lib/ainr/dfn2/dfn2_process.c: dfn2_compute_features` | `AINR/DeepFilterNet2/train.py:extract_dfn2_features`<br>`pipelines/dfn/dfn2_stage.py:Dfn2Stage._features` | mirror | S-17；D-35 | `AINR/tests/test_python_c_prepost_parity.py`（C↔Py）；`pipelines/dfn/tests/test_dfn2_stage_c_parity.py`（C↔Py） | 1499 幀含數位靜音：ERB 特徵 7.82e-6、SPEC 2.38e-6、EMA 狀態 3.0e-4 dB。補數係數 `1-alpha` 的取整造成約 2e-6 的系統偏差；既有測試只涵蓋 9~30 幀。 |
+| AINR-DFN2-02 | `audiolib/common/utility/simd_kernel_nn.h: skn_erb_forward_banded_f32` | `AINR/DeepFilterNet2/train.py:erb_band_db` | partial | — | `AINR/tests/test_python_c_prepost_parity.py`（C↔Py） | （推論）帶狀 ERB 前向矩陣乘；dB 轉換在 `dfn2_compute_features`。核心是共用標頭的 `skn_erb_forward_banded_f32`；DFN3 呼叫同一個函式，呼叫點在 `dfn3_process.c`（該檔不在本表的涵蓋清單內，故無對應列）。 |
 | AINR-DFN2-05 | `lib/ainr/dfn2/dfn2_process.c: df_mask_spectrum` | `pipelines/dfn/dfn2_stage.py:expand_erb_mask`<br>`AINR/DeepFilterNet2/model.py:DeepFilterNet2.compose`<br>`AINR/DeepFilterNet2/model.py:DeepFilterNet2.apply_erb_mask` | mirror | S-21 | `AINR/DeepFilterNet2/tests/test_dfn2_contract.py`（Py 契約） | ERB mask 以 band-major 逆矩陣展開到 bin（`expand_erb_mask`）；展開由 audiolib 的 `skn_erb_expand_mask_f32` 直接承擔（AC-SIMD-06，DFN2 三處呼叫點不再經過包裝函式）；矩陣版面是契約（`--output-dir` 匯出包的 inverse 版面不同）。`df_mask_spectrum` 是 mask-only 模型（`grid.mask_only`，執行期選定）的路徑（= `apply_erb_mask`，由 `AINR/tests/test_dfn2_mask_only_c.py` 對 numpy 對拍）。 |
-| AINR-DFN2-06 | `lib/ainr/dfn2/dfn2_process.c: df_common_deep_filter` | `AINR/DeepFilterNet2/model.py:deep_filter_apply` | mirror | — | `AINR/tests/test_python_c_prepost_parity.py`（C↔Py） | 深度濾波器的複數 FIR；`dfn2_enhance_spectrum_stream` 整體對 `model.compose` 最大差 2.98e-8。 |
-| AINR-DFN2-08 | `lib/ainr/dfn2/dfn2_process.c: dfn2_enhance_spectrum_stream` | `pipelines/dfn/dfn2_stage.py:Dfn2Stage._compose`<br>`AINR/DeepFilterNet2/model.py:DeepFilterNet2.compose` | mirror | D-42 | `pipelines/dfn/tests/test_dfn2_stage_c_parity.py`（C↔Py）；`AINR/tests/test_python_c_prepost_parity.py`（C↔Py） | 每個 emitted frame 逐位元相同。 |
-| AINR-DFN2-09 | `lib/ainr/dfn2/dfn2_process.c: df_common_atten_lim, dfn2_apply_atten_lim` | `AINR/DeepFilterNet2/inference.py:apply_atten_lim` | mirror | — | — | atten_lim 的 +12/-12/0/40/100 dB 逐位元相同（3 dB 差 1.19e-7）。 |
+| AINR-DFN2-08 | `lib/ainr/dfn2/dfn2_process.c: dfn2_enhance_spectrum_stream` | `pipelines/dfn/dfn2_stage.py:Dfn2Stage._compose`<br>`AINR/DeepFilterNet2/model.py:DeepFilterNet2.compose`<br>`AINR/DeepFilterNet2/model.py:deep_filter_apply` | mirror | D-42 | `pipelines/dfn/tests/test_dfn2_stage_c_parity.py`（C↔Py）；`AINR/tests/test_python_c_prepost_parity.py`（C↔Py） | 每個 emitted frame 逐位元相同。深度濾波器的複數 FIR（`deep_filter_apply`）是這個函式的一段，整體對 `model.compose` 最大差 2.98e-8。 |
+| AINR-DFN2-09 | `lib/ainr/dfn2/dfn2_process.c: dfn2_apply_atten_lim` | `AINR/DeepFilterNet2/inference.py:apply_atten_lim` | mirror | — | — | atten_lim 的 +12/-12/0/40/100 dB 逐位元相同（3 dB 差 1.19e-7）。 |
 | AINR-DFN2-10 | — | `AINR/DeepFilterNet2/model.py:DeepFilterNet2.post_filter` | Python-only | S-16 | — | Valin post-filter（--pf-beta／config `mask_pf`，出貨關閉）。C 沒有對應符號；出貨路徑（mask_pf=false）兩邊無差。 |
 | AINR-DFN2-11 | `lib/ainr/dfn2/dfn2_process.c: dfn2_set_erb_matrices`<br>`lib/ainr/dfn2/dfn2_prepost.c: dfn2_prepost_set_erb_matrices` | `AINR/DeepFilterNet2/export_erb_matrix.py:main` | partial | S-21 | `AINR/DeepFilterNet2/tests/test_dfn2_contract.py`（Py 契約） | C 只借用呼叫端給的兩個矩陣指標（bin-major forward、band-major inverse），檔案由應用端讀入；`export_erb_matrix.py --format bin` 寫出的 `fb_<sr>_<n_erb>.bin`（int32 n_bins、int32 n_erb，其後 forward 與 inverse 兩張 bin-major 的 float32 表）由 `stream/ainr/ainr_erb_file.h` 的 `ainr_erb_file_load` 讀入並把 inverse 轉成 band-major，範例程式的 `--erb` 用它（S-21）。 |
 | AINR-DFN2-12 | `lib/ainr/dfn2/dfn2_process.c: erb_spans, dfn2_state_mem_size, state_layout, dfn2_state_init, norm_seed_linear, state_begin, dfn2_state_reset` | — | C-only | — | — | band 範圍計算；狀態區塊（`dfn2_state_mem_size` 與 `dfn2_state_init` 走同一次 `state_layout` 切分，大小與切分不會不一致）、起始與重置（`state_begin` 把兩組正規化器放回線性起始值）。 |
