@@ -23,6 +23,7 @@
 #include "ainr_test_fixture.h"
 #include "audio_stft.h"
 #include "stream_mem.h"
+#include "s16_oracle.h"
 
 /* ---- synthetic ERB file, same convention as tests/test_ainr_block.c ---- */
 
@@ -84,7 +85,7 @@ static void audio_synthesise(Audio *a, int n, const float *re, const float *im, 
     int f, k;
     for (f = 0; f < n; ++f) {
         ac_istft_push_planar(a->istft, re + (size_t)f * (size_t)a->n_bins, im + (size_t)f * (size_t)a->n_bins, a->hop_out);
-        for (k = 0; k < a->hop; ++k) pcm[(size_t)f * (size_t)a->hop + (size_t)k] = stream_saturate_s16(a->hop_out[k]);
+        for (k = 0; k < a->hop; ++k) pcm[(size_t)f * (size_t)a->hop + (size_t)k] = s16_oracle(a->hop_out[k]);
     }
 }
 

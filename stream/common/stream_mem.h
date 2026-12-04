@@ -39,21 +39,6 @@ static inline uint32_t stream_fnv1a_u32(uint32_t h, uint32_t v) {
     return ac_fnv1a_u32(h, v);
 }
 
-/* float PCM (full scale 1.0f) -> int16: scale by 32768, clip to the asymmetric int16 range, round half away from zero
- * exactly (truncate, then compare the exact remainder with 0.5; no float add of 0.5, which would carry the float just
- * below 0.5 LSB up to 1). Same rule as audiolib wav_io.h's writer. NaN is 0, since the cast would be undefined; +-Inf clip. */
-static inline int16_t stream_saturate_s16(float v) {
-    int32_t t;
-    float d;
-    v *= 32768.0f;
-    if (isnan(v)) return 0;   /* only NaN is UB here; +-Inf clip below */
-    if (v > 32767.0f) v = 32767.0f;
-    if (v < -32768.0f) v = -32768.0f;
-    t = (int32_t)v;           /* toward zero; v - t is exact for |v| < 2^23 */
-    d = v - (float)t;
-    return (int16_t)(t + (d >= 0.5f) - (d <= -0.5f));
-}
-
 /* dst[k] = src[k] / 32768 for k < n: int16 PCM to float, full scale 1.0f. */
 static inline void stream_s16_to_f32(float *dst, const int16_t *src, size_t n) {
     size_t k;

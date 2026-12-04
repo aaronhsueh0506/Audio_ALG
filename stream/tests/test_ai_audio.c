@@ -1,7 +1,6 @@
-/* The one archive serves every model. Built against the assembled archive with the two customer headers only
- * (stream/Makefile test-models): for each AIAEC model (E2E, HYBRID) and each AINR model (FULL, FULL_L0, LITE) one
- * registered grid runs get_mem_size -> get_graph_info -> init -> blocks until the first job, its heads filled by a
- * stand-in accelerator -> postprocess; NONE and an unknown id are refused by both libraries before the grid is read. */
+/* The one archive serves every model, built with the two customer headers only. Each model id of both products runs
+ * get_mem_size -> get_graph_info -> init -> blocks until the first job -> postprocess, in the PCM and the _freq family;
+ * NONE and an unknown id are refused; the shared status codes have one value and one text. */
 
 #define _POSIX_C_SOURCE 200112L   /* posix_memalign under -std=c99 */
 #include <stdint.h>
@@ -11,6 +10,10 @@
 
 #include "ainr.h"
 #include "aiaec.h"
+
+#ifdef STREAM_COMMON_CHECK_H
+#error "the product headers must not include stream_check.h"
+#endif
 
 static int g_fail;
 #define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); ++g_fail; } } while (0)
@@ -41,20 +44,21 @@ static void fill_heads(StreamWork *w) {
         for (k = 0; k < w->outputs[i].elements; ++k) w->outputs[i].data[k] = i == 0 ? 0.5f : 0.0f;
 }
 
-/* One AINR model at (sr, fft), N = 1: the graph's ERB tables, init, blocks until the first job, postprocess. */
-static void ainr_model(int model_id, int sr, int fft, const char *name) {
+/* One AINR model at (sr, fft), N = 1, in one family: the graph's ERB tables, init, blocks until the first job, postprocess. */
+static void ainr_model(int model_id, int sr, int fft, int freq, const char *name) {
     AinrConfig cfg = {0};
     StreamMemReq req;
     AinrGraphInfo gi;
     AinrCtx *ctx = NULL;
+    AinrFreqCtx *fctx = NULL;
     StreamWork work;
     void *pool;
-    float *fwd, *inv;
+    float *fwd, *inv, *spec, *spec_out;
     int16_t *pcm;
     int rc, b, submitted = 0;
 
     cfg.sr = sr; cfg.fft = fft; cfg.hop_in = fft / 2; cfg.model_id = model_id;
-    rc = ainr_get_mem_size(&cfg, &req);
+    rc = freq ? ainr_get_mem_size_freq(&cfg, &req) : ainr_get_mem_size(&cfg, &req);
     CHECK(rc == AINR_OK, "%s %d/%d: get_mem_size rc %d (%s)", name, sr, fft, rc, ainr_status_text(rc));
     if (rc != AINR_OK) return;
     rc = ainr_get_graph_info(&cfg, &gi);
@@ -64,10 +68,12 @@ static void ainr_model(int model_id, int sr, int fft, const char *name) {
     cfg.erb_fwd = fwd; cfg.erb_inv = inv; cfg.n_erb = gi.n_erb;
     pool = alloc_aligned((size_t)req.bytes, req.alignment);
     pcm = (int16_t *)calloc((size_t)cfg.hop_in, sizeof(int16_t));
-    rc = ainr_init(&cfg, pool, (size_t)req.bytes, &ctx);
-    CHECK(rc == AINR_OK && ctx, "%s: init rc %d (%s)", name, rc, ainr_status_text(rc));
-    for (b = 0; ctx && b < 4 && !submitted; ++b) {
-        rc = ainr_preprocess(ctx, pcm, &work);
+    spec = (float *)calloc((size_t)gi.n_bins, sizeof(float));
+    spec_out = (float *)calloc(2u * (size_t)gi.n_bins, sizeof(float));
+    rc = freq ? ainr_init_freq(&cfg, pool, (size_t)req.bytes, &fctx) : ainr_init(&cfg, pool, (size_t)req.bytes, &ctx);
+    CHECK(rc == AINR_OK && (freq ? (void *)fctx : (void *)ctx), "%s: init rc %d (%s)", name, rc, ainr_status_text(rc));
+    for (b = 0; rc == AINR_OK && b < 4 && !submitted; ++b) {
+        rc = freq ? ainr_preprocess_freq(fctx, spec, spec, spec, spec, &work) : ainr_preprocess(ctx, pcm, &work);
         CHECK(rc == AINR_OK, "%s block %d: preprocess rc %d", name, b, rc);
         if (rc != AINR_OK) break;
         if (work.action == STREAM_WORK_SUBMIT) {
@@ -77,30 +83,34 @@ static void ainr_model(int model_id, int sr, int fft, const char *name) {
             fill_heads(&work);
             submitted = 1;
         }
-        CHECK(ainr_postprocess(ctx, submitted ? 0 : STREAM_RUN_NOT_STARTED, pcm) == AINR_OK, "%s block %d: postprocess", name, b);
+        rc = freq ? ainr_postprocess_freq(fctx, submitted ? 0 : STREAM_RUN_NOT_STARTED, spec_out, spec_out + gi.n_bins)
+                  : ainr_postprocess(ctx, submitted ? 0 : STREAM_RUN_NOT_STARTED, pcm);
+        CHECK(rc == AINR_OK, "%s block %d: postprocess rc %d", name, b, rc);
     }
     CHECK(submitted, "%s: no block with a job within 4 blocks", name);
-    printf("ainr %-8s model %d %5d Hz / %4d: pool %llu, %d in / %d out\n", name, model_id, sr, fft,
+    printf("ainr %-8s model %d %5d Hz / %4d %s: pool %llu, %d in / %d out\n", name, model_id, sr, fft, freq ? "freq" : "pcm ",
            (unsigned long long)req.bytes, gi.ports.signal_in_count, gi.ports.head_out_count);
-    free(pool); free(pcm); free(fwd); free(inv);
+    free(pool); free(pcm); free(spec); free(spec_out); free(fwd); free(inv);
 }
 
-/* One AIAEC model at 16k/256 N = 1 and 48k/1024 N = 1: init, one zero block of its kind, postprocess. */
-static void aiaec_model(int model_id, int sr, int fft, const char *name) {
+/* One AIAEC model at (sr, fft), N = 1, in one family: init, one zero block of its kind, postprocess. */
+static void aiaec_model(int model_id, int sr, int fft, int freq, const char *name) {
     AiaecConfig cfg;
     StreamMemReq req;
     AiaecGraphInfo gi;
     AiaecCtx *ctx = NULL;
+    AiaecFreqCtx *fctx = NULL;
     StreamWork work;
     AiaecInput in;
+    AiaecFreqInput fin;
     void *pool;
     int16_t *s16, *out;
-    float *f32;
+    float *f32, *f_out;
     AiaecAlignEvent ev[1];
     int rc, hop = fft / 2;
 
     cfg.sr = sr; cfg.fft = fft; cfg.hop_in = hop; cfg.model_id = model_id;
-    rc = aiaec_get_mem_size(&cfg, &req);
+    rc = freq ? aiaec_get_mem_size_freq(&cfg, &req) : aiaec_get_mem_size(&cfg, &req);
     CHECK(rc == AIAEC_OK, "%s %d/%d: get_mem_size rc %d (%s)", name, sr, fft, rc, aiaec_status_text(rc));
     if (rc != AIAEC_OK) return;
     rc = aiaec_get_graph_info(&cfg, &gi);
@@ -109,31 +119,38 @@ static void aiaec_model(int model_id, int sr, int fft, const char *name) {
     pool = alloc_aligned((size_t)req.bytes, req.alignment);
     s16 = (int16_t *)calloc((size_t)hop, sizeof(int16_t));
     out = (int16_t *)calloc((size_t)hop, sizeof(int16_t));
-    f32 = (float *)calloc((size_t)hop, sizeof(float));
+    f32 = (float *)calloc((size_t)hop + 1u, sizeof(float));   /* hop samples, or the n_bins = hop + 1 of one frame */
+    f_out = (float *)calloc(2u * ((size_t)hop + 1u), sizeof(float));
     memset(ev, 0, sizeof ev);
-    rc = aiaec_init(&cfg, pool, (size_t)req.bytes, &ctx);
-    CHECK(rc == AIAEC_OK && ctx, "%s: init rc %d (%s)", name, rc, aiaec_status_text(rc));
-    if (ctx) {
+    rc = freq ? aiaec_init_freq(&cfg, pool, (size_t)req.bytes, &fctx) : aiaec_init(&cfg, pool, (size_t)req.bytes, &ctx);
+    CHECK(rc == AIAEC_OK && (freq ? (void *)fctx : (void *)ctx), "%s: init rc %d (%s)", name, rc, aiaec_status_text(rc));
+    if (rc == AIAEC_OK) {
         memset(&in, 0, sizeof in);
-        in.kind = gi.input_kind; in.samples = hop;
+        memset(&fin, 0, sizeof fin);
+        in.kind = fin.kind = gi.input_kind; in.samples = hop; fin.frames = 1;
         if (gi.input_kind == AIAEC_INPUT_MIC_FAR) {
             in.u.mic_far.mic_in = s16; in.u.mic_far.far_in = s16;
+            fin.u.mic_far.mic_re = fin.u.mic_far.mic_im = fin.u.mic_far.far_re = fin.u.mic_far.far_im = f32;
         } else {
             in.u.residual_far.residual_in = f32; in.u.residual_far.far_in = f32;
             in.u.residual_far.events = ev; in.u.residual_far.event_count = 1;
+            fin.u.residual_far.err_re = fin.u.residual_far.err_im = fin.u.residual_far.far_re = fin.u.residual_far.far_im = f32;
+            fin.u.residual_far.events = ev; fin.u.residual_far.event_count = 1;
         }
-        rc = aiaec_preprocess(ctx, &in, &work);
+        rc = freq ? aiaec_preprocess_freq(fctx, &fin, &work) : aiaec_preprocess(ctx, &in, &work);
         CHECK(rc == AIAEC_OK && work.action == STREAM_WORK_SUBMIT && work.input_count == gi.ports.signal_in_count &&
               work.output_count == gi.ports.head_out_count, "%s: preprocess rc %d, work %d/%d", name, rc, work.input_count,
               work.output_count);
         if (rc == AIAEC_OK) {
             fill_heads(&work);
-            CHECK(aiaec_postprocess(ctx, 0, out) == AIAEC_OK, "%s: postprocess", name);
+            rc = freq ? aiaec_postprocess_freq(fctx, 0, f_out, f_out + hop + 1) : aiaec_postprocess(ctx, 0, out);
+            CHECK(rc == AIAEC_OK, "%s: postprocess rc %d", name, rc);
         }
     }
-    printf("aiaec %-8s model %2d %5d Hz / %4d: pool %llu, kind %d, %d in / %d out\n", name, model_id, sr, fft,
-           (unsigned long long)req.bytes, (int)gi.input_kind, gi.ports.signal_in_count, gi.ports.head_out_count);
-    free(pool); free(s16); free(out); free(f32);
+    printf("aiaec %-8s model %2d %5d Hz / %4d %s: pool %llu, kind %d, %d in / %d out\n", name, model_id, sr, fft,
+           freq ? "freq" : "pcm ", (unsigned long long)req.bytes, (int)gi.input_kind, gi.ports.signal_in_count,
+           gi.ports.head_out_count);
+    free(pool); free(s16); free(out); free(f32); free(f_out);
 }
 
 static void refused_ids(void) {
@@ -195,19 +212,42 @@ static void capacities(void) {
           cap.inputs, cap.outputs, STREAM_WORK_MAX_INPUTS, STREAM_WORK_MAX_OUTPUTS, STREAM_MAX_IN_PORTS, STREAM_MAX_OUT_PORTS);
 }
 
+/* The codes both products share: one value and one text; a product's own codes are unknown to the other. */
+static void shared_status(void) {
+    static const int pairs[][2] = {
+        { AINR_OK, AIAEC_OK }, { AINR_ERR_NULL, AIAEC_ERR_NULL }, { AINR_ERR_MODEL_ID, AIAEC_ERR_MODEL_ID },
+        { AINR_ERR_GRID, AIAEC_ERR_GRID }, { AINR_ERR_IN_HOP, AIAEC_ERR_IN_HOP },
+        { AINR_ERR_FRAMES_PER_CALL, AIAEC_ERR_FRAMES_PER_CALL }, { AINR_ERR_POOL, AIAEC_ERR_POOL },
+        { AINR_ERR_SEQUENCE, AIAEC_ERR_SEQUENCE }, { AINR_ERR_NONFINITE_INPUT, AIAEC_ERR_NONFINITE_INPUT },
+        { AINR_ERR_NO_GRAPH, AIAEC_ERR_NO_GRAPH }, { 1, 1 } };
+    const char *unknown = ainr_status_text(1);
+    size_t i;
+    for (i = 0; i < sizeof pairs / sizeof pairs[0]; ++i)
+        CHECK(pairs[i][0] == pairs[i][1] && strcmp(ainr_status_text(pairs[i][0]), aiaec_status_text(pairs[i][1])) == 0,
+              "status %d / %d: \"%s\" vs \"%s\"", pairs[i][0], pairs[i][1], ainr_status_text(pairs[i][0]),
+              aiaec_status_text(pairs[i][1]));
+    CHECK(strcmp(aiaec_status_text(AINR_ERR_ERB_TABLES), unknown) == 0, "aiaec knows AINR_ERR_ERB_TABLES");
+    CHECK(strcmp(ainr_status_text(AIAEC_ERR_INPUT_KIND), unknown) == 0 && strcmp(ainr_status_text(AIAEC_ERR_INPUT_SIZE), unknown) == 0,
+          "ainr knows an AIAEC input code");
+}
+
 int main(void) {
+    int freq;
+    shared_status();
     refused_ids();
     capacities();
-    aiaec_model(AIAEC_MODEL_ID_E2E, 16000, 256, "e2e");
-    aiaec_model(AIAEC_MODEL_ID_E2E, 48000, 1024, "e2e");
-    aiaec_model(AIAEC_MODEL_ID_HYBRID, 16000, 256, "hybrid");
-    aiaec_model(AIAEC_MODEL_ID_HYBRID, 48000, 1024, "hybrid");
-    ainr_model(AINR_MODEL_ID_FULL, 16000, 256, "full");
-    ainr_model(AINR_MODEL_ID_FULL, 48000, 1024, "full");
-    ainr_model(AINR_MODEL_ID_FULL_L0, 32000, 512, "full_l0");
-    ainr_model(AINR_MODEL_ID_LITE, 48000, 1024, "lite");
+    for (freq = 0; freq <= 1; ++freq) {
+        aiaec_model(AIAEC_MODEL_ID_E2E, 16000, 256, freq, "e2e");
+        aiaec_model(AIAEC_MODEL_ID_E2E, 48000, 1024, freq, "e2e");
+        aiaec_model(AIAEC_MODEL_ID_HYBRID, 16000, 256, freq, "hybrid");
+        aiaec_model(AIAEC_MODEL_ID_HYBRID, 48000, 1024, freq, "hybrid");
+        ainr_model(AINR_MODEL_ID_FULL, 16000, 256, freq, "full");
+        ainr_model(AINR_MODEL_ID_FULL, 48000, 1024, freq, "full");
+        ainr_model(AINR_MODEL_ID_FULL_L0, 32000, 512, freq, "full_l0");
+        ainr_model(AINR_MODEL_ID_LITE, 48000, 1024, freq, "lite");
+    }
 
     if (g_fail) { printf("test_ai_audio: FAIL (%d)\n", g_fail); return 1; }
-    printf("test_ai_audio: PASS (every model id of ainr.h and aiaec.h from one archive)\n");
+    printf("test_ai_audio: PASS (every model id of ainr.h and aiaec.h, both families, from one archive)\n");
     return 0;
 }

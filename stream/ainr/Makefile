@@ -26,7 +26,7 @@ FWD = BACKEND=$(BACKEND) SIMD=$(SIMD) $(TOOLCHAIN_FWD)
 
 .PHONY: test dfn2-lib work-dumper graph-io-dumper \
 	test-ainr-model-id test-ainr-graph-io test-ainr-block test-ainr-batching test-ainr-freq test-ainr-nonfinite \
-	test-ainr-pool-gates test-ainr-state-generation test-ainr-latency test-ainr-atten-lim test-link-only-ainr
+	test-ainr-pool-gates test-ainr-state-generation test-ainr-latency test-ainr-atten-lim
 
 dfn2-lib:
 	+$(MAKE) --no-print-directory -C dfn2 $(FWD) lib
@@ -103,27 +103,8 @@ $(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_dfn2.h ../common/graph_
 graph-io-dumper: $(OBJ_DIR)/dump_graph_io
 	@echo "$(abspath $(OBJ_DIR))/dump_graph_io"
 
-# test-link-only-ainr: links tests/link_only_ainr.c -- which #includes ONLY ainr.h -- against the built libainr.a and
-# libdfn2_stream.a, once for the full model and once for the lite one (-DAINR_TEST_EXPECT_LITE); both complete a real
-# round trip from the one archive, which exports ainr_* and no checker.
-AINR_SYMBOLS := ainr_get_mem_size ainr_get_graph_info ainr_init ainr_get_mem_size_freq ainr_init_freq
-
-test-link-only-ainr: tests/link_only_ainr.c $(LIB) dfn2-lib
-	@for model in "full:" "lite:-DAINR_TEST_EXPECT_LITE"; do \
-	  tag="$${model%%:*}"; def="$${model#*:}"; \
-	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $$def tests/link_only_ainr.c $(TEST_LIBS) -lm \
-	     -o "$(OBJ_DIR)/link_only_ainr_$$tag" || exit 1; \
-	  "$(OBJ_DIR)/link_only_ainr_$$tag" || exit 1; \
-	done; \
-	for sym in $(AINR_SYMBOLS); do \
-	  nm "$(LIB)" 2>/dev/null | grep -Eq " T _?$$sym$$" || { echo "FAIL: $$sym not exported by $(LIB)" >&2; exit 1; }; \
-	done; \
-	if nm "$(LIB)" 2>/dev/null | grep -Eq " [Tt] _?stream_check_(ports|work)$$"; then \
-	  echo "FAIL: $(LIB) carries the debug checker (libstream_check.a)" >&2; exit 1; fi; \
-	echo "test-link-only-ainr: PASS (the archive exports ainr_* and runs both models as documented)"
-
 test: test-ainr-model-id test-ainr-graph-io test-ainr-block test-ainr-batching test-ainr-freq test-ainr-nonfinite \
-	test-ainr-pool-gates test-ainr-state-generation test-ainr-latency test-ainr-atten-lim test-link-only-ainr
+	test-ainr-pool-gates test-ainr-state-generation test-ainr-latency test-ainr-atten-lim
 
 clean::
 	+$(MAKE) --no-print-directory -C dfn2 clean

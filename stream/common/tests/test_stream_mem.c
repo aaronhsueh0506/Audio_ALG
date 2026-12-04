@@ -1,8 +1,18 @@
-/* stream_mem.h unit test: StreamMemReq layout, stream_carve, stream_fnv1a_u32, stream_saturate_s16, stream_plane_within,
+/* stream_mem.h unit test: StreamMemReq layout, stream_carve, stream_fnv1a_u32, stream_plane_within,
  * stream_planes_within, stream_s16_to_f32, stream_borrowed_fft_size, stream_set_in / stream_set_out, StreamPoolDesc,
- * stream_pool_desc_equal, stream_pool_check, and the stream_test.h helpers they use. */
+ * stream_pool_desc_equal, stream_pool_check, the streams' float -> int16 output rule (sk_clip_scale_to_s16_arr) and the
+ * stream_test.h helpers they use. */
 #include "stream_mem.h"
+#include "utility/simd_kernels.h"
 #include "stream_test.h"
+
+/* The PCM output kernel of the three streams on one value, through its vector width: every lane must agree. */
+static int16_t clip_s16(float v) {
+    const float in[4] = { v, v, v, v };
+    int16_t out[4];
+    sk_clip_scale_to_s16_arr(out, in, 4);
+    return out[0] == out[1] && out[0] == out[2] && out[0] == out[3] ? out[0] : (int16_t)12345;
+}
 
 /* stream_plane_within against the bit-pattern reference |x| <= limit over the limits the three streams use,
  * lengths around the vector widths and every special value at every position; a limit one ulp lower must change
@@ -314,9 +324,9 @@ int main(void) {
     CHECK(stream_carve(NULL, &cur, (size_t)-1, &p) == -1 && cur == 24, "overflow leaves cursor");
 
     CHECK(stream_fnv1a_u32(AC_FNV1A_SEED, 0u) == 0x4b95f515u, "fnv1a of 0 (got %08x)", stream_fnv1a_u32(AC_FNV1A_SEED, 0u));
-    CHECK(stream_saturate_s16(0.5f) == 16384 && stream_saturate_s16(2.0f) == 32767 &&
-          stream_saturate_s16(-2.0f) == -32768 && stream_saturate_s16(NAN) == 0 &&
-          stream_saturate_s16(INFINITY) == 32767 && stream_saturate_s16(-INFINITY) == -32768, "saturate");
+    CHECK(clip_s16(0.5f) == 16384 && clip_s16(2.0f) == 32767 &&
+          clip_s16(-2.0f) == -32768 && clip_s16(NAN) == 0 &&
+          clip_s16(INFINITY) == 32767 && clip_s16(-INFINITY) == -32768, "saturate");
     {   /* round half away from zero, in LSB: not truncation (0.6), not ties to even (2.5), not floor(v + 0.5) (-0.5) */
         static const float lsb[][2] = {
             { 0.4f, 0 }, { 0.5f, 1 }, { 0.6f, 1 }, { 1.5f, 2 }, { 2.5f, 3 }, { -0.4f, 0 }, { -0.5f, -1 }, { -0.6f, -1 },
@@ -326,13 +336,13 @@ int main(void) {
         size_t i;
         int x, bad = 0;
         for (i = 0; i < sizeof lsb / sizeof lsb[0]; ++i)
-            CHECK(stream_saturate_s16(lsb[i][0] / 32768.0f) == (int16_t)lsb[i][1], "saturate(%g LSB) = %d, want %d",
-                  (double)lsb[i][0], stream_saturate_s16(lsb[i][0] / 32768.0f), (int)lsb[i][1]);
+            CHECK(clip_s16(lsb[i][0] / 32768.0f) == (int16_t)lsb[i][1], "saturate(%g LSB) = %d, want %d",
+                  (double)lsb[i][0], clip_s16(lsb[i][0] / 32768.0f), (int)lsb[i][1]);
         /* int16 -> float -> int16 is exact, also one float step either side of the exact value */
         for (x = -32768; x <= 32767; ++x) {
             const float f = (float)x / 32768.0f;
-            bad += stream_saturate_s16(f) != x || stream_saturate_s16(nextafterf(f, 0.0f)) != x ||
-                   stream_saturate_s16(nextafterf(f, x < 0 ? -1.0f : 1.0f)) != x;
+            bad += clip_s16(f) != x || clip_s16(nextafterf(f, 0.0f)) != x ||
+                   clip_s16(nextafterf(f, x < 0 ? -1.0f : 1.0f)) != x;
         }
         CHECK(bad == 0, "int16 round trip: %d of 65536 values not restored", bad);
         /* every tie k +- 0.5 LSB and one float step either side, against an exact double reference; the float just below
@@ -349,13 +359,13 @@ int main(void) {
                     if (s > 32767.0) s = 32767.0;
                     if (s < -32768.0) s = -32768.0;
                     r = floor(fabs(s) + 0.5);
-                    bad += stream_saturate_s16(c[j]) != (int)(s < 0.0 ? -r : r);
+                    bad += clip_s16(c[j]) != (int)(s < 0.0 ? -r : r);
                 }
             }
         }
         CHECK(bad == 0, "round half away from zero: %d tie rows differ from the exact result", bad);
-        CHECK(stream_saturate_s16(nextafterf(0.5f / 32768.0f, 0.0f)) == 0 && stream_saturate_s16(0.5f / 32768.0f) == 1 &&
-              stream_saturate_s16(nextafterf(-0.5f / 32768.0f, 0.0f)) == 0 && stream_saturate_s16(-0.5f / 32768.0f) == -1,
+        CHECK(clip_s16(nextafterf(0.5f / 32768.0f, 0.0f)) == 0 && clip_s16(0.5f / 32768.0f) == 1 &&
+              clip_s16(nextafterf(-0.5f / 32768.0f, 0.0f)) == 0 && clip_s16(-0.5f / 32768.0f) == -1,
               "the float just below 0.5 LSB is 0, the tie is +-1");
     }
 

@@ -99,23 +99,26 @@ test-link: lib
 	  $(CC) -shared $(WHOLE_ARCHIVE) "$(COMMON_LIB)" -lm -o "$(SHARED_OUT)" && echo "test-link: PASS (whole archive and shared object link)"; \
 	else echo "test-link: PASS (whole archive links; the shared-object probe needs PIC=1 on this host)"; fi
 
-# Every model id of both headers through get_mem_size, get_graph_info, init, one block and postprocess; NONE and an
-# unknown id refused by both libraries.
+# Every model id of both headers through get_mem_size, get_graph_info, init, one block and postprocess in both
+# families; NONE and an unknown id refused; the shared status codes equal.
 test-models: test-link
 	"$(OBJ_DIR)/test_ai_audio"
 
-# The members are exactly the parts' sources; the customer entries are exported; no debug checker, no stdio.
+# Every function the two customer headers declare (a declaration starts in column 0).
+CUSTOMER_FUNCS := $(shell sed -nE 's/^[A-Za-z][A-Za-z0-9_ *]*[ *]((ainr|aiaec)_[a-z0-9_]+)[()].*/\1/p' ainr/ainr.h aiaec/aiaec.h)
+
+# The members are exactly the parts' sources; every customer function is exported; no debug checker, no stdio.
 audit-symbols: lib
 	@set -e; for s in $$($(MAKE) -s --no-print-directory print-sources); do basename "$$s" .c; done | sort > "$(OBJ_DIR)/members.want"; \
 	$(AR) t "$(LIB)" | grep -v '^__' | sed 's/\.o$$//' | sort > "$(OBJ_DIR)/members.have"; \
 	cmp -s "$(OBJ_DIR)/members.want" "$(OBJ_DIR)/members.have" || { echo "FAIL: archive members differ from print-sources:" >&2; diff "$(OBJ_DIR)/members.want" "$(OBJ_DIR)/members.have" >&2 || true; exit 1; }; \
-	for sym in ainr_get_mem_size ainr_get_graph_info ainr_init ainr_preprocess ainr_postprocess ainr_init_freq \
-	           aiaec_get_mem_size aiaec_get_graph_info aiaec_init aiaec_preprocess aiaec_postprocess aiaec_init_freq; do \
+	test -n "$(CUSTOMER_FUNCS)" || { echo "FAIL: no function declaration found in ainr.h / aiaec.h" >&2; exit 1; }; \
+	for sym in $(CUSTOMER_FUNCS); do \
 	  nm "$(LIB)" 2>/dev/null | grep -Eq " T _?$$sym$$" || { echo "FAIL: $$sym not exported by $(LIB)" >&2; exit 1; }; \
 	done; \
 	if nm "$(LIB)" 2>/dev/null | grep -Eq 'stream_check_(ports|work)'; then echo "FAIL: $(LIB) carries the debug checker" >&2; exit 1; fi; \
 	if nm -u "$(LIB)" 2>/dev/null | grep -Eq '$(STDIO_UNDEF_RE)'; then echo "FAIL: $(LIB) references stdio" >&2; exit 1; fi; \
-	echo "audit-symbols: PASS ($$(wc -l < "$(OBJ_DIR)/members.have" | tr -d ' ') members, customer entries exported, no checker, no stdio)"
+	echo "audit-symbols: PASS ($$(wc -l < "$(OBJ_DIR)/members.have" | tr -d ' ') members, $(words $(CUSTOMER_FUNCS)) customer functions exported, no checker, no stdio)"
 
 test: test-models audit-symbols
 

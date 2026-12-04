@@ -1,5 +1,5 @@
 /* Host test fixture of the ainr suites: in-memory ERB tables and the aligned
- * pool allocator. Header-only; not part of the library. link_only_ainr.c keeps its own copy (it is a link probe). */
+ * pool allocator. Header-only; not part of the library. */
 
 #ifndef AINR_TEST_FIXTURE_H
 #define AINR_TEST_FIXTURE_H
