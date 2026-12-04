@@ -102,7 +102,7 @@ int main(int argc, char** argv) {
     int invariant;
 
     if (parse_options(argc, argv, &profile, &grid_index) != 0) return 1;
-    if (ulcnet_grid_make(&grid, &k_grids[grid_index]) != ULCNET_GRID_OK) return 1;
+    if (ulcnet_grid_make(&k_grids[grid_index], &grid) != ULCNET_GRID_OK) return 1;
     derive_lane(&profile, &grid, &lane);
     aec = dump_init(&lane, &pool);
     if (!aec) {

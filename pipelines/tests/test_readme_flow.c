@@ -19,6 +19,7 @@
 #include "dfn/dfn_hop.h"
 #include "dfn/dfn_hop_pool.h"
 #include "ulcnet_stream.h"
+#include "ulcnet_process.h"
 #include "dfn/dfn_unit_partition.h"
 #include "dfn/tests/dfn_test_fixture.h"
 #include "mono/aec_nr_res/tests/conv_chain_mono.h"
@@ -348,7 +349,7 @@ static void example_dfn_phased(void) {
 
 /* The shipped Align-ULCNet grid (hop 256) and its export delay depth: the grid the stream and the lane
  * below are built for. */
-static const UlcnetGridSpec k_ulcnet_spec = { .sample_rate = 16000, .n_fft = 512, .delay_depth = 8 };
+static const UlcnetGridSpec k_ulcnet_spec = { .sample_rate = 16000, .n_fft = 512, .delay_depth = 8, .frames_per_call = 1 };
 enum { ULC_HOP_MAX = 256, BINS_MAX_ULC = 257 };
 static UlcnetGrid g_ulc_grid;
 
@@ -358,7 +359,7 @@ static int run_ulcnet_npu(const UlcnetHopIO* io) {
     const size_t bins = io->outputs.spectrum_ri_elements / 2u;
     size_t k;
     for (k = 0; k < bins; ++k) {
-        io->outputs.output[k] = powf(0.5f, ULCNET_MODEL_IO_COMPRESSION_EXP);
+        io->outputs.output[k] = powf(0.5f, ULCNET_COMPRESSION_EXP);
         io->outputs.output[bins + k] = 0.0f;
     }
     return 0;
@@ -380,7 +381,7 @@ static int ulc_host_build(UlcHost* u) {
     AecConfig aec_cfg;
     AcStftConfig sc;
     UlcnetStreamConfig stream_cfg;
-    UlcnetStreamMemReq stream_req;
+    StreamPoolDesc stream_req;
     size_t aec_b, stream_b, stft_b, istft_b;
     uint8_t* cur;
     memset(u, 0, sizeof(*u));
@@ -405,7 +406,7 @@ static int ulc_host_build(UlcHost* u) {
                        ALIGN16(aec_b) + ALIGN16(stream_b) + 2 * ALIGN16(stft_b) + ALIGN16(istft_b)) != 0) return -1;
     u->aec = aec_init(u->mem, aec_b, &aec_cfg);
     cur = u->mem + ALIGN16(aec_b);
-    u->stream = ulcnet_stream_init_ex(&stream_cfg, cur, stream_b, &stream_req);
+    u->stream = ulcnet_stream_init(&stream_cfg, cur, stream_b, &stream_req);
     cur += ALIGN16(stream_b);
     u->far_stft = ac_stft_init(cur, stft_b, &sc);
     cur += ALIGN16(stft_b);
@@ -425,7 +426,7 @@ static void ulc_host_free(UlcHost* u) {
 static int ulc_host_begin(UlcHost* u, const float* mic, const float* ref, UlcnetHopIO* io) {
     AecResidualView rv;
     AecLinearView lv;
-    UlcnetStreamDelay delay;
+    UlcnetStreamEvent delay;
     if (aec_process_linear(u->aec, mic, ref) != AEC_OK) return -1;
     if (aec_process_residual(u->aec, NULL) != AEC_OK) return -1;
     memset(&rv, 0, sizeof(rv));
@@ -437,7 +438,8 @@ static int ulc_host_begin(UlcHost* u, const float* mic, const float* ref, Ulcnet
     delay.solid = lv.delay_state != AEC_LINEAR_DELAY_UNLOCKED;
     (void)ac_stft_push_planar(u->err_stft, rv.formed_hop, u->err_re, u->err_im);
     (void)ac_stft_push_planar(u->far_stft, ref, u->far_re, u->far_im);
-    return ulcnet_stream_pre_process_freq(u->stream, u->err_re, u->err_im, u->far_re, u->far_im, delay, io);
+    const int rc = ulcnet_stream_pre_process_freq(u->stream, u->err_re, u->err_im, u->far_re, u->far_im, &delay, io);
+    return rc == 1 && io->action == STREAM_WORK_BYPASS ? 0 : rc;
 }
 
 static void example_ulcnet_phased(void) {
@@ -448,7 +450,7 @@ static void example_ulcnet_phased(void) {
     float mic[ULC_HOP_MAX], ref[ULC_HOP_MAX], out[ULC_HOP_MAX], out_off[ULC_HOP_MAX];
     int hop, h, i, k, pos = 0, ran = 0, passed = 0, applied = 1, identity = 1, synth = 1;
 
-    CHECK(ulcnet_grid_make(&g_ulc_grid, &k_ulcnet_spec) == ULCNET_GRID_OK && g_ulc_grid.hop == ULC_HOP_MAX,
+    CHECK(ulcnet_grid_make(&k_ulcnet_spec, &g_ulc_grid) == ULCNET_GRID_OK && g_ulc_grid.hop == ULC_HOP_MAX,
           "readme/ulcnet: the grid");
     if (g_ulc_grid.hop != ULC_HOP_MAX) return;
     hop = g_ulc_grid.hop;

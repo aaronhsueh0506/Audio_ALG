@@ -48,8 +48,8 @@ _AC_DIR = os.path.abspath(
 _AC_INCLUDE = os.path.join(_AC_DIR, 'include')
 
 _SOURCES = (
-    os.path.join(_DEEPVQE_DIR, 'deepvqe_prepost.c'),
-    os.path.join(_DEEPVQE_DIR, 'deepvqe_process.c'),
+    *(os.path.join(_DEEPVQE_DIR, name) for name in (
+        'deepvqe_prepost.c', 'deepvqe_process.c', 'deepvqe_grid.c', 'deepvqe_model_io.c')),
     os.path.join(_STREAM_DIR, 'deepvqe_stream.c'),
 )
 
@@ -90,7 +90,7 @@ typedef struct Inst {
 } Inst;
 
 static int inst_make(Inst *in, int has_state) {
-    DeepVqePrepostMemReq req;
+    size_t bytes;
     int id, k;
     memset(in, 0, sizeof *in);
     in->has_state = has_state;
@@ -102,9 +102,9 @@ static int inst_make(Inst *in, int has_state) {
         in->cfg.state[id] = in->buf[id];
         in->cfg.state_elements[id] = ELEMS;
     }
-    if (deepvqe_prepost_get_mem_size(&in->cfg, &req) != 0) return -1;
-    if (posix_memalign(&in->pool, req.alignment, (size_t)req.bytes) != 0) return -1;
-    in->p = deepvqe_prepost_init_ex(in->pool, (size_t)req.bytes, &in->cfg, &req);
+    bytes = deepvqe_prepost_get_mem_size(&in->cfg);
+    if (bytes == 0 || posix_memalign(&in->pool, DEEPVQE_PREPOST_ALIGNMENT, bytes) != 0) return -1;
+    in->p = deepvqe_prepost_init(&in->cfg, in->pool, bytes);
     return in->p ? 0 : -1;
 }
 
@@ -232,12 +232,12 @@ static int against_fresh(int has_state, Mode mode, int want_restart) {
     CHECK(run_steps(&y, sy, 2) == 0);
     copy_tail(ys, 2, 0);
     CHECK(has_signal(&xs[0]) && has_signal(&xs[1]));
-    CHECK(deepvqe_prepost_state_generation(y.p) == 0u);
+    CHECK(deepvqe_prepost_state_generation(y.p) == 1u);
     if (want_restart) {
-        CHECK(gen_x == 1u);
+        CHECK(gen_x == 2u);
         CHECK(same_out(&xs[0], &ys[0]) && same_out(&xs[1], &ys[1]));
     } else {
-        CHECK(gen_x == 0u);
+        CHECK(gen_x == 1u);
         CHECK(!same_out(&xs[0], &ys[0]));
     }
     inst_free(&x);
@@ -280,7 +280,7 @@ static int case_notstarted(void) {
     CHECK(run_steps(&y, sy, 1) == 0);
     ys[1] = g_out[0];
     CHECK(silent(&xs[0]));                                  /* the failed batch is silence */
-    CHECK(deepvqe_prepost_state_generation(x.p) == 0u);
+    CHECK(deepvqe_prepost_state_generation(x.p) == 1u);
     CHECK(same_out(&xs[1], &ys[0]));                        /* ring and state kept: as if the batch never ran */
     CHECK(has_signal(&xs[1]) && !same_out(&xs[1], &ys[1])); /* ...which is not a cold start */
     inst_free(&x);
@@ -310,7 +310,7 @@ static float s_buf[2][DEEPVQE_STATE_COUNT][ELEMS];   /* each stream registers it
 
 static DeepVqeStream *stream_make(int which, void *pool_out[1]) {
     DeepVqeStreamConfig cfg;
-    DeepVqeStreamMemReq req;
+    StreamPoolDesc req;
     DeepVqeStream *s;
     int id;
     memset(&cfg, 0, sizeof cfg);
@@ -322,7 +322,7 @@ static DeepVqeStream *stream_make(int which, void *pool_out[1]) {
     }
     if (deepvqe_stream_get_mem_size(&cfg, &req) != 0) return NULL;
     if (posix_memalign(&pool_out[0], req.alignment, (size_t)req.bytes) != 0) return NULL;
-    s = deepvqe_stream_init_ex(&cfg, pool_out[0], (size_t)req.bytes, &req);
+    s = deepvqe_stream_init(&cfg, pool_out[0], (size_t)req.bytes, &req);
     return s;
 }
 
@@ -351,7 +351,7 @@ static int stream_against_fresh(int status, int poison, int want_restart) {
     CHECK(stream_hop(x, 3, STREAM_RUN_OK, 0, xr[1], xi[1]) == 0);
     CHECK(stream_hop(y, 2, STREAM_RUN_OK, 0, yr[0], yi[0]) == 0);
     CHECK(stream_hop(y, 3, STREAM_RUN_OK, 0, yr[1], yi[1]) == 0);
-    CHECK(deepvqe_stream_state_generation(x) == (want_restart ? 1u : 0u));
+    CHECK(deepvqe_stream_state_generation(x) == (want_restart ? 2u : 1u));
     if (want_restart) {
         CHECK(memcmp(xr[0], yr[0], bytes) == 0 && memcmp(xi[0], yi[0], bytes) == 0);
         CHECK(memcmp(xr[1], yr[1], bytes) == 0 && memcmp(xi[1], yi[1], bytes) == 0);
@@ -380,7 +380,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     spec.sample_rate = sr; spec.n_fft = n_fft; spec.delay_depth = 8; spec.frames_per_call = n;
-    CHECK(deepvqe_grid_make(&g_grid, &spec) == DEEPVQE_GRID_OK);
+    CHECK(deepvqe_grid_make(&spec, &g_grid) == DEEPVQE_GRID_OK);
     CHECK(g_grid.n_bins <= BINS_MAX && N <= N_MAX);
     dvl_use_grid(N, g_grid.n_bins);
     if (strcmp(argv[1], "refused") == 0) return case_refused();

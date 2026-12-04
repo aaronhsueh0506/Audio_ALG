@@ -1,28 +1,24 @@
 /* Align-ULCNet PCM stream: two analysis AcStft (linear error, raw far), one AcIstft (AC_OLA_ACCUMULATE), lib/aiaec/ulcnet's
  * UlcnetPrepost per-frame functions under the call lifecycle (submit / bypass, tensor views, finish, restart), input range
- * checks and alignment reset / reprime; one hop of PCM per call, no HPF. A post-filter BEHIND a linear
- * AEC: the inputs are its linear-error hop and the raw far, never raw mic.
+ * checks and alignment reset / reprime; no HPF. A post-filter BEHIND a linear AEC: the inputs are its linear-error hops and
+ * the raw far, never raw mic. One call carries grid.frames_per_call = N hops (N in [1, 64]) and at most one accelerator job:
  *
- *     per hop: pre_rc = ulcnet_stream_pre_process_f32(ctx, err_in, far_in, delay, &io);   // -1: contract error
- *              if (pre_rc == 1) { device_state_sync(io.state_generation); ai_rc = run_accelerator(&io.inputs, &io.outputs); }
- *              ulcnet_stream_post_process(ctx, ai_rc, pcm_out);
+ *     rc = ulcnet_stream_pre_process(ctx, err_in, far_in, events, &io);   // N * hop floats each, N events; -1: contract error
+ *     if (io.action == STREAM_WORK_SUBMIT) { device_state_sync(io.state_generation); ai_rc = run_accelerator(&io.inputs, &io.outputs); }
+ *     ulcnet_stream_post_process(ctx, ai_rc, pcm_out);                     // N * hop samples
  *
  * Run status and state generation: STREAM_RUN_* in stream_run.h.
- * Alignment: delay.changed, or delay.solid going false -> true after an earlier hop, restarts the model (state, generation)
- * and arms ULCNET_STREAM_REPRIME_FRAMES identity hops (the hop is bypassed, pre_process returns 0). The analysis and
+ * N == 1, alignment: events[0].changed, or .solid going false -> true after an earlier hop, restarts the model (state,
+ * generation) and arms ULCNET_STREAM_REPRIME_FRAMES identity hops: that hop is BYPASS (io.action, no job). The analysis and
  * synthesis keep running: the PCM entries give the samples of the spectrum entries around an AcStft / AcIstft.
+ * N > 1: events[k] is hop k's event, edge rule as above with the previous solid carried across calls; the graph resets the
+ * model before an event hop and bypasses it (generation unchanged), the job is always SUBMIT. A failed or non-finite job
+ * passes all N error spectra through; a NOT_STARTED job with an event hop advances the generation too (the restart the
+ * graph would have applied).
  * Fail-OPEN: a bypassed frame is the linear-error spectrum unchanged; a hop whose mask, state or enhanced spectrum is not
  * finite is bypassed and advances the generation, as does a dirty status.
- * Input range: every pre_process entry refuses a spectrum bin that is NaN or Inf (PCM entries: a sample that is NaN or
- * beyond ULCNET_STREAM_PCM_LIMIT_BITS) with ULCNET_STREAM_ERR_RANGE before anything moves; the next call equals one that
- * never saw it.
- *
- * Packet streams (cfg.frames_per_call N >= 2, graph layout ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION): each packet pre_process is
- * one accelerator job (return 1) with one post_process, N * hop samples out (_freq: N * n_bins per plane); the per-hop entries
- * refuse such a stream and the packet entries a one-hop stream. delay[k] is hop k's event, oldest first, edge rule as above
- * with the previous solid carried across packets; the graph resets the model before an event hop and bypasses it (generation
- * unchanged). A failed or non-finite job passes all N error spectra through; a NOT_STARTED job with an event hop advances the
- * generation too (the restart the graph would have applied).
+ * Input range: a pre_process entry refuses a spectrum bin that is NaN or Inf (PCM entry: a sample that is NaN or beyond 2^112)
+ * with STREAM_ERR_RANGE before anything moves; the next call equals one that never saw it.
  *
  * A caller with its own analysis and synthesis uses the _freq entries; cfg.freq_only then keeps the FFT, STFT / ISTFT and
  * PCM scratch out of the pool. */
@@ -33,114 +29,77 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "ulcnet_prepost.h"   /* UlcnetGrid, UlcnetModelIoInputs/Outputs */
-#include "stream_run.h"       /* STREAM_RUN_* statuses */
+#include "ulcnet_prepost.h"   /* UlcnetGrid, UlcnetPrepostInputs/Outputs */
+#include "stream_mem.h"       /* StreamPoolDesc, STREAM_ERR_CONTRACT, STREAM_ERR_RANGE; stream_run.h: StreamWorkAction, STREAM_RUN_* */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define ULCNET_STREAM_DESCRIPTOR_VERSION 1u
-#define ULCNET_STREAM_LAYOUT_VERSION     6u   /* bump with build_flags_hash on any pool/carve/descriptor change */
+#define ULCNET_STREAM_LAYOUT_VERSION     7u   /* bump with build_flags_hash on any pool/carve/descriptor change */
 #define ULCNET_STREAM_ALIGNMENT          16u
 /* Identity hops after an alignment boundary: each frame spans two hops, so only the boundary hop's frame straddles it. */
 #define ULCNET_STREAM_REPRIME_FRAMES     1u
-/* IEEE bits of the largest accepted |sample| of a PCM entry (2^112) and |bin| of a spectrum entry (FLT_MAX). */
-#define ULCNET_STREAM_PCM_LIMIT_BITS     0x77800000u
-#define ULCNET_STREAM_BIN_LIMIT_BITS     0x7F7FFFFFu
-/* Returned by a pre_process entry that refused an out-of-range input; -1 stays the contract error. */
-#define ULCNET_STREAM_ERR_RANGE          (-2)
 
-/* Alignment events of the hop from the caller's linear AEC. A 4-channel unit passes delay.changed and delay.solid of
- * its front frame; a mono lane maps AecLinearView.delay_state (changed = CHANGED, solid = not UNLOCKED). */
-typedef struct UlcnetStreamDelay {
+/* Alignment event of a hop from the caller's linear AEC. A 4-channel unit passes delay.changed and delay.solid of its
+ * front frame; a mono lane maps AecLinearView.delay_state (changed = CHANGED, solid = not UNLOCKED). */
+typedef struct UlcnetStreamEvent {
     int changed;
     int solid;
-} UlcnetStreamDelay;
+} UlcnetStreamEvent;
 
 typedef struct UlcnetStreamConfig {
-    UlcnetGrid grid;   /* ulcnet_grid_make() */
-    /* 0 or 1: one model hop per call. 2..ULCNET_MODEL_IO_MAX_FRAMES_PER_CALL: a packet stream, N hops per accelerator job. */
-    int frames_per_call;
-    /* Non-zero: a spectrum-only stream. Only the _freq entries run (the PCM entries return -1 and change nothing) and the
-     * pool holds no FFT, STFT / ISTFT or PCM scratch. 0: both entry families. */
+    UlcnetGrid grid;   /* ulcnet_grid_make(); frames_per_call in [1, ULCNET_MODEL_MAX_FRAMES_PER_CALL] */
+    /* Non-zero: a spectrum-only stream. Only the _freq entries run (the PCM entries return STREAM_ERR_CONTRACT and change
+     * nothing) and the pool holds no FFT, STFT / ISTFT or PCM scratch. 0: both entry families. */
     int freq_only;
 } UlcnetStreamConfig;
 
-/* Fixed 32-byte descriptor; init refuses a pool sized for another grid, freq_only or build. */
-typedef struct UlcnetStreamMemReq {
-    uint32_t descriptor_version;  /* ULCNET_STREAM_DESCRIPTOR_VERSION        */
-    uint32_t layout_version;      /* ULCNET_STREAM_LAYOUT_VERSION            */
-    uint32_t reserved0;           /* must be 0                                */
-    uint32_t build_flags_hash;    /* FNV-1a-32 over grid, frames_per_call, freq_only and the UlcnetPrepost hash */
-    uint32_t alignment;           /* ULCNET_STREAM_ALIGNMENT                  */
-    uint32_t reserved;            /* 0                                        */
-    uint64_t bytes;
-} UlcnetStreamMemReq;
-
 typedef struct UlcnetStream UlcnetStream;
 
-/* Exact pool size for cfg. -1 (req untouched) on NULL or an invalid grid. */
-int ulcnet_stream_get_mem_size(const UlcnetStreamConfig *cfg, UlcnetStreamMemReq *req);
+/* Exact pool size for cfg, as the descriptor init compares. -1 (desc untouched) on NULL or an invalid grid. */
+int ulcnet_stream_get_mem_size(const UlcnetStreamConfig *cfg, StreamPoolDesc *desc);
 
-/* Constructs in caller memory (16-byte aligned, >= get_mem_size() bytes), starts reset; no heap, no stdio. NULL on a bad
- * config or a misaligned / undersized pool. */
-UlcnetStream *ulcnet_stream_init(const UlcnetStreamConfig *cfg, void *pool, size_t pool_bytes);
-
-/* As ulcnet_stream_init, refusing a pool carved for another grid, frames_per_call, freq_only or layout; `expected` NULL
- * skips it. */
-UlcnetStream *ulcnet_stream_init_ex(const UlcnetStreamConfig *cfg, void *pool, size_t pool_bytes,
-                                    const UlcnetStreamMemReq *expected);
+/* Constructs in caller memory (ULCNET_STREAM_ALIGNMENT-aligned, >= desc->bytes), starts reset; no heap, no stdio. `desc` is
+ * what get_mem_size gave for this cfg, passed back unchanged and compared whole. NULL on a bad config, a NULL or different
+ * desc, or a misaligned / undersized pool. */
+UlcnetStream *ulcnet_stream_init(const UlcnetStreamConfig *cfg, void *pool, size_t pool_bytes, const StreamPoolDesc *desc);
 
 /* Back to the start: framing (when the stream has it) and UlcnetPrepost reset (generation advanced), reprime countdown
  * and the alignment-edge memory cleared. An alignment event restarts only the model. */
 void ulcnet_stream_reset(UlcnetStream *s);
 
 /* Generation of the recurrent state; 0 for NULL. */
-uint32_t ulcnet_stream_state_generation(const UlcnetStream *s);
+unsigned int ulcnet_stream_state_generation(const UlcnetStream *s);
 
-int ulcnet_stream_hop_size(const UlcnetStream *s);             /* samples per PCM hop; -1 on NULL */
-
-/* The tensor views of one open hop and the generation the accelerator's state must match. Valid only when pre_process
- * returned 1; zeroed on a reprime hop. */
+/* The tensor views of one open call and the generation the accelerator's state must match. On BYPASS (a reprime hop at
+ * N == 1) inputs and outputs are zeroed and the generation is 0; valid until post_process. */
 typedef struct UlcnetHopIO {
-    UlcnetModelIoInputs  inputs;
-    UlcnetModelIoOutputs outputs;
-    uint32_t             state_generation;
+    StreamWorkAction     action;   /* SUBMIT: run the accelerator. BYPASS: no job */
+    UlcnetPrepostInputs  inputs;
+    UlcnetPrepostOutputs outputs;
+    unsigned int         state_generation;
 } UlcnetHopIO;
 
-/* One hop in as full-scale float err_in and far_in (hop_size samples each): alignment-edge check (may restart the model), analysis,
- * pre_frame, then views (returns 1) or, on a reprime hop, io zeroed and 0. -1: contract error (a freq_only stream
- * included); ULCNET_STREAM_ERR_RANGE: an input sample out of range. */
-int ulcnet_stream_pre_process_f32(UlcnetStream *s, const float *err_in, const float *far_in,
-                                  UlcnetStreamDelay delay, UlcnetHopIO *io);
+/* N hops of full-scale float err_in and far_in (N * hop samples each, oldest first) and their N events: alignment-edge
+ * check (may restart the model), analysis hop by hop, pre_frame per frame, views. Returns 1 with io filled;
+ * STREAM_ERR_CONTRACT on NULL args, a freq_only stream, or a call before the matching post_process; STREAM_ERR_RANGE for
+ * an input sample out of range. */
+int ulcnet_stream_pre_process(UlcnetStream *s, const float *err_in, const float *far_in, const UlcnetStreamEvent *events,
+                              UlcnetHopIO *io);
 
-/* Once per pre_process. ai_rc is read only if pre_process returned 1 (STREAM_RUN_OK commits, anything else bypasses, fail
- * OPEN). pcm_out is a full hop (return 1), a reprime or alignment-event hop included (its frame is the error spectrum).
- * -1 with nothing open or NULL arguments; a freq_only stream: -1, pcm_out untouched, hop still open. */
+/* Once per pre_process. ai_rc is read only on a SUBMIT call (STREAM_RUN_OK commits, anything else bypasses, fail OPEN).
+ * pcm_out is N full hops (return 1), a bypass or alignment-event hop included (its frame is the error spectrum).
+ * STREAM_ERR_CONTRACT with nothing open or NULL arguments; a freq_only stream: pcm_out untouched, call still open. */
 int ulcnet_stream_post_process(UlcnetStream *s, int ai_rc, int16_t *pcm_out);
 
-/* N hops of full-scale float err_in and far_in (N * hop samples each), analysed hop by hop, then one job; the PCM equals N
- * one-hop calls, event hops included. Returns 1, -1 on a contract error (NULL args, a one-hop or freq_only stream, a
- * call before the matching post), or ULCNET_STREAM_ERR_RANGE. */
-int ulcnet_stream_pre_process_packet_f32(UlcnetStream *s, const float *err_in, const float *far_in,
-                                         const UlcnetStreamDelay *delay, UlcnetHopIO *io);
+/* As ulcnet_stream_pre_process() on either kind of stream, with the N hops' linear-error and raw-far spectra supplied
+ * (frame-major, N * n_bins floats per plane, the stream's scale: unnormalised rfft of a sqrt-Hann n_fft block of full-scale
+ * float audio). An edge restarts only the model; the caller's analysers and ISTFT are not restarted. */
+int ulcnet_stream_pre_process_freq(UlcnetStream *s, const float *err_re, const float *err_im, const float *far_re,
+                                   const float *far_im, const UlcnetStreamEvent *events, UlcnetHopIO *io);
 
-/* As the f32 packet entry with the N hops' spectra supplied (frame-major, N * n_bins per plane, the stream's scale), on
- * either kind of stream. */
-int ulcnet_stream_pre_process_packet_freq(UlcnetStream *s, const float *err_re, const float *err_im,
-                                          const float *far_re, const float *far_im,
-                                          const UlcnetStreamDelay *delay, UlcnetHopIO *io);
-
-/* As ulcnet_stream_pre_process_f32(), on either kind of stream, with this hop's linear-error and raw-far spectra supplied
- * (the stream's scale: unnormalised rfft of a sqrt-Hann n_fft block of full-scale float audio, n_bins floats per plane).
- * An edge restarts only the model (state, one identity hop); the caller's analysers and ISTFT are not restarted. */
-int ulcnet_stream_pre_process_freq(UlcnetStream *s, const float *err_re, const float *err_im,
-                                   const float *far_re, const float *far_im,
-                                   UlcnetStreamDelay delay, UlcnetHopIO *io);
-
-/* As ulcnet_stream_post_process(), but re / im (n_bins floats each) receive the enhanced spectrum and no ISTFT runs.
- * Returns 1, or -1 on a contract error (nothing written without a matching pre_process). */
+/* As ulcnet_stream_post_process(), but re / im (N * n_bins floats each) receive the enhanced spectra and no ISTFT runs. */
 int ulcnet_stream_post_process_freq(UlcnetStream *s, int ai_rc, float *re, float *im);
 
 #ifdef __cplusplus

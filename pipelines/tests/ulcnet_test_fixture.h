@@ -10,13 +10,14 @@
 #include <string.h>
 
 #include "ulcnet_stream.h"
+#include "ulcnet_process.h"
 
 enum { HOP_MAX = 512, BINS_MAX = 513 };
 enum { REPRIME_FRAMES = (int)ULCNET_STREAM_REPRIME_FRAMES };
 
 static const UlcnetGridSpec k_grids[] = {
-    { .sample_rate = 16000, .n_fft = 512,  .delay_depth = 8 },
-    { .sample_rate = 48000, .n_fft = 1024, .delay_depth = 8 },
+    { .sample_rate = 16000, .n_fft = 512,  .delay_depth = 8, .frames_per_call = 1 },
+    { .sample_rate = 48000, .n_fft = 1024, .delay_depth = 8, .frames_per_call = 1 },
 };
 
 static UlcnetGrid g_grid;   /* the grid under test */
@@ -34,7 +35,7 @@ static inline UlcnetGrid other_grid(void) {
     UlcnetGrid other;
     memset(&other, 0, sizeof(other));
     for (size_t i = 0; i < sizeof(k_grids) / sizeof(k_grids[0]); ++i)
-        if (k_grids[i].n_fft != g_grid.n_fft) (void)ulcnet_grid_make(&other, &k_grids[i]);
+        if (k_grids[i].n_fft != g_grid.n_fft) (void)ulcnet_grid_make(&k_grids[i], &other);
     return other;
 }
 
@@ -59,7 +60,7 @@ static inline float spec_peak(const float* re, const float* im) {
 /* ---- the graph's arithmetic, written again here (scalar, unfused like the library) ---- */
 
 /* The real mask value that scales a spectrum by `gain` (the mask acts on the power-law compressed spectrum). */
-static inline float mask_of_gain(float gain) { return powf(gain, ULCNET_MODEL_IO_COMPRESSION_EXP); }
+static inline float mask_of_gain(float gain) { return powf(gain, ULCNET_COMPRESSION_EXP); }
 
 static inline void mask_fill(float* mask_re, float* mask_im, float value) {
     for (int k = 0; k < BINS; ++k) { mask_re[k] = value; mask_im[k] = 0.0f; }
@@ -68,12 +69,12 @@ static inline void mask_fill(float* mask_re, float* mask_im, float value) {
 /* What an accepted hop is: the compressed error times the complex mask, then the inverse compression. */
 static inline void enhanced_of_mask(const float* err_re, const float* err_im, const float* mask_re, const float* mask_im,
                                     float* out_re, float* out_im) {
-    const float inverse = 1.0f / ULCNET_MODEL_IO_COMPRESSION_EXP;
+    const float inverse = 1.0f / ULCNET_COMPRESSION_EXP;
     for (int k = 0; k < BINS; ++k) {
-        const float c_re = ulcnet_model_io_signed_pow(err_re[k], ULCNET_MODEL_IO_COMPRESSION_EXP);
-        const float c_im = ulcnet_model_io_signed_pow(err_im[k], ULCNET_MODEL_IO_COMPRESSION_EXP);
-        out_re[k] = ulcnet_model_io_signed_pow(c_re * mask_re[k] - c_im * mask_im[k], inverse);
-        out_im[k] = ulcnet_model_io_signed_pow(c_re * mask_im[k] + c_im * mask_re[k], inverse);
+        const float c_re = ulcnet_signed_pow(err_re[k], ULCNET_COMPRESSION_EXP);
+        const float c_im = ulcnet_signed_pow(err_im[k], ULCNET_COMPRESSION_EXP);
+        out_re[k] = ulcnet_signed_pow(c_re * mask_re[k] - c_im * mask_im[k], inverse);
+        out_im[k] = ulcnet_signed_pow(c_re * mask_im[k] + c_im * mask_re[k], inverse);
     }
 }
 
@@ -85,14 +86,14 @@ static inline void enhanced_of_gain(const float* err_re, const float* err_im, fl
 }
 
 /* 1 when the four signal tensors are, bit for bit, the front end of these spectra. */
-static inline int tensors_are_front_end_of(const UlcnetModelIoInputs* in, const float* err_re, const float* err_im,
+static inline int tensors_are_front_end_of(const UlcnetPrepostInputs* in, const float* err_re, const float* err_im,
                                            const float* far_re, const float* far_im) {
     if (in->spectrum_bins_elements != (size_t)BINS) return 0;
     for (int k = 0; k < BINS; ++k) {
-        const float c_re = ulcnet_model_io_signed_pow(err_re[k], ULCNET_MODEL_IO_COMPRESSION_EXP);
-        const float c_im = ulcnet_model_io_signed_pow(err_im[k], ULCNET_MODEL_IO_COMPRESSION_EXP);
-        const float f_re = ulcnet_model_io_signed_pow(far_re[k], ULCNET_MODEL_IO_COMPRESSION_EXP);
-        const float f_im = ulcnet_model_io_signed_pow(far_im[k], ULCNET_MODEL_IO_COMPRESSION_EXP);
+        const float c_re = ulcnet_signed_pow(err_re[k], ULCNET_COMPRESSION_EXP);
+        const float c_im = ulcnet_signed_pow(err_im[k], ULCNET_COMPRESSION_EXP);
+        const float f_re = ulcnet_signed_pow(far_re[k], ULCNET_COMPRESSION_EXP);
+        const float f_im = ulcnet_signed_pow(far_im[k], ULCNET_COMPRESSION_EXP);
         const float norm = hypotf(c_re, c_im);
         const float want[4] = { sqrtf(c_re * c_re + c_im * c_im + 1e-12f), sqrtf(f_re * f_re + f_im * f_im + 1e-12f),
                                 norm > 0.0f ? c_re / norm : 1.0f, norm > 0.0f ? c_im / norm : 0.0f };
@@ -166,7 +167,7 @@ typedef struct UlcTestRig {
  * refuses. */
 static inline size_t ulc_rig_stream_bytes(const UlcnetGrid* grid) {
     UlcnetStreamConfig cfg;
-    UlcnetStreamMemReq req;
+    StreamPoolDesc req;
     if (!grid) return 0;
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = *grid;
@@ -177,14 +178,14 @@ static inline size_t ulc_rig_stream_bytes(const UlcnetGrid* grid) {
 /* Builds the stream in `mem` (16-byte aligned, ulc_rig_stream_bytes() bytes) with the stale-pool gate; no model. */
 static inline int ulc_rig_init(UlcTestRig* r, void* mem, size_t bytes, const UlcnetGrid* grid) {
     UlcnetStreamConfig cfg;
-    UlcnetStreamMemReq req;
+    StreamPoolDesc req;
     memset(r, 0, sizeof(*r));
     if (!grid) return -1;
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = *grid;
     cfg.freq_only = 1;
     if (ulcnet_stream_get_mem_size(&cfg, &req) != 0) return -1;
-    r->stream = ulcnet_stream_init_ex(&cfg, mem, bytes, &req);
+    r->stream = ulcnet_stream_init(&cfg, mem, bytes, &req);
     return r->stream ? 0 : -1;
 }
 
@@ -194,7 +195,7 @@ static inline int ulc_rig_set_model(UlcTestRig* r, const UlcnetGrid* grid, const
     if (!r) return -1;
     if (model && model->io_descriptor &&
         (ulcnet_model_io_descriptor_validate(grid, model->io_descriptor) != 0 ||
-         ulcnet_model_io_descriptor_frames(model->io_descriptor) != 1))
+         model->io_descriptor->frames_per_call != 1))
         return -1;
     if (model) r->model = *model;
     else memset(&r->model, 0, sizeof(r->model));
@@ -213,13 +214,13 @@ static inline void ulc_rig_reset(UlcTestRig* r) {
  * refuses. Counted as broken: a generation step that is not one edge, a frame whose generation is not the stream's,
  * state views, a mask staging that is not NaN-filled, tensors that are not the front end of these spectra. */
 static inline int ulc_rig_begin(UlcTestRig* r, const float* err_re, const float* err_im, const float* far_re,
-                                const float* far_im, UlcnetStreamDelay delay) {
+                                const float* far_im, UlcnetStreamEvent delay) {
     uint32_t before, after;
     int pre;
     if (!r) return -1;
     before = ulcnet_stream_state_generation(r->stream);
-    pre = ulcnet_stream_pre_process_freq(r->stream, err_re, err_im, far_re, far_im, delay, &r->io);
-    if (pre < 0) return -1;
+    pre = ulcnet_stream_pre_process_freq(r->stream, err_re, err_im, far_re, far_im, &delay, &r->io);
+    if (pre != 1) return -1;
     after = ulcnet_stream_state_generation(r->stream);
     if (after != before) {
         if (after != before + 1u) r->broken++;
@@ -228,9 +229,9 @@ static inline int ulc_rig_begin(UlcTestRig* r, const float* err_re, const float*
     }
     r->err_re = err_re; r->err_im = err_im; r->far_re = far_re; r->far_im = far_im;
     r->begun = 1;
-    r->frame = pre == 1;
+    r->frame = r->io.action == STREAM_WORK_SUBMIT;
     r->ai_rc = STREAM_RUN_NOT_STARTED;
-    if (pre == 1) {
+    if (r->frame) {
         int nan_filled = r->io.outputs.output != NULL && r->io.outputs.spectrum_ri_elements == 2u * (size_t)BINS;
         for (int k = 0; nan_filled && k < 2 * BINS; ++k) nan_filled = isnan(r->io.outputs.output[k]);
         if (r->io.state_generation != after || r->io.inputs.h_gru != NULL || r->io.outputs.h_gru_out != NULL ||

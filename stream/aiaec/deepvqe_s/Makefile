@@ -1,151 +1,36 @@
-CC  ?= cc
-CXX ?= c++
-AR  ?= ar
-RANLIB ?= ranlib
-CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
-# EXTRA_CFLAGS is the supported hook for a caller's own flags (e.g. a cross-compile -arch/--target):
-# it reaches both this directory's own compiles and the audiolib sub-make below (as that
-# Makefile's own EXTRA_CFLAGS), same convention as pipelines/Makefile's FWD. Plain CFLAGS is never
-# forwarded to the sub-make -- audiolib's Makefile treats a command-line CFLAGS override as fatal
-# (it would silently drop that Makefile's own FP-contraction policy and NE10 defines), and this
-# directory's own CFLAGS carries -I paths meaningless there.
-EXTRA_CFLAGS ?=
-# Same floating-point/include invariants as AIAEC/Makefile.
-override CFLAGS += -ffp-contract=off -fno-math-errno -I. -I../../../lib/aiaec/deepvqe_s -I../../common $(EXTRA_CFLAGS)
-LDFLAGS ?=
-SIMD ?= 1
-override SIMD := $(strip $(SIMD))
-BACKEND ?= ne10
-ifneq ($(BACKEND),ne10)
-$(error BACKEND must be ne10 (got '$(BACKEND)'): ne10 is the only FFT backend)
-endif
+# DeepVQE-S stream archive: lib/aiaec/deepvqe_s (grid, model_io, process, prepost) and the stream, one archive.
+# `make test` runs the tests below against that archive.
+STREAM_ROOT := ../..
+LIB_NAME := libdeepvqe_stream.a
+LIB_DIR := ../../../lib/aiaec/deepvqe_s
+SOURCES := $(LIB_DIR)/deepvqe_grid.c $(LIB_DIR)/deepvqe_model_io.c $(LIB_DIR)/deepvqe_process.c \
+	$(LIB_DIR)/deepvqe_prepost.c deepvqe_stream.c
+HEADERS := $(wildcard $(LIB_DIR)/*.h) deepvqe_stream.h $(STREAM_ROOT)/common/stream_mem.h $(STREAM_ROOT)/common/stream_run.h
+STREAM_INCLUDES := -I$(LIB_DIR) -I$(STREAM_ROOT)/common
 
-include ../../../lib/deps.mk
+include $(STREAM_ROOT)/common/stream.mk
 
-WERROR ?= 0
-ifeq ($(WERROR),1)
-override CFLAGS += -Werror
-endif
+.PHONY: test test-lifecycle test-freq-only verify-vs-sample
 
-# RESOLVE_COMMON_LIB (from lib/deps.mk) resolves COMMON_LIB via a sub-make forwarding
-# BACKEND/SIMD/TOOLCHAIN_FWD and validates it -- a cross-compile (different CC/CXX, or
-# EXTRA_CFLAGS carrying e.g. -arch arm64e) must build a COMMON_LIB for the SAME target, not
-# silently fall back to the host default and fail to link only once an external consumer tries to
-# use it. Skipped outright (not just the validation) for a plain `make clean` -- see
-# RESOLVE_COMMON_LIB's own comment.
-$(eval $(call RESOLVE_COMMON_LIB))
-override CFLAGS += -I$(COMMON_DIR)/include -I$(COMMON_DIR)
+TEST_DEPS := $(LIB) $(COMMON_LIB) $(COMMON_HEADERS) $(STREAM_ROOT)/common/tests/stream_test.h
 
-$(eval $(call CHECK_01,SIMD))
+# $(1): the test's source name.
+define BUILD_RUN
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -I$(STREAM_ROOT)/common/tests tests/$(1).c $(TEST_LIBS) $(LDFLAGS) -lm -o "$(OBJ_DIR)/$(1)"
+	"$(OBJ_DIR)/$(1)" $(2)
+endef
 
-SIMD_CPPFLAGS :=
-ifeq ($(SIMD),0)
-SIMD_CPPFLAGS += -DSIMD_KERNELS_FORCE_SCALAR
-endif
+# The call lifecycle: pool gates, status table, range refusal, all-or-none output, state generation.
+test-lifecycle: $(TEST_DEPS) tests/lifecycle.c | _cfg_guard
+	$(call BUILD_RUN,lifecycle)
 
-BUILD_DIR := build
-override CC_TARGET_SIG := $(TARGET_ABI_SIGNATURE)
-CFG_SIG_PAYLOAD := CC_TARGET_SIG=$(CC_TARGET_SIG) CC=$(CC) AR=$(AR) CFLAGS=$(CFLAGS) LDFLAGS=$(LDFLAGS) SIMD=$(SIMD) SIMD_CPPFLAGS=$(SIMD_CPPFLAGS) BACKEND=$(BACKEND) WERROR=$(WERROR) COMMON_LIB=$(COMMON_LIB)
-CFG_SIG := $(shell printf '%s' "$(CFG_SIG_PAYLOAD)" | cksum | cut -d' ' -f1)
-OBJ_DIR := $(BUILD_DIR)/simd$(SIMD)-$(CFG_SIG)
+# The spectrum-only stream against a full one, in an exact pool between canaries.
+test-freq-only: $(TEST_DEPS) tests/freq_only.c | _cfg_guard
+	$(call BUILD_RUN,freq_only)
 
-# The only DeepVQE-S PCM stream ABI (frames_per_call 1..64, AC_OLA_ACCUMULATE); every caller in
-# this tree (aiaec.c's catalog dispatch, the board sample) uses it.
-CORE_SOURCES := ../../../lib/aiaec/deepvqe_s/deepvqe_process.c \
-	../../../lib/aiaec/deepvqe_s/deepvqe_prepost.c
-CORE_HEADERS := ../../../lib/aiaec/deepvqe_s/deepvqe_process.h \
-	../../../lib/aiaec/deepvqe_s/deepvqe_prepost.h
+# The stream against an independent re-implementation of the board sample's loop; the second run shifts one frame.
+verify-vs-sample: $(TEST_DEPS) tests/verify_vs_sample.c | _cfg_guard
+	$(call BUILD_RUN,verify_vs_sample)
+	"$(OBJ_DIR)/verify_vs_sample" --inject-shift
 
-STREAM_SOURCES := deepvqe_stream.c
-STREAM_HEADERS := deepvqe_stream.h ../../common/stream_mem.h ../../common/stream_run.h
-
-LIB := $(OBJ_DIR)/libdeepvqe_stream.a
-LIB_OBJECTS := $(OBJ_DIR)/deepvqe_process.o $(OBJ_DIR)/deepvqe_prepost.o $(OBJ_DIR)/deepvqe_stream.o
-VPATH := ../../../lib/aiaec/deepvqe_s
-
-SMOKE_BIN := $(OBJ_DIR)/smoke_deepvqe_stream
-SMOKE_SOURCES := tests/smoke_deepvqe_stream.c $(CORE_SOURCES) deepvqe_stream.c
-
-# The spectrum-only stream (cfg.freq_only) against a full one, in an exact pool between canaries.
-FREQ_ONLY_BIN := $(OBJ_DIR)/freq_only
-FREQ_ONLY_SOURCES := tests/freq_only.c $(CORE_SOURCES) deepvqe_stream.c
-
-.PHONY: all lib print-lib-path print-cflags print-sources test smoke verify-vs-sample test-freq-only test-lifecycle \
-	audit-no-stdio clean _cfg_guard
-
-all: lib
-
-lib: $(LIB)
-
-print-lib-path:
-	@echo "$(abspath $(LIB))"
-
-print-cflags:
-	@printf '%s\n' "$(CFLAGS) $(SIMD_CPPFLAGS)"
-
-print-sources:
-	@printf '%s\n' "$(CORE_SOURCES) $(STREAM_SOURCES)"
-
-$(LIB): $(LIB_OBJECTS)
-	rm -f "$@" && $(AR) rcs "$@" $(LIB_OBJECTS)
-
-_cfg_guard:
-	$(CFG_GUARD_RECIPE)
-
-$(OBJ_DIR)/%.o: %.c $(CORE_HEADERS) $(STREAM_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -MMD -MP -c -o "$@" "$<"
-
--include $(LIB_OBJECTS:.o=.d)
-
-COMMON_HEADERS := $(wildcard $(COMMON_DIR)/include/*.h $(COMMON_DIR)/utility/*.h)
-
-$(SMOKE_BIN): $(SMOKE_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(SMOKE_SOURCES) "$(COMMON_LIB)" \
-		$(LDFLAGS) -lm -o "$@"
-
-smoke: $(SMOKE_BIN)
-	"$(SMOKE_BIN)"
-
-$(FREQ_ONLY_BIN): $(FREQ_ONLY_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(FREQ_ONLY_SOURCES) "$(COMMON_LIB)" \
-		$(LDFLAGS) -lm -o "$@"
-
-test-freq-only: $(FREQ_ONLY_BIN)
-	"$(FREQ_ONLY_BIN)"
-
-# The per-call lifecycle (guards, failure table, range refusal, all-or-none output) through the stream's public entries.
-LIFECYCLE_BIN := $(OBJ_DIR)/lifecycle
-LIFECYCLE_SOURCES := tests/lifecycle.c $(CORE_SOURCES) deepvqe_stream.c
-
-$(LIFECYCLE_BIN): $(LIFECYCLE_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(LIFECYCLE_SOURCES) "$(COMMON_LIB)" \
-		$(LDFLAGS) -lm -o "$@"
-
-test-lifecycle: $(LIFECYCLE_BIN)
-	"$(LIFECYCLE_BIN)"
-
-test: smoke verify-vs-sample test-freq-only test-lifecycle
-
-# audit-no-stdio: $(LIB) has no undefined stdio reference; recipe in lib/deps.mk.
-audit-no-stdio: $(LIB)
-	$(AUDIT_NO_STDIO_RECIPE)
-
-VERIFY_VS_SAMPLE_BIN := $(OBJ_DIR)/verify_vs_sample
-VERIFY_VS_SAMPLE_SOURCES := tests/verify_vs_sample.c $(CORE_SOURCES) deepvqe_stream.c
-
-$(VERIFY_VS_SAMPLE_BIN): $(VERIFY_VS_SAMPLE_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(VERIFY_VS_SAMPLE_SOURCES) "$(COMMON_LIB)" \
-		$(LDFLAGS) -lm -o "$@"
-
-# verify_vs_sample.c compares an independent hand-rolled re-implementation of deepvqe_stream.c's
-# own per-hop lifecycle (its own driver A, built directly against the CORE_SOURCES lib, not the
-# archive) against deepvqe_stream.c itself (driver B, same CORE_SOURCES, its own object compiled
-# straight into this binary -- see verify_vs_sample.c's own top comment), and (in --ola-matters
-# mode) a third, separate driver pair to prove the OLA-mode choice is itself load-bearing.
-verify-vs-sample: $(VERIFY_VS_SAMPLE_BIN)
-	"$(VERIFY_VS_SAMPLE_BIN)" && \
-	"$(VERIFY_VS_SAMPLE_BIN)" --inject-shift && \
-	"$(VERIFY_VS_SAMPLE_BIN)" --ola-matters
-
-clean:
-	rm -rf "$(BUILD_DIR)"
+test: verify-vs-sample test-freq-only test-lifecycle

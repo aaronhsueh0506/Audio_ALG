@@ -2,7 +2,7 @@
  * and against a plain statement of the contract, on random values and on
  * every special value (NaN, signed zero, infinity, subnormal, extremes). The
  * kernels are static, so this file includes their translation units.
- * KERNEL_TEST_ULCNET selects ulcnet_model_io.c, KERNEL_TEST_DEEPVQE selects
+ * KERNEL_TEST_ULCNET selects ulcnet_process.c and ulcnet_prepost.c, KERNEL_TEST_DEEPVQE selects
  * deepvqe_prepost.c. The grid is the argument grid=<sample rate>,<n_fft>. */
 /* posix_memalign is declared only with this under -std=c11 on glibc. */
 #define _POSIX_C_SOURCE 200112L
@@ -15,7 +15,8 @@
 #include "utility/simd_test_mode.h"
 
 #if defined(KERNEL_TEST_ULCNET)
-#include "ulcnet_model_io.c"
+#include "ulcnet_process.c"
+#include "ulcnet_prepost.c"
 #elif defined(KERNEL_TEST_DEEPVQE)
 #include "deepvqe_prepost.c"
 #else
@@ -94,43 +95,28 @@ static const float kScales[] = { 1.0f, 1e-3f, 1e3f, 1.0f, 1.0f, 1.0f };
 
 /* A state over the grid under test with the application's four recurrent buffers
  * registered: the window checks below need real windows. */
-static UlcnetModelIoState* make_state(void)
+static UlcnetPrepost* make_state(void)
 {
     const UlcnetGridSpec spec = {
-        .sample_rate = g_sample_rate, .n_fft = g_n_fft, .delay_depth = STATE_DEPTH };
+        .sample_rate = g_sample_rate, .n_fft = g_n_fft, .delay_depth = STATE_DEPTH, .frames_per_call = 1 };
     const size_t kv = (size_t)STATE_CHANNELS * STATE_DEPTH * (size_t)STATE_TA_BINS(g_bins);
     const size_t logit = (size_t)STATE_CHANNELS * STATE_SCORE_FRAMES * STATE_DEPTH;
     const size_t gru = (size_t)STATE_GRU_ROWS * STATE_GRU_HIDDEN;
-    UlcnetModelIoStateBuffers buffers;
-    UlcnetModelIoDescriptor d;
-    UlcnetModelIoMemReq req;
+    UlcnetPrepostConfig cfg;
     UlcnetGrid grid;
+    size_t bytes;
     void* pool;
-    if (ulcnet_grid_make(&grid, &spec) != ULCNET_GRID_OK) return NULL;
-    if (ulcnet_model_io_descriptor_default(&grid, &d) != 0) return NULL;
-    if (ulcnet_model_io_get_mem_requirements(&d, &req) != 0) return NULL;
-    if (posix_memalign(&pool, req.alignment, req.bytes) != 0) return NULL;
-    buffers = (UlcnetModelIoStateBuffers){
-        .key_history = (float*)malloc(kv * sizeof(float)), .key_history_elements = kv,
-        .value_history = (float*)malloc(kv * sizeof(float)), .value_history_elements = kv,
-        .logit_history = (float*)malloc(logit * sizeof(float)), .logit_history_elements = logit,
-        .h_gru = (float*)malloc(gru * sizeof(float)), .gru_hidden_elements = gru,
-    };
-    if (!buffers.key_history || !buffers.value_history || !buffers.logit_history ||
-        !buffers.h_gru) return NULL;
-    return ulcnet_model_io_init(pool, req.bytes, &d, &buffers);
+    if (ulcnet_grid_make(&spec, &grid) != ULCNET_GRID_OK) return NULL;
+    if (ulcnet_prepost_config_defaults(&cfg, &grid) != 0) return NULL;
+    cfg.key_history = (float*)malloc(kv * sizeof(float)); cfg.key_history_elements = kv;
+    cfg.value_history = (float*)malloc(kv * sizeof(float)); cfg.value_history_elements = kv;
+    cfg.logit_history = (float*)malloc(logit * sizeof(float)); cfg.logit_history_elements = logit;
+    cfg.h_gru = (float*)malloc(gru * sizeof(float)); cfg.h_gru_elements = gru;
+    if (!cfg.key_history || !cfg.value_history || !cfg.logit_history || !cfg.h_gru) return NULL;
+    bytes = ulcnet_prepost_get_mem_size(&cfg);
+    if (bytes == 0 || posix_memalign(&pool, ULCNET_PREPOST_ALIGNMENT, bytes) != 0) return NULL;
+    return ulcnet_prepost_init(&cfg, pool, bytes);
 }
-
-#if SK_HAVE_NEON
-static int same_features(const UlcnetModelIoState* a, const UlcnetModelIoState* b)
-{
-    return same_bits(a->error_mag, b->error_mag, BINS) &&
-           same_bits(a->far_mag, b->far_mag, BINS) &&
-           same_bits(a->error_cos, b->error_cos, BINS) &&
-           same_bits(a->error_sin, b->error_sin, BINS) &&
-           same_bits(a->error_ri, b->error_ri, 2 * BINS);
-}
-#endif
 
 /* The contract, per bin, with the same libm calls. */
 static void ref_front_end(const float* er, const float* ei, const float* fr,
@@ -155,16 +141,20 @@ static void ref_front_end(const float* er, const float* ei, const float* fr,
 
 static int test_ulcnet_kernels(void)
 {
-    UlcnetModelIoState* a = make_state();
-    UlcnetModelIoState* b = make_state();
-    UlcnetModelIoState* c = make_state();
+    UlcnetPrepost* a = make_state();
     static float er[BINS_MAX], ei[BINS_MAX], fr[BINS_MAX], fi[BINS_MAX];
     static float w_mag[BINS_MAX], w_far[BINS_MAX], w_cos[BINS_MAX], w_sin[BINS_MAX],
         w_ri[2 * BINS_MAX];
+    static float b_mag[BINS_MAX], b_far[BINS_MAX], b_cos[BINS_MAX], b_sin[BINS_MAX],
+        b_ri[2 * BINS_MAX];
     static float enh_a[2][BINS_MAX], enh_b[2][BINS_MAX], enh_c[2][BINS_MAX];
-    UlcnetModelIoInputs in;
-    UlcnetModelIoOutputs out;
-    CHECK(a && b && c, "state allocation");
+#if SK_HAVE_NEON
+    static float c_mag[BINS_MAX], c_far[BINS_MAX], c_cos[BINS_MAX], c_sin[BINS_MAX],
+        c_ri[2 * BINS_MAX], c_stage[2 * BINS_MAX];
+#endif
+    UlcnetPrepostInputs in;
+    UlcnetPrepostOutputs out;
+    CHECK(a, "state allocation");
 
     for (int round = 0; round < 60; ++round) {
         int k = round % KCASES;
@@ -178,8 +168,8 @@ static int test_ulcnet_kernels(void)
         }
 
         ref_front_end(er, ei, fr, fi, w_mag, w_far, w_cos, w_sin, w_ri);
-        CHECK(ulcnet_model_io_pre_frame(a, 0, er, ei, fr, fi, 0) == 0 &&
-              ulcnet_model_io_views(a, &in, &out) == 0,
+        CHECK(ulcnet_prepost_pre_frame(a, 0, er, ei, fr, fi, 0) == 0 &&
+              ulcnet_prepost_views(a, &in, &out) == 0,
               "pre_frame + views");
         CHECK(same_bits(a->error_mag, w_mag, BINS) &&
               same_bits(a->far_mag, w_far, BINS) &&
@@ -187,31 +177,26 @@ static int test_ulcnet_kernels(void)
               same_bits(a->error_sin, w_sin, BINS) &&
               same_bits(a->error_ri, w_ri, 2 * BINS),
               "pre_frame equals the plain contract");
-        {
-            const FramePlanes planes_b = frame_planes(b, 0u);
-            front_end_scalar(b, &planes_b, er, ei, fr, fi);
-        }
-        CHECK(same_bits(b->error_mag, w_mag, BINS) &&
-              same_bits(b->far_mag, w_far, BINS) &&
-              same_bits(b->error_cos, w_cos, BINS) &&
-              same_bits(b->error_sin, w_sin, BINS) &&
-              same_bits(b->error_ri, w_ri, 2 * BINS),
+        front_end_scalar(BINS, er, ei, fr, fi, b_mag, b_far, b_cos, b_sin, b_ri);
+        CHECK(same_bits(b_mag, w_mag, BINS) &&
+              same_bits(b_far, w_far, BINS) &&
+              same_bits(b_cos, w_cos, BINS) &&
+              same_bits(b_sin, w_sin, BINS) &&
+              same_bits(b_ri, w_ri, 2 * BINS),
               "front end scalar twin equals the plain contract");
 #if SK_HAVE_NEON
-        {
-            const FramePlanes planes_c = frame_planes(c, 0u);
-            front_end_neon(c, &planes_c, er, ei, fr, fi);
-        }
-        CHECK(same_features(c, b), "front end NEON kernel equals its scalar twin");
+        front_end_neon(BINS, er, ei, fr, fi, c_mag, c_far, c_cos, c_sin, c_ri, c_stage);
+        CHECK(same_bits(c_mag, b_mag, BINS) && same_bits(c_far, b_far, BINS) &&
+              same_bits(c_cos, b_cos, BINS) && same_bits(c_sin, b_sin, BINS) &&
+              same_bits(c_ri, b_ri, 2 * BINS),
+              "front end NEON kernel equals its scalar twin");
 #endif
 
         /* back end: mask from the graph (any values), compressed error kept */
         fill(a->output, 2 * BINS, 1.0f, kRates[k]);
         fill(a->error_ri, 2 * BINS, 1.0f, kRates[k]);
-        memcpy(b->output, a->output, 2 * BINS * sizeof(float));
-        memcpy(b->error_ri, a->error_ri, 2 * BINS * sizeof(float));
-        back_end_scalar(b, 0u, enh_b[0], enh_b[1]);
-        back_end(a, 0u, enh_a[0], enh_a[1]);
+        back_end_scalar(BINS, a->error_ri, a->output, a->output + BINS, enh_b[0], enh_b[1]);
+        ulcnet_back_end(BINS, a->error_ri, a->output, a->output + BINS, enh_a[0], enh_a[1]);
         CHECK(same_bits(enh_a[0], enh_b[0], BINS) && same_bits(enh_a[1], enh_b[1], BINS),
               "back end equals its scalar twin");
         for (int i = 0; i < BINS; ++i) {
@@ -225,7 +210,7 @@ static int test_ulcnet_kernels(void)
         CHECK(same_bits(enh_c[0], enh_b[0], BINS) && same_bits(enh_c[1], enh_b[1], BINS),
               "back end scalar twin equals the plain contract");
 #if SK_HAVE_NEON
-        back_end_neon(a, 0u, enh_a[0], enh_a[1]);
+        back_end_neon(BINS, a->error_ri, a->output, a->output + BINS, enh_a[0], enh_a[1]);
         CHECK(same_bits(enh_a[0], enh_b[0], BINS) && same_bits(enh_a[1], enh_b[1], BINS),
               "back end NEON kernel equals its scalar twin");
 #endif
@@ -233,11 +218,11 @@ static int test_ulcnet_kernels(void)
     return 1;
 }
 
-/* frame_is_finite reads the mask and the whole of every registered window: a
+/* validate_run reads the mask and the whole of every registered window: a
  * non-finite value in any slot, the oldest and the dropped one included, is seen. */
 static int test_ulcnet_frame_finite(void)
 {
-    UlcnetModelIoState* s = make_state();
+    UlcnetPrepost* s = make_state();
     const size_t channels = STATE_CHANNELS;
     const size_t ta_bins = (size_t)STATE_TA_BINS(g_bins);
     float bad = INFINITY;
@@ -253,30 +238,30 @@ static int test_ulcnet_frame_finite(void)
     newest_logit = logit_stride - depth;
     CHECK(key_stride == (size_t)STATE_DEPTH * ta_bins && depth == (size_t)STATE_DEPTH,
           "registered element counts follow the table");
-    fill(s->output, s->spectrum_ri_elements, 1.0f, 0);
-    fill(s->h_gru, s->gru_hidden_elements, 1.0f, 0);
+    fill(s->output, ulcnet_prepost_spectrum_ri_elements(&s->grid), 1.0f, 0);
+    fill(s->h_gru, s->h_gru_elements, 1.0f, 0);
     fill(s->key_history, s->key_history_elements, 1.0f, 0);
     fill(s->value_history, s->value_history_elements, 1.0f, 0);
     fill(s->logit_history, s->logit_history_elements, 1.0f, 0);
-    CHECK(frame_is_finite(s) == 1, "a finite frame is accepted");
+    CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_OK, "a finite frame is accepted");
     for (size_t ch = 0; ch < channels; ch += 5) {
         for (size_t t = 0; t < ta_bins; t += 7) {
             float* slot = &s->key_history[ch * key_stride + t];
             float keep = *slot;
             *slot = bad;
-            CHECK(frame_is_finite(s) == 0, "a non-finite newest key is refused");
+            CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_ERR_NONFINITE, "a non-finite newest key is refused");
             *slot = keep;
             slot = &s->value_history[ch * key_stride + t];
             keep = *slot;
             *slot = NAN;
-            CHECK(frame_is_finite(s) == 0, "a non-finite newest value is refused");
+            CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_ERR_NONFINITE, "a non-finite newest value is refused");
             *slot = keep;
         }
         for (size_t d = 0; d < depth; ++d) {
             float* slot = &s->logit_history[ch * logit_stride + newest_logit + d];
             float keep = *slot;
             *slot = -bad;
-            CHECK(frame_is_finite(s) == 0, "a non-finite newest logit is refused");
+            CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_ERR_NONFINITE, "a non-finite newest logit is refused");
             *slot = keep;
         }
         /* an older frame is read as well */
@@ -288,22 +273,22 @@ static int test_ulcnet_frame_finite(void)
             float keep_key = *old_key, keep_oldest = *oldest_key;
             float keep_value = *old_value, keep_logit = *old_logit;
             *old_key = NAN;
-            CHECK(frame_is_finite(s) == 0, "a non-finite older key slot is refused");
+            CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_ERR_NONFINITE, "a non-finite older key slot is refused");
             *old_key = keep_key;
             *oldest_key = NAN;
-            CHECK(frame_is_finite(s) == 0, "a non-finite oldest key slot is refused");
+            CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_ERR_NONFINITE, "a non-finite oldest key slot is refused");
             *oldest_key = keep_oldest;
             *old_value = INFINITY;
-            CHECK(frame_is_finite(s) == 0, "a non-finite oldest value slot is refused");
+            CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_ERR_NONFINITE, "a non-finite oldest value slot is refused");
             *old_value = keep_value;
             *old_logit = NAN;
-            CHECK(frame_is_finite(s) == 0, "a non-finite older logit frame is refused");
+            CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_ERR_NONFINITE, "a non-finite older logit frame is refused");
             *old_logit = keep_logit;
         }
-        CHECK(frame_is_finite(s) == 1, "a restored window is accepted again");
+        CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_OK, "a restored window is accepted again");
     }
-    s->h_gru[s->gru_hidden_elements - 1] = NAN;
-    CHECK(frame_is_finite(s) == 0, "a non-finite hidden state is refused");
+    s->h_gru[s->h_gru_elements - 1] = NAN;
+    CHECK(ulcnet_prepost_validate_run(s) == ULCNET_PREPOST_ERR_NONFINITE, "a non-finite hidden state is refused");
     return 1;
 }
 #endif
@@ -317,7 +302,7 @@ static int test_deepvqe_kernels(void)
         int k = round % KCASES;
         fill(re, BINS, kScales[k], kRates[k]);
         fill(im, BINS, kScales[k], kRates[k]);
-        compress_planar(re, im, got, got + BINS, BINS);
+        deepvqe_compress_planar(re, im, got, got + BINS, BINS);
         for (int i = 0; i < BINS; ++i) {
             float a = re[i] * re[i], b = im[i] * im[i];
             float scale = powf(sqrtf(a + b + 1e-12f), exponent);
@@ -344,17 +329,12 @@ static int pin_eq(const char* what, unsigned long long got, unsigned long long w
 static int test_abi_pins(void)
 {
 #if defined(KERNEL_TEST_ULCNET)
-    CHECK(PIN(sizeof(UlcnetModelIoDescriptor), 52), "UlcnetModelIoDescriptor must stay 52 bytes");
-    CHECK(PIN(ULCNET_MODEL_IO_ALIGNMENT, 16) && PIN(ck_align16_size(1u), ULCNET_MODEL_IO_ALIGNMENT),
-          "ULCNET_MODEL_IO_ALIGNMENT must be the shared 16-byte carve alignment (ck_align16_size)");
+    CHECK(PIN(sizeof(UlcnetModelIoDescriptor), 48), "UlcnetModelIoDescriptor must stay 48 bytes");
+    CHECK(PIN(ULCNET_PREPOST_ALIGNMENT, 16) && PIN(ck_align16_size(1u), ULCNET_PREPOST_ALIGNMENT),
+          "ULCNET_PREPOST_ALIGNMENT must be the shared 16-byte carve alignment (ck_align16_size)");
 #else
-    CHECK(PIN(sizeof(DeepVqePrepostMemReq), 32), "DeepVqePrepostMemReq must stay 32 bytes");
     CHECK(PIN(DEEPVQE_PREPOST_ALIGNMENT, 16) && PIN(ck_align16_size(1u), DEEPVQE_PREPOST_ALIGNMENT),
           "DEEPVQE_PREPOST_ALIGNMENT must be the shared 16-byte carve alignment (ck_align16_size)");
-    CHECK(PIN(sizeof(dv_state_names) / sizeof(dv_state_names[0]), DEEPVQE_STATE_COUNT),
-          "dv_state_names must name every DeepVqeStateId");
-    CHECK(PIN(sizeof(dv_state_names_out) / sizeof(dv_state_names_out[0]), DEEPVQE_STATE_COUNT),
-          "dv_state_names_out must name every DeepVqeStateId");
 #endif
     return 1;
 }

@@ -20,13 +20,13 @@ typedef struct UlLife {
 } UlLife;
 
 static inline int ul_life_init(UlLife *l, UlcnetPrepost *p) {
-    const UlcnetModelIoDescriptor *d = ulcnet_prepost_descriptor(p);
+    const UlcnetGrid *g = ulcnet_prepost_grid(p);
     size_t plane;
     memset(l, 0, sizeof *l);
-    if (!d) return -1;
+    if (!g) return -1;
     l->p = p;
-    l->frames = ulcnet_model_io_descriptor_frames(d);
-    l->bins = (size_t)d->spectrum_bins;
+    l->frames = g->frames_per_call;
+    l->bins = (size_t)g->n_bins;
     plane = (size_t)l->frames * l->bins;
     l->err_re = (float *)calloc(plane, sizeof(float));
     l->err_im = (float *)calloc(plane, sizeof(float));
@@ -56,7 +56,7 @@ static inline int ul_life_pre(UlLife *l, const float *er, const float *ei, const
     return 1;
 }
 
-static inline int ul_life_views(UlLife *l, UlcnetModelIoInputs *in, UlcnetModelIoOutputs *out) {
+static inline int ul_life_views(UlLife *l, UlcnetPrepostInputs *in, UlcnetPrepostOutputs *out) {
     return ulcnet_prepost_views(l->p, in, out);
 }
 

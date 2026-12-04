@@ -13,7 +13,7 @@
 #include <string.h>
 
 #include "aiaec.h"
-#include "aiaec_front.h"
+#include "aiaec_front_internal.h"
 #include "scene.h"
 
 static int g_fail;
@@ -59,7 +59,7 @@ static void run_pass(const Scene *sc, int n, Pass *p) {
     AiaecCtx *ctx = NULL;
     AiaecFront *front;
     void *bpool = NULL, *fpool = NULL;
-    size_t fbytes;
+    StreamMemReq freq;
     int err = 0, b, k, had_hop = 0, prev_solid = 0;
 
     memset(p, 0, sizeof(*p));
@@ -69,9 +69,9 @@ static void run_pass(const Scene *sc, int n, Pass *p) {
     err = aiaec_init(&cfg, bpool, (size_t)req.bytes, &ctx);
     CHECK(err == AIAEC_OK && ctx != NULL, "N=%d block init err=%d", n, err);
 
-    fbytes = aiaec_front_get_mem_size(&cfg);
-    if (posix_memalign(&fpool, AIAEC_FRONT_ALIGNMENT, fbytes) != 0) abort();
-    front = aiaec_front_init(fpool, fbytes, &cfg, &err);
+    CHECK(aiaec_front_get_mem_size(&cfg, &freq) == AIAEC_OK, "N=%d front size", n);
+    if (posix_memalign(&fpool, AIAEC_FRONT_ALIGNMENT, (size_t)freq.bytes) != 0) abort();
+    err = aiaec_front_init(&cfg, fpool, (size_t)freq.bytes, &front);
     CHECK(front != NULL, "N=%d front init err=%d", n, err);
     if (!ctx || !front) return;
 
@@ -165,16 +165,16 @@ int main(void) {
     }
 
     {
-        const int codes[] = { AIAEC_OK, AIAEC_ERR_GRID, AIAEC_ERR_INPUT_SIZE, AIAEC_FRONT_ERR_DELAY, AIAEC_FRONT_ERR_AEC, -999 };
-        const char *texts[6];
+        const int codes[] = { AIAEC_OK, AIAEC_ERR_GRID, AIAEC_ERR_INPUT_SIZE, AIAEC_FRONT_ERR_AEC, -999 };
+        const char *texts[5];
         int a, b;
-        for (a = 0; a < 6; ++a) {
+        for (a = 0; a < 5; ++a) {
             texts[a] = aiaec_front_status_text(codes[a]);
             CHECK(texts[a] && texts[a][0], "status text for %d is empty", codes[a]);
             for (b = 0; b < a; ++b) CHECK(strcmp(texts[a], texts[b]) != 0, "status %d and %d share the text '%s'", codes[a], codes[b], texts[a]);
         }
         CHECK(strcmp(texts[2], aiaec_status_text(AIAEC_ERR_INPUT_SIZE)) == 0, "a core status is not delegated to aiaec_status_text()");
-        CHECK(strcmp(texts[5], aiaec_status_text(-999)) == 0, "an unknown status is not delegated to aiaec_status_text()");
+        CHECK(strcmp(texts[4], aiaec_status_text(-999)) == 0, "an unknown status is not delegated to aiaec_status_text()");
     }
 
     scene_free(&sc);

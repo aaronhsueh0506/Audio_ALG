@@ -23,7 +23,7 @@
  *
  * Refusals of a preprocess, in this order, before any state change and with no block opened: NULL / SEQUENCE,
  * INPUT_KIND, INPUT_SIZE, NULL input, NONFINITE_INPUT (a NaN or Inf in any plane of a _freq input; for the float PCM
- * residual input a sample beyond AIAEC_PCM_LIMIT_BITS too; int16 PCM has no check).
+ * residual input a sample beyond 2^112 too; int16 PCM has no check).
  *
  * The residual input (AIAEC_INPUT_RESIDUAL_FAR) takes the linear AEC's float residual, the raw far of the same hop and
  * one AiaecAlignEvent per model hop: a pipeline with its own AEC passes them directly; a standalone sample links
@@ -134,11 +134,8 @@ enum {
 extern "C" {
 #endif
 
-#define AIAEC_ALIGNMENT 16u
-
-/* The models of this library; AiaecConfig.model_id names the one a context runs. AIAEC_MODEL_ID_NONE (0) and any
- * other value are refused with AIAEC_ERR_MODEL_ID: there is no default model. */
-#define AIAEC_MODEL_ID_NONE   0
+/* The models of this library; AiaecConfig.model_id names the one a context runs. 0 and any other value are refused with
+ * AIAEC_ERR_MODEL_ID: there is no default model. */
 #define AIAEC_MODEL_ID_E2E    1    /* end to end: the model takes the microphone and the far end (AIAEC_INPUT_MIC_FAR) */
 #define AIAEC_MODEL_ID_HYBRID 10   /* the model takes a linear AEC's residual and the far end (AIAEC_INPUT_RESIDUAL_FAR) */
 
@@ -152,7 +149,7 @@ typedef struct AiaecConfig {
 enum {
     AIAEC_OK = 0,
     AIAEC_ERR_NULL = -1,
-    AIAEC_ERR_MODEL_ID = -2,          /* cfg->model_id is AIAEC_MODEL_ID_NONE or no model of this library */
+    AIAEC_ERR_MODEL_ID = -2,          /* cfg->model_id is 0 or no model of this library */
     AIAEC_ERR_GRID = -3,              /* the model has no grid for (sr, fft) */
     AIAEC_ERR_IN_HOP = -4,            /* hop_in is not a positive multiple of model_hop */
     AIAEC_ERR_FRAMES_PER_CALL = -5,   /* N = hop_in / model_hop is outside the model stream's range */
@@ -160,14 +157,10 @@ enum {
     AIAEC_ERR_SEQUENCE = -7,          /* preprocess/postprocess not called in pairs */
     AIAEC_ERR_INPUT_KIND = -8,        /* AiaecInput.kind does not match the configured model (before any state write) */
     AIAEC_ERR_INPUT_SIZE = -9,        /* samples != hop_in, or (residual input) event_count != N (before any state write) */
-    AIAEC_ERR_NONFINITE_INPUT = -10,  /* NaN/Inf in an input plane, or a residual PCM sample beyond AIAEC_PCM_LIMIT_BITS
+    AIAEC_ERR_NONFINITE_INPUT = -10,  /* NaN/Inf in an input plane, or a residual PCM sample beyond 2^112
                                        * (before any state write: no block is open, the generation does not move) */
     AIAEC_ERR_NO_GRAPH = -11          /* the model has no graph for (sr, fft, N) */
 };
-
-/* Largest accepted |sample| of the float PCM residual_in and far_in, as IEEE bits: 2^112, so the analysis
- * spectra (at most fft * |sample|) stay finite for every grid. Spectrum bins of the _freq family only have to be finite. */
-#define AIAEC_PCM_LIMIT_BITS 0x77800000u
 
 /* Short text for a status code, for a log line. Never NULL. */
 const char *aiaec_status_text(int code);
@@ -187,13 +180,13 @@ typedef enum AiaecInputKind {
     AIAEC_INPUT_RESIDUAL_FAR = 2
 } AiaecInputKind;
 
-/* The graph a configuration runs: the model's ID (cfg->model_id, for logs), N, the input kind and the ports in order
- * (StreamWiring; a state port's peer is its other end). */
+/* The graph a configuration runs: the model id (cfg->model_id), N, the ports in order (StreamWiring; a state port's
+ * peer is its other end) and the input kind. */
 typedef struct AiaecGraphInfo {
     int             model_id;
     int             frames;
-    AiaecInputKind  input_kind;
     StreamWiring    ports;
+    AiaecInputKind  input_kind;
 } AiaecGraphInfo;
 
 /* One block's input, tagged by kind; samples per channel must equal cfg->hop_in. MIC_FAR: int16 mic and far.

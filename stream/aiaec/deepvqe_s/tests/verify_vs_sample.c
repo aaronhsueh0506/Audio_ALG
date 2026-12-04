@@ -15,15 +15,7 @@
  * frames_per_call > 1).
  *
  * --inject-shift: delays the comparison's view of driver B's PCM by one hop, to prove this
- * harness's comparison can actually detect a divergence. Injects nothing into deepvqe_stream.c.
- *
- * --ola-matters: a separate run (run_ola_matters_proof(), its own pair of driver instances, not
- * involved in the A-vs-B comparison above) builds driver A with AC_OLA_ENV_NORM and driver C
- * with AC_OLA_ACCUMULATE, same board_init()/board_pre()/board_post() helpers, and diffs the two
- * to show the OLA mode itself is load-bearing -- not just hop alignment. This never touches
- * deepvqe_stream.c; DeepVqeStreamConfig has no public hook to override the OLA mode, so proving
- * this on the actual B driver isn't possible without editing deepvqe_stream.c, which this test
- * does not do. */
+ * harness's comparison can actually detect a divergence.Injects nothing into deepvqe_stream.c. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -69,10 +61,8 @@ static int fault_at(long long phase, long long hip, int *status, int *poison) {
     return 0;
 }
 
-/* ---- driver: independent re-implementation of deepvqe_stream.c's own per-hop lifecycle, OLA
- * mode parameterized so the same code builds run_matrix()'s reference driver (A, ACCUMULATE,
- * matching deepvqe_stream.c) and the OLA-matters proof's two driver instances (ENV_NORM vs
- * ACCUMULATE). ---- */
+/* ---- driver: independent re-implementation of deepvqe_stream.c's own per-hop lifecycle, OLA mode
+ * AC_OLA_ACCUMULATE, matching deepvqe_stream.c. ---- */
 typedef struct BoardDriver {
     DeepVqeGrid grid;
     FftHandle *fft;
@@ -83,12 +73,11 @@ typedef struct BoardDriver {
     float *mic_f, *far_f, *hop_out, *mic_re, *mic_im, *far_re, *far_im, *enh_re, *enh_im;
 } BoardDriver;
 
-static int board_init(BoardDriver *d, const DeepVqeGrid *grid, AcOlaMode ola) {
+static int board_init(BoardDriver *d, const DeepVqeGrid *grid) {
     AcStftConfig scfg;
     DeepVqePrepostConfig pcfg;
-    DeepVqePrepostMemReq preq;
     size_t n_bins = (size_t)grid->n_bins, hop = (size_t)grid->hop;
-    size_t smb, sfb, ib;
+    size_t smb, sfb, ib, pb;
 
     memset(d, 0, sizeof(*d));
     d->grid = *grid;
@@ -96,7 +85,7 @@ static int board_init(BoardDriver *d, const DeepVqeGrid *grid, AcOlaMode ola) {
     if (!d->fft) return -1;
 
     ac_stft_config_default(&scfg, grid->n_fft);
-    scfg.ola = ola;
+    scfg.ola = AC_OLA_ACCUMULATE;
     scfg.fft = d->fft;
 
     smb = ac_stft_get_mem_size(&scfg);
@@ -115,9 +104,9 @@ static int board_init(BoardDriver *d, const DeepVqeGrid *grid, AcOlaMode ola) {
     if (!d->istft) return -1;
 
     if (deepvqe_prepost_config_defaults(&pcfg, grid) != 0) return -1;
-    if (deepvqe_prepost_get_mem_size(&pcfg, &preq) != 0) return -1;
-    if (posix_memalign(&d->prepost_pool, (size_t)preq.alignment, (size_t)preq.bytes) != 0) return -1;
-    d->prepost = deepvqe_prepost_init(d->prepost_pool, (size_t)preq.bytes, &pcfg);
+    pb = deepvqe_prepost_get_mem_size(&pcfg);
+    if (pb == 0 || posix_memalign(&d->prepost_pool, (size_t)DEEPVQE_PREPOST_ALIGNMENT, pb) != 0) return -1;
+    d->prepost = deepvqe_prepost_init(&pcfg, d->prepost_pool, pb);
     if (!d->prepost) return -1;
 
     d->mic_f = malloc(hop * sizeof(float));
@@ -207,7 +196,7 @@ static int run_matrix(int inject_shift) {
     DeepVqeGrid grid;
     BoardDriver A;
     DeepVqeStreamConfig cfg;
-    DeepVqeStreamMemReq req;
+    StreamPoolDesc req;
     DeepVqeStream *B;
     void *pool_b;
     int hop;
@@ -221,22 +210,20 @@ static int run_matrix(int inject_shift) {
     memset(&st, 0, sizeof(st));
     memset(&spec, 0, sizeof(spec));
     spec.sample_rate = 16000; spec.n_fft = 512; spec.delay_depth = 32; spec.frames_per_call = 1;
-    if (deepvqe_grid_make(&grid, &spec) != DEEPVQE_GRID_OK) {
+    if (deepvqe_grid_make(&spec, &grid) != DEEPVQE_GRID_OK) {
         fprintf(stderr, "deepvqe_grid_make failed\n");
         return -1;
     }
     hop = grid.hop;
 
-    /* ACCUMULATE, matching deepvqe_stream.c -- the reference B is compared against (run_ola_matters_proof()
-     * contrasts it with ENV_NORM). */
-    if (board_init(&A, &grid, AC_OLA_ACCUMULATE) != 0) { fprintf(stderr, "board_init failed\n"); return -1; }
+    if (board_init(&A, &grid) != 0) { fprintf(stderr, "board_init failed\n"); return -1; }
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = grid;
     if (deepvqe_stream_get_mem_size(&cfg, &req) != 0) { fprintf(stderr, "get_mem_size failed\n"); return -1; }
     if (posix_memalign(&pool_b, (size_t)req.alignment, (size_t)req.bytes) != 0) return -1;
-    B = deepvqe_stream_init_ex(&cfg, pool_b, (size_t)req.bytes, &req);
-    if (!B) { fprintf(stderr, "deepvqe_stream_init_ex failed\n"); return -1; }
+    B = deepvqe_stream_init(&cfg, pool_b, (size_t)req.bytes, &req);
+    if (!B) { fprintf(stderr, "deepvqe_stream_init failed\n"); return -1; }
 
     mic_in = calloc((size_t)hop, sizeof(int16_t));
     far_in = calloc((size_t)hop, sizeof(int16_t));
@@ -361,74 +348,6 @@ static int run_matrix(int inject_shift) {
             st.generation_trace_wrong == 0) ? 0 : 1;
 }
 
-/* ---- OLA-matters proof: driver A (AC_OLA_ENV_NORM) vs. driver C (AC_OLA_ACCUMULATE) on
- * IDENTICAL inputs and an identical fake, to show the OLA mode itself changes the output (not
- * just hop alignment). Both are independent re-implementations built by this test file;
- * deepvqe_stream.c is never touched or involved in this comparison. ---- */
-static int run_ola_matters_proof(void) {
-    DeepVqeGridSpec spec;
-    DeepVqeGrid grid;
-    BoardDriver A, C;
-    int hop, k;
-    long long ghop;
-    int16_t *mic_in, *far_in, *pcm_a, *pcm_c;
-    long long mismatches = 0;
-    const long long hops = DEEPVQE_TIME_ORDER + 4;
-
-    memset(&spec, 0, sizeof(spec));
-    spec.sample_rate = 16000; spec.n_fft = 512; spec.delay_depth = 32; spec.frames_per_call = 1;
-    if (deepvqe_grid_make(&grid, &spec) != DEEPVQE_GRID_OK) return -1;
-    hop = grid.hop;
-
-    if (board_init(&A, &grid, AC_OLA_ENV_NORM) != 0) return -1;
-    if (board_init(&C, &grid, AC_OLA_ACCUMULATE) != 0) return -1;
-
-    mic_in = calloc((size_t)hop, sizeof(int16_t));
-    far_in = calloc((size_t)hop, sizeof(int16_t));
-    pcm_a = calloc((size_t)hop, sizeof(int16_t));
-    pcm_c = calloc((size_t)hop, sizeof(int16_t));
-
-    for (ghop = 0; ghop < hops; ++ghop) {
-        DeepVqePrepostInputs in_a, in_c;
-        DeepVqePrepostOutputs out_a, out_c;
-        int pre_a, pre_c, post_a, post_c, written_a = -2, written_c = -2, ai_rc;
-
-        for (k = 0; k < hop; ++k) {
-            mic_in[k] = (int16_t)(((long long)k * 5 + ghop * 3) % 97 - 48);
-            far_in[k] = (int16_t)(((long long)k * 11 + ghop * 7) % 89 - 44);
-        }
-        pre_a = board_pre(&A, mic_in, far_in, &in_a, &out_a);
-        pre_c = board_pre(&C, mic_in, far_in, &in_c, &out_c);
-        ai_rc = shared_fake(ghop, 0, 0, &out_a);
-        (void)shared_fake(ghop, 0, 0, &out_c);
-        post_a = board_post(&A, ai_rc, pcm_a, &written_a);
-        post_c = board_post(&C, ai_rc, pcm_c, &written_c);
-        (void)pre_c;
-
-        if (pre_a == 1 && pre_c == 1) {
-            if (post_a != post_c || written_a != written_c ||
-                memcmp(pcm_a, pcm_c, (size_t)hop * sizeof(int16_t)) != 0) {
-                printf("ola-matters: hop %lld diverges as expected (ENV_NORM post=%d written=%d "
-                      "vs ACCUMULATE post=%d written=%d, PCM %s)\n",
-                      ghop, post_a, written_a, post_c, written_c,
-                      memcmp(pcm_a, pcm_c, (size_t)hop * sizeof(int16_t)) != 0 ? "differs" : "same");
-                mismatches++;
-            }
-        }
-    }
-
-    free(mic_in); free(far_in); free(pcm_a); free(pcm_c);
-    if (mismatches == 0) {
-        fprintf(stderr, "ola-matters FAILED: ENV_NORM and ACCUMULATE produced identical traces -- "
-                        "the OLA mode has no observable effect in this harness, which means it "
-                        "cannot prove the mode is load-bearing\n");
-        return 1;
-    }
-    printf("ola-matters: %lld/%lld hops diverged between ENV_NORM and ACCUMULATE -- OLA mode is "
-          "confirmed load-bearing\n", mismatches, hops);
-    return 0;
-}
-
 /* ---- fail-closed oracle: the stream against an STFT -> ISTFT chain that never sees the stream's close ----
  * An identity accelerator (CCM taps = 1 + 0j at delay 0, centre frequency) makes the stream's output the mic one hop
  * late. The oracle is that chain built by hand from ac_stft/ac_istft: mic spectrum in, the same spectrum out, except a
@@ -448,7 +367,7 @@ static int run_fail_closed_oracle(int kind) {   /* 0 status only, 1 non-finite t
     DeepVqeGrid grid;
     BoardDriver O;
     DeepVqeStreamConfig cfg;
-    DeepVqeStreamMemReq req;
+    StreamPoolDesc req;
     DeepVqeStream *B;
     void *pool_b = NULL;
     int16_t *mic_in, *prev_mic, *far_in, *pcm_b, *pcm_o;
@@ -458,13 +377,13 @@ static int run_fail_closed_oracle(int kind) {   /* 0 status only, 1 non-finite t
 
     memset(&spec, 0, sizeof(spec));
     spec.sample_rate = 16000; spec.n_fft = 512; spec.delay_depth = 32; spec.frames_per_call = 1;
-    if (deepvqe_grid_make(&grid, &spec) != DEEPVQE_GRID_OK) return 1;
+    if (deepvqe_grid_make(&spec, &grid) != DEEPVQE_GRID_OK) return 1;
     hop = grid.hop;
-    if (board_init(&O, &grid, AC_OLA_ACCUMULATE) != 0) return 1;
+    if (board_init(&O, &grid) != 0) return 1;
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = grid;
     if (deepvqe_stream_get_mem_size(&cfg, &req) != 0 || posix_memalign(&pool_b, (size_t)req.alignment, (size_t)req.bytes) != 0) return 1;
-    B = deepvqe_stream_init_ex(&cfg, pool_b, (size_t)req.bytes, &req);
+    B = deepvqe_stream_init(&cfg, pool_b, (size_t)req.bytes, &req);
     if (!B) return 1;
     mic_in = calloc((size_t)hop, sizeof(int16_t)); prev_mic = calloc((size_t)hop, sizeof(int16_t));
     far_in = calloc((size_t)hop, sizeof(int16_t));
@@ -513,9 +432,6 @@ static int run_fail_closed_oracle(int kind) {   /* 0 status only, 1 non-finite t
 
 int main(int argc, char **argv) {
     int inject_shift = (argc > 1 && strcmp(argv[1], "--inject-shift") == 0);
-    int ola_matters = (argc > 1 && strcmp(argv[1], "--ola-matters") == 0);
-
-    if (ola_matters) return run_ola_matters_proof();
 
     if (inject_shift) {
         int rc = run_matrix(1);

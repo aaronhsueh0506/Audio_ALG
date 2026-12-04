@@ -44,7 +44,7 @@ raw far against that error. The calibration and ONNX commands must use the same
 output writes ``manifest.json`` inside its output directory.
 
 STFT/WOLA (audiolib), the feature front end and mask back end
-(``ulcnet_model_io.c``) and PBFDKF (the AEC library) stay outside the graph.
+(``ulcnet_process.c``) and PBFDKF (the AEC library) stay outside the graph.
 The graph boundary follows the checkpoint and supports 16 kHz / FFT
 window 256 / hop 128, 16 kHz / 512 / 256 or 48 kHz / 1024 / 512; the C pre/post must be compiled
 for the same grid (one binary serves one grid).
@@ -76,7 +76,7 @@ ends at the ``complex_mask`` 1x1 Conv and returns the learned mask itself,
 ``output`` = ``[1, 2, 1, n_freqs]`` (plane 0 real, plane 1 imaginary); the
 fixed back end (complex multiply of the compressed error by that mask, then
 the inverse power) runs on the host (``host_back_end``; C:
-``ulcnet_model_io_post_frame``).
+``ulcnet_prepost_post_frame``).
 
 ``export_graph`` validates the written file with
 ``validate_inplace_state_contract`` and records ``state_binding`` and
@@ -141,14 +141,14 @@ LAYOUT_VERSION = 18
 RETIRED_LAYOUT_VERSIONS = frozenset(range(3, 18))
 STATE_LAYOUT_VERSION = LAYOUT_VERSION
 # The deployed C front/back end hardcodes this exponent
-# (ULCNET_MODEL_IO_COMPRESSION_EXP); export_graph refuses a checkpoint whose
+# (ULCNET_COMPRESSION_EXP); export_graph refuses a checkpoint whose
 # model carries a different value, since nothing downstream could detect it.
 # The product grids: the deployed boundary is defined only for the pairs the
 # corpus is materialized on (16 kHz FFT 256 / hop 128, 16 kHz FFT 512 / hop 256,
 # 48 kHz FFT 1024 / hop 512), so anything else is refused here rather than
 # failing deep in a matmul or exporting a graph no C build can bind.
 # Each grid's logit window: the score kernel time size its rows in
-# stream/aiaec/graph_io_alignulcnet.h carry (each follows its
+# stream/aiaec/graph_io_ulcnet.h carry (each follows its
 # config_<grid>.ini); export_graph refuses any other. test_aiaec_bind_info_pin.py pins this table to the C rows.
 SCORE_WINDOW_BY_GRID = {(16000, 256): 9, (16000, 512): 5, (48000, 1024): 5}
 SUPPORTED_GRIDS = tuple(SCORE_WINDOW_BY_GRID)
@@ -163,7 +163,7 @@ GRU_HIDDEN = 128
 # Four separate feature inputs so every tensor keeps its own quantization
 # scale; the fixed front end (signed-power compression, magnitude, phase
 # cos/sin) runs on the HOST -- see stream_features, mirrored in C by
-# ulcnet_model_io_pre_frame() --
+# ulcnet_prepost_pre_frame() --
 # and the graph starts at the learned reorient/encoder compute. The compressed
 # error spectrum stream_features also returns is not a graph input: only the
 # host back end (host_back_end) multiplies by it.
@@ -200,7 +200,7 @@ SIGNAL_INPUTS = len(SIGNAL_INPUT_NAMES)
 # state to zero BEFORE frame f and bypasses it: the head output of frame f is
 # the identity mask (real 1, imaginary 0), the model is not stepped, and the
 # state stays zero until frame f + 1 -- exactly what the N = 1 stream does with
-# a reset + one bypassed hop (ulcnet_stream_pre_process_f32: edge -> reset ->
+# a reset + one bypassed hop (ulcnet_stream_pre_process: edge -> reset ->
 # ULCNET_STREAM_REPRIME_FRAMES identity hop). Frames before f use the old
 # state, frames after f continue from the reset state, and the graph returns
 # the end-of-packet state. The N = 1 boundary above is unchanged (an event hop
@@ -475,11 +475,11 @@ class AlignUlcnetStreamingExport(nn.Module):
         ))
         # The graph ends at the mask Conv: the host multiplies the compressed
         # error by it and applies the inverse signed power (host_back_end; C:
-        # ulcnet_model_io_post_frame).
+        # ulcnet_prepost_post_frame).
         output = model.complex_mask(stage2)
 
         # Concatenated in the order it was sliced, which is also the order
-        # ulcnet_model_io.h stores the two hiddens in.
+        # ulcnet_prepost.h stores the two hiddens in.
         return (output, key_window, value_window, score_input,
                 torch.cat(tuple(hidden_next), dim=1))
 
@@ -572,7 +572,7 @@ def stream_features(model, error_ri: Tensor, far_ri: Tensor):
     """Host-side fixed front end from RAW RI spectra ((1, 1, n_freqs, 2) each).
 
     Signed-power compression, magnitudes and the compressed-domain phase as
-    cos/sin, all unlearned and in fp32 (C: ulcnet_model_io_pre_frame). Returns
+    cos/sin, all unlearned and in fp32 (C: ulcnet_prepost_pre_frame). Returns
     ``(error_mag, far_mag, error_cos, error_sin, error_ri)``: the first four
     are the graph's signal inputs in INPUT_NAMES order, ``error_ri`` is the
     compressed error spectrum the host keeps for host_back_end.
@@ -611,7 +611,7 @@ def host_output(model, compressed_ri: Tensor) -> Tensor:
 
 def host_back_end(model, error_ri: Tensor, mask: Tensor) -> Tensor:
     """Host-side fixed back end: mask multiply, then inverse signed power
-    (C: ulcnet_model_io_post_frame)."""
+    (C: ulcnet_prepost_post_frame)."""
     return host_output(model, apply_mask_ri(error_ri, mask))
 
 
@@ -797,8 +797,8 @@ def _write_metadata(
         'logit_history_order': 'oldest_first',
         'score_window_frames': score_window_for(model),
         'production_streaming_equivalent': True,
-        'c_frontend_postprocess': 'lib/aiaec/ulcnet/ulcnet_model_io.c',
-        'c_model_io_state': 'lib/aiaec/ulcnet/ulcnet_model_io.c',
+        'c_frontend_postprocess': 'lib/aiaec/ulcnet/ulcnet_process.c',
+        'c_model_io_state': 'lib/aiaec/ulcnet/ulcnet_prepost.c',
     }
     if packet:
         metadata['frames_per_call'] = int(frames_per_call)
@@ -896,8 +896,8 @@ def export_graph(model, checkpoint_path, output_path, opset=17,
     if float(model.compression_exponent) != COMPRESSION_EXPONENT:
         raise ValueError(
             'checkpoint compression_exponent %r != %r: the deployed C '
-            'front/back end (ULCNET_MODEL_IO_COMPRESSION_EXP in '
-            'ulcnet_model_io.h) is fixed, and a graph exported for another '
+            'front/back end (ULCNET_COMPRESSION_EXP in '
+            'ulcnet_process.h) is fixed, and a graph exported for another '
             'exponent would deploy silently wrong'
             % (float(model.compression_exponent), COMPRESSION_EXPONENT)
         )
@@ -910,7 +910,7 @@ def export_graph(model, checkpoint_path, output_path, opset=17,
             f'checkpoint score_kernel time size {score_window} != '
             f'{grid_window}, the logit window of the {sample_rate} Hz / FFT '
             f'{n_fft} rows (SCORE_WINDOW_BY_GRID; stream/aiaec/'
-            'graph_io_alignulcnet.h); only the delay size may differ')
+            'graph_io_ulcnet.h); only the delay size may differ')
     checkpoint_data = torch.load(
         checkpoint_path, map_location='cpu', weights_only=False
     )

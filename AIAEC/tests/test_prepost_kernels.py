@@ -24,19 +24,22 @@ _AC_DIR = os.path.abspath(
 _AC_INCLUDE = os.path.join(_AC_DIR, 'include')
 _TEST_SOURCE = os.path.join(_THIS_DIR, 'test_prepost_kernels.c')
 
-_DEEPVQE_SOURCES = (os.path.join(_DEEPVQE_DIR, 'deepvqe_process.c'),)
+_DEEPVQE_SOURCES = tuple(os.path.join(_DEEPVQE_DIR, name) for name in (
+    'deepvqe_grid.c', 'deepvqe_model_io.c', 'deepvqe_process.c'))
+_ULCNET_SOURCES = tuple(os.path.join(_ULCNET_DIR, name) for name in (
+    'ulcnet_grid.c', 'ulcnet_model_io.c'))
 
 _GRID_16K = 'grid=16000,512'
 _GRID_48K = 'grid=48000,1024'
 
 # case -> (compile defines, extra sources, grid argument)
 _CASES = {
-    'ulcnet': (('-DKERNEL_TEST_ULCNET',), (), _GRID_16K),
+    'ulcnet': (('-DKERNEL_TEST_ULCNET',), _ULCNET_SOURCES, _GRID_16K),
     'ulcnet_scalar': (('-DKERNEL_TEST_ULCNET', '-DSIMD_KERNELS_FORCE_SCALAR'),
-                      (), _GRID_16K),
-    'ulcnet_48k': (('-DKERNEL_TEST_ULCNET',), (), _GRID_48K),
+                      _ULCNET_SOURCES, _GRID_16K),
+    'ulcnet_48k': (('-DKERNEL_TEST_ULCNET',), _ULCNET_SOURCES, _GRID_48K),
     'ulcnet_48k_scalar': (('-DKERNEL_TEST_ULCNET', '-DSIMD_KERNELS_FORCE_SCALAR'),
-                          (), _GRID_48K),
+                          _ULCNET_SOURCES, _GRID_48K),
     'deepvqe': (('-DKERNEL_TEST_DEEPVQE',), _DEEPVQE_SOURCES, _GRID_16K),
     'deepvqe_scalar': (('-DKERNEL_TEST_DEEPVQE', '-DSIMD_KERNELS_FORCE_SCALAR'),
                        _DEEPVQE_SOURCES, _GRID_16K),

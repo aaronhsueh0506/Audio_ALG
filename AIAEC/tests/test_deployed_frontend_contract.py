@@ -107,7 +107,7 @@ def lanes(tmp_path_factory, producer_libs):
         os.path.join(_THIS_DIR, 'deployed_lane_dump.c'),
         os.path.join(_STREAM_ULCNET_DIR, 'ulcnet_stream.c'),
         *(os.path.join(_ULCNET_DIR, name) for name in (
-            'ulcnet_prepost.c', 'ulcnet_model_io.c')),
+            'ulcnet_prepost.c', 'ulcnet_model_io.c', 'ulcnet_grid.c', 'ulcnet_process.c')),
     ]
     includes = [_PIPELINES_DIR, _STREAM_ULCNET_DIR, os.path.join(_ALG_DIR, 'stream', 'common'),
                 _ULCNET_DIR, os.path.join(_AEC_C_DIR, 'include'),

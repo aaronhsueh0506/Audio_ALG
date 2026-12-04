@@ -1,4 +1,4 @@
-/* The AIAEC graph rows (graph_io_deepvqes.h, graph_io_alignulcnet.h) and aiaec_get_graph_info() for the model this
+/* The AIAEC graph rows (graph_io_deepvqe.h, graph_io_ulcnet.h) and aiaec_get_graph_info() for the model this
  * binary is built for (-DAIAEC_TEST_MODEL_ID: 1 DeepVQE-S, 10 Align-ULCNet). Every row expands, follows the grid's
  * derived sizes (bins, the delay depth D of aiaec.c, frame_reset last at N > 1) and is a configuration the library
  * accepts. Over a sweep of (sr, fft, N): a configuration with a row gets exactly that row from aiaec_get_graph_info()
@@ -16,23 +16,23 @@
 #include "aiaec.h"
 #include "graph_io.h"
 #include "stream_check.h"
-#include "../../common/tests/stream_test_work.h"
+#include "stream_test.h"
+#include "stream_test_work.h"
 #include "deepvqe_prepost.h"
-#include "graph_io_alignulcnet.h"
-#include "graph_io_deepvqes.h"
+#include "graph_io_ulcnet.h"
+#include "graph_io_deepvqe.h"
 #if AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_HYBRID
-#define ROWS GRAPH_IO_ALIGNULCNET_ROWS
+#define ROWS GRAPH_IO_ULCNET_ROWS
 #define IS_ALIGN 1
 #define INPUT_KIND AIAEC_INPUT_RESIDUAL_FAR
 #else
-#define ROWS GRAPH_IO_DEEPVQES_ROWS
+#define ROWS GRAPH_IO_DEEPVQE_ROWS
 #define IS_ALIGN 0
 #define INPUT_KIND AIAEC_INPUT_MIC_FAR
 #endif
 #define ROW_COUNT GRAPH_IO_ROW_COUNT(ROWS)
 
-static int g_fail, g_patterns;
-#define CHECK(cond, ...) do { if (!(cond)) { ++g_fail; fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
+static int g_patterns;
 
 static int disjoint(const void *a, size_t na, const void *b, size_t nb)
 {
@@ -234,12 +234,13 @@ int main(void)
         cfg.sr = 16000; cfg.fft = 256; cfg.hop_in = 128; cfg.model_id = AIAEC_TEST_MODEL_ID;
         CHECK(aiaec_get_graph_info(NULL, &gi) == AIAEC_ERR_NULL && info_zeroed(&gi), "graph info of a NULL cfg");
         CHECK(aiaec_get_graph_info(&cfg, NULL) == AIAEC_ERR_NULL, "graph info into NULL");
-        CHECK(strcmp(aiaec_status_text(AIAEC_ERR_NO_GRAPH), "unknown aiaec status") != 0, "NO_GRAPH has a text");
+        CHECK(strcmp(aiaec_status_text(AIAEC_ERR_NO_GRAPH), "unknown status") != 0, "NO_GRAPH has a text");
     }
     CHECK(rows_hit == ROW_COUNT, "%d rows, %d hit by the sweep", ROW_COUNT, rows_hit);
     CHECK(no_row > 0, "the sweep found no NO_GRAPH refusal");
-    if (g_fail) return 1;
-    printf("test_aiaec_graph_io[%s]: PASS (library-accepted configs %d, rows hit %d of %d, NO_GRAPH refusals %d, pre calls compared %d, frame_reset patterns %d)\n",
-           IS_ALIGN ? "align_ulcnet" : "deepvqe_s", accepted, rows_hit, ROW_COUNT, no_row, compared, g_patterns);
-    return 0;
+    {
+        char detail[160];
+        snprintf(detail, sizeof detail, "library-accepted configs %d, rows hit %d of %d, NO_GRAPH refusals %d, pre calls compared %d, frame_reset patterns %d", accepted, rows_hit, ROW_COUNT, no_row, compared, g_patterns);
+        return stream_test_summary("test_aiaec_graph_io", IS_ALIGN ? "align_ulcnet" : "deepvqe_s", detail);
+    }
 }

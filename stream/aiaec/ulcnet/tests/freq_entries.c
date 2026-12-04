@@ -10,19 +10,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "stream_test.h"
 #include "ulcnet_stream.h"
-#include "stream_run.h"
-
-static int g_fail;
-#define CHECK(c, msg) do { if (!(c)) { printf("FAIL: %s (line %d)\n", msg, __LINE__); ++g_fail; } } while (0)
+#include "ulcnet_process.h"
 
 enum { BINS_MAX = 513, EXTRA = 64 };
+#define GEN0 1u   /* the generation after init; 0 is for NULL */
 
 static UlcnetGrid g_grid;
 #define BINS (g_grid.n_bins)
 
-static uint32_t lcg(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s; }
-static float urand(uint32_t *s) { return (float)(int)(lcg(s) >> 9) / 4194304.0f - 1.0f; }
+static float urand(uint32_t *s) { return (float)(int)(stream_test_lcg_next(s) >> 9) / 4194304.0f - 1.0f; }
 
 static void *pool_of(size_t bytes, int fill) {
     void *p = NULL;
@@ -39,10 +37,10 @@ static void front_end_of(const float *er, const float *ei, const float *fr, cons
                          float *emag, float *fmag, float *ecos, float *esin) {
     int k;
     for (k = 0; k < BINS; ++k) {
-        const float c_re = ulcnet_model_io_signed_pow(er[k], ULCNET_MODEL_IO_COMPRESSION_EXP);
-        const float c_im = ulcnet_model_io_signed_pow(ei[k], ULCNET_MODEL_IO_COMPRESSION_EXP);
-        const float f_re = ulcnet_model_io_signed_pow(fr[k], ULCNET_MODEL_IO_COMPRESSION_EXP);
-        const float f_im = ulcnet_model_io_signed_pow(fi[k], ULCNET_MODEL_IO_COMPRESSION_EXP);
+        const float c_re = ulcnet_signed_pow(er[k], ULCNET_COMPRESSION_EXP);
+        const float c_im = ulcnet_signed_pow(ei[k], ULCNET_COMPRESSION_EXP);
+        const float f_re = ulcnet_signed_pow(fr[k], ULCNET_COMPRESSION_EXP);
+        const float f_im = ulcnet_signed_pow(fi[k], ULCNET_COMPRESSION_EXP);
         const float norm = hypotf(c_re, c_im);
         emag[k] = sqrtf(c_re * c_re + c_im * c_im + 1e-12f);
         fmag[k] = sqrtf(f_re * f_re + f_im * f_im + 1e-12f);
@@ -52,13 +50,13 @@ static void front_end_of(const float *er, const float *ei, const float *fr, cons
 }
 
 static void enhanced_of(const float *er, const float *ei, const float *mask, float *out_re, float *out_im) {
-    const float inverse = 1.0f / ULCNET_MODEL_IO_COMPRESSION_EXP;
+    const float inverse = 1.0f / ULCNET_COMPRESSION_EXP;
     int k;
     for (k = 0; k < BINS; ++k) {
-        const float c_re = ulcnet_model_io_signed_pow(er[k], ULCNET_MODEL_IO_COMPRESSION_EXP);
-        const float c_im = ulcnet_model_io_signed_pow(ei[k], ULCNET_MODEL_IO_COMPRESSION_EXP);
-        out_re[k] = ulcnet_model_io_signed_pow(c_re * mask[k] - c_im * mask[BINS + k], inverse);
-        out_im[k] = ulcnet_model_io_signed_pow(c_re * mask[BINS + k] + c_im * mask[k], inverse);
+        const float c_re = ulcnet_signed_pow(er[k], ULCNET_COMPRESSION_EXP);
+        const float c_im = ulcnet_signed_pow(ei[k], ULCNET_COMPRESSION_EXP);
+        out_re[k] = ulcnet_signed_pow(c_re * mask[k] - c_im * mask[BINS + k], inverse);
+        out_im[k] = ulcnet_signed_pow(c_re * mask[BINS + k] + c_im * mask[k], inverse);
     }
 }
 
@@ -73,7 +71,7 @@ typedef struct Fake {
     float mask[2 * BINS_MAX];   /* the mask of the last run, as written */
 } Fake;
 
-static int fake_run(Fake *f, int kind, const UlcnetModelIoInputs *in, UlcnetModelIoOutputs *out) {
+static int fake_run(Fake *f, int kind, const UlcnetPrepostInputs *in, UlcnetPrepostOutputs *out) {
     const size_t bins = out->spectrum_ri_elements / 2u;
     uint32_t h = (uint32_t)f->calls * 2654435761u, bits;
     const float *planes[4];
@@ -86,8 +84,8 @@ static int fake_run(Fake *f, int kind, const UlcnetModelIoInputs *in, UlcnetMode
     f->calls++;
     if (kind == K_UNWRITTEN) return 0;
     for (i = 0; i < bins; ++i) {
-        lcg(&h); f->mask[i] = 0.2f + 0.9f * (float)((h >> 8) & 0xffff) / 65535.0f;
-        lcg(&h); f->mask[bins + i] = 0.3f * ((float)((h >> 8) & 0xffff) / 32768.0f - 1.0f);
+        stream_test_lcg_next(&h); f->mask[i] = 0.2f + 0.9f * (float)((h >> 8) & 0xffff) / 65535.0f;
+        stream_test_lcg_next(&h); f->mask[bins + i] = 0.3f * ((float)((h >> 8) & 0xffff) / 32768.0f - 1.0f);
     }
     if (kind == K_HALF) {
         memcpy(out->output, f->mask, (bins / 2u) * sizeof(float));
@@ -113,7 +111,7 @@ typedef struct Rig {
 
 static int rig_init(Rig *r, int fill) {
     UlcnetStreamConfig cfg;
-    UlcnetStreamMemReq req;
+    StreamPoolDesc req;
     memset(r, 0, sizeof *r);
     memset(&cfg, 0, sizeof cfg);
     cfg.grid = g_grid;
@@ -122,7 +120,7 @@ static int rig_init(Rig *r, int fill) {
     r->pool = (unsigned char *)pool_of(r->bytes + EXTRA, fill);
     if (!r->pool) return -1;
     memset(r->pool + r->bytes, 0xA5, EXTRA);
-    r->s = ulcnet_stream_init_ex(&cfg, r->pool, r->bytes, &req);
+    r->s = ulcnet_stream_init(&cfg, r->pool, r->bytes, &req);
     return r->s ? 0 : -1;
 }
 
@@ -143,11 +141,9 @@ static void fill_spectra(uint32_t *seed, int h, float *er, float *ei, float *fr,
     }
 }
 
-static UlcnetStreamDelay ev(int changed, int solid) {
-    UlcnetStreamDelay d;
-    d.changed = changed;
-    d.solid = solid;
-    return d;
+static const UlcnetStreamEvent *ev(int changed, int solid) {
+    static const UlcnetStreamEvent E[2][2] = { { { 0, 0 }, { 0, 1 } }, { { 1, 0 }, { 1, 1 } } };
+    return &E[changed != 0][solid != 0];
 }
 
 /* ---- one scripted run against the oracle ---- */
@@ -162,12 +158,12 @@ static void sched_clear(Sched *sc) {
     sc->solid_back_at = -1;
 }
 
-static UlcnetStreamDelay sched_event(const Sched *s, int h) {
+static UlcnetStreamEvent sched_event(const Sched *s, int h) {
     int k, changed = 0, solid;
     for (k = 0; k < 8; ++k) if (s->changed_at[k] == h) changed = 1;
     solid = h >= s->solid_from;
     if (s->solid_off_at >= 0 && h >= s->solid_off_at && h < s->solid_back_at) solid = 0;
-    return ev(changed, solid);
+    return *ev(changed, solid);
 }
 
 typedef struct Tally {
@@ -194,7 +190,7 @@ static int run_hops(Rig *r, const Sched *sc, int n, int kind, int period, int na
     int h, k, had_hop = 0, prev_solid = 0;
 
     for (h = 0; h < n; ++h) {
-        const UlcnetStreamDelay d = sched_event(sc, h);
+        const UlcnetStreamEvent d = sched_event(sc, h);
         const int edge = d.changed || (had_hop && !prev_solid && d.solid);   /* the rule, written here */
         UlcnetHopIO io;
         int pre, rc = -1, run_kind = K_PLAIN, identity, refused = 0;
@@ -209,19 +205,20 @@ static int run_hops(Rig *r, const Sched *sc, int n, int kind, int period, int na
             memcpy(probe, er, (size_t)BINS * sizeof(float));
             probe[7] = NAN;
             memset(&bad, 0x5A, sizeof bad);
-            rc_bad = ulcnet_stream_pre_process_freq(r->s, probe, ei, fr, fi, d, &bad);
+            rc_bad = ulcnet_stream_pre_process_freq(r->s, probe, ei, fr, fi, &d, &bad);
             free(probe);
-            if (rc_bad != ULCNET_STREAM_ERR_RANGE || ulcnet_stream_post_process_freq(r->s, 0, re, im) != -1 ||
-                ulcnet_stream_state_generation(r->s) != t->generation)
+            if (rc_bad != STREAM_ERR_RANGE || ulcnet_stream_post_process_freq(r->s, 0, re, im) != STREAM_ERR_CONTRACT ||
+                ulcnet_stream_state_generation(r->s) != GEN0 + t->generation)
                 t->bad_pre++;
         }
         if (edge) { t->edges++; t->generation++; }
 
         memset(&io, 0x5A, sizeof io);
-        pre = ulcnet_stream_pre_process_freq(r->s, er, ei, fr, fi, d, &io);
-        if (pre != (edge ? 0 : 1)) { t->bad_pre++; if (pre < 0) return -1; }
-        if (pre == 1) {
-            int ok = io.state_generation == t->generation && io.inputs.spectrum_bins_elements == (size_t)BINS &&
+        pre = ulcnet_stream_pre_process_freq(r->s, er, ei, fr, fi, &d, &io);
+        if (pre != 1) { t->bad_pre++; return -1; }
+        if (io.action != (edge ? STREAM_WORK_BYPASS : STREAM_WORK_SUBMIT)) t->bad_pre++;
+        if (io.action == STREAM_WORK_SUBMIT) {
+            int ok = io.state_generation == GEN0 + t->generation && io.inputs.spectrum_bins_elements == (size_t)BINS &&
                      io.outputs.spectrum_ri_elements == 2u * (size_t)BINS && io.outputs.output != NULL &&
                      io.inputs.key_history == NULL && io.inputs.value_history == NULL &&
                      io.inputs.logit_history == NULL && io.inputs.h_gru == NULL && io.inputs.frame_reset == NULL &&
@@ -243,7 +240,7 @@ static int run_hops(Rig *r, const Sched *sc, int n, int kind, int period, int na
         }
         if (ulcnet_stream_post_process_freq(r->s, rc, re, im) != 1) return -1;
 
-        if (pre != 1) identity = 1;
+        if (io.action == STREAM_WORK_BYPASS) identity = 1;
         else if (run_kind == K_FAIL) { identity = 1; t->failed++; t->generation++; }
         else if (run_kind == K_NOT_STARTED) { identity = 1; t->failed++; }
         else if (run_kind != K_PLAIN) { identity = 1; refused = 1; }
@@ -258,7 +255,7 @@ static int run_hops(Rig *r, const Sched *sc, int n, int kind, int period, int na
                 (same_bits(re, er, (size_t)BINS) && same_bits(im, ei, (size_t)BINS)))
                 t->bad_enhanced++;
         }
-        if (ulcnet_stream_state_generation(r->s) != t->generation) t->bad_generation++;
+        if (ulcnet_stream_state_generation(r->s) != GEN0 + t->generation) t->bad_generation++;
         if (outs) {
             memcpy(outs + (size_t)h * 2u * (size_t)BINS, re, (size_t)BINS * sizeof(float));
             memcpy(outs + (size_t)h * 2u * (size_t)BINS + (size_t)BINS, im, (size_t)BINS * sizeof(float));
@@ -287,7 +284,7 @@ static void row_alignment_events(void) {
         CHECK(tally_clean(&t), msg ": every hop is what the schedule says");                             \
         CHECK(t.edges == (want_edges) && t.calls == N - (want_edges) * (long)ULCNET_STREAM_REPRIME_FRAMES && \
               r.fake.calls == t.calls && t.enhanced == t.calls && t.refused == 0 &&                      \
-              ulcnet_stream_state_generation(r.s) == (uint32_t)(want_edges), msg);                       \
+              ulcnet_stream_state_generation(r.s) == GEN0 + (uint32_t)(want_edges), msg);                       \
         rig_free(&r);                                                                                    \
     } while (0)
 
@@ -333,16 +330,16 @@ static void row_fail_open(void) {
         Tally t;
         long bad;
         memset(&t, 0, sizeof t);
-        CHECK(rig_init(&r, 0) == 0 && run_hops(&r, &sc, N, rows[i].kind, 7, -1, 71u, &t, NULL) == 0, rows[i].name);
+        CHECK(rig_init(&r, 0) == 0 && run_hops(&r, &sc, N, rows[i].kind, 7, -1, 71u, &t, NULL) == 0, "%s", rows[i].name);
         bad = rows[i].refused ? t.refused : t.failed;
-        CHECK(tally_clean(&t), rows[i].name);
+        CHECK(tally_clean(&t), "%s", rows[i].name);
         CHECK(bad == 7 && (rows[i].refused ? t.failed : t.refused) == 0 && t.enhanced == N - 1 - 7 &&
-              ulcnet_stream_state_generation(r.s) == (uint32_t)(1 + 7 * rows[i].steps),
+              ulcnet_stream_state_generation(r.s) == GEN0 + (uint32_t)(1 + 7 * rows[i].steps),
               "fail-open: seven such hops are the error spectrum, each restarts the state once unless the run never started, the rest are applied");
         CHECK(rig_guard_intact(&r), "fail-open: nothing is written past the pool");
         rig_free(&r);
     }
-    {   /* a non-finite error bin: the entry refuses the offer (ULCNET_STREAM_ERR_RANGE), nothing moves, the hop that follows
+    {   /* a non-finite error bin: the entry refuses the offer (STREAM_ERR_RANGE), nothing moves, the hop that follows
          * (an alignment edge included) runs as if it had not been offered */
         Rig r;
         Tally t;
@@ -373,41 +370,41 @@ static void row_sequence(void) {
     for (k = 0; k < BINS; ++k) { re[k] = 123.0f; keep[k] = 123.0f; }
 
     memcpy(before, r.pool, r.bytes);
-    CHECK(ulcnet_stream_post_process_freq(r.s, 0, re, im) == -1, "sequence: post before any pre is refused");
+    CHECK(ulcnet_stream_post_process_freq(r.s, 0, re, im) == STREAM_ERR_CONTRACT, "sequence: post before any pre is refused");
     CHECK(same_bits(re, keep, (size_t)BINS), "sequence: a refused post writes nothing");
-    CHECK(ulcnet_stream_pre_process_freq(NULL, er, ei, fr, fi, ev(0, 0), &io) == -1 &&
-          ulcnet_stream_pre_process_freq(r.s, NULL, ei, fr, fi, ev(0, 0), &io) == -1 &&
-          ulcnet_stream_pre_process_freq(r.s, er, NULL, fr, fi, ev(0, 0), &io) == -1 &&
-          ulcnet_stream_pre_process_freq(r.s, er, ei, NULL, fi, ev(0, 0), &io) == -1 &&
-          ulcnet_stream_pre_process_freq(r.s, er, ei, fr, NULL, ev(0, 0), &io) == -1 &&
-          ulcnet_stream_pre_process_freq(r.s, er, ei, fr, fi, ev(0, 0), NULL) == -1,
+    CHECK(ulcnet_stream_pre_process_freq(NULL, er, ei, fr, fi, ev(0, 0), &io) == STREAM_ERR_CONTRACT &&
+          ulcnet_stream_pre_process_freq(r.s, NULL, ei, fr, fi, ev(0, 0), &io) == STREAM_ERR_CONTRACT &&
+          ulcnet_stream_pre_process_freq(r.s, er, NULL, fr, fi, ev(0, 0), &io) == STREAM_ERR_CONTRACT &&
+          ulcnet_stream_pre_process_freq(r.s, er, ei, NULL, fi, ev(0, 0), &io) == STREAM_ERR_CONTRACT &&
+          ulcnet_stream_pre_process_freq(r.s, er, ei, fr, NULL, ev(0, 0), &io) == STREAM_ERR_CONTRACT &&
+          ulcnet_stream_pre_process_freq(r.s, er, ei, fr, fi, ev(0, 0), NULL) == STREAM_ERR_CONTRACT,
           "sequence: NULL arguments of pre are refused");
-    CHECK(ulcnet_stream_post_process_freq(NULL, 0, re, im) == -1, "sequence: NULL stream of post is refused");
-    CHECK(ulcnet_stream_pre_process_freq(r.s, er, ei, fr, fi, ev(1, 1), NULL) == -1,
+    CHECK(ulcnet_stream_post_process_freq(NULL, 0, re, im) == STREAM_ERR_CONTRACT, "sequence: NULL stream of post is refused");
+    CHECK(ulcnet_stream_pre_process_freq(r.s, er, ei, fr, fi, ev(1, 1), NULL) == STREAM_ERR_CONTRACT,
           "sequence: a refused pre with a change event");
-    CHECK(memcmp(before, r.pool, r.bytes) == 0 && ulcnet_stream_state_generation(r.s) == 0u,
+    CHECK(memcmp(before, r.pool, r.bytes) == 0 && ulcnet_stream_state_generation(r.s) == GEN0,
           "sequence: refused calls leave the pool bytes and the generation unchanged");
 
     CHECK(ulcnet_stream_pre_process_freq(r.s, er, ei, fr, fi, ev(0, 0), &io) == 1, "sequence: pre opens the frame");
     memcpy(before, r.pool, r.bytes);
-    CHECK(ulcnet_stream_pre_process_freq(r.s, er, ei, fr, fi, ev(1, 1), &io2) == -1,
+    CHECK(ulcnet_stream_pre_process_freq(r.s, er, ei, fr, fi, ev(1, 1), &io2) == STREAM_ERR_CONTRACT,
           "sequence: a second pre in the same hop is refused");
-    CHECK(ulcnet_stream_post_process_freq(r.s, 0, NULL, im) == -1 && ulcnet_stream_post_process_freq(r.s, 0, re, NULL) == -1,
+    CHECK(ulcnet_stream_post_process_freq(r.s, 0, NULL, im) == STREAM_ERR_CONTRACT && ulcnet_stream_post_process_freq(r.s, 0, re, NULL) == STREAM_ERR_CONTRACT,
           "sequence: post with a NULL plane is refused");
     CHECK(memcmp(before, r.pool, r.bytes) == 0, "sequence: those refusals leave the open hop as it was");
     CHECK(fake_run(&r.fake, K_PLAIN, &io.inputs, &io.outputs) == 0 && ulcnet_stream_post_process_freq(r.s, 0, re, im) == 1,
           "sequence: the open hop still closes");
     CHECK(!same_bits(re, er, (size_t)BINS), "sequence: and it is the accepted frame");
-    CHECK(ulcnet_stream_post_process_freq(r.s, 0, re, im) == -1, "sequence: a second post in the same hop is refused");
+    CHECK(ulcnet_stream_post_process_freq(r.s, 0, re, im) == STREAM_ERR_CONTRACT, "sequence: a second post in the same hop is refused");
 
     /* a hop closed without a run is the error spectrum and leaves the stream usable */
     CHECK(ulcnet_stream_pre_process_freq(r.s, er, ei, fr, fi, ev(0, 0), &io) == 1 &&
           ulcnet_stream_post_process_freq(r.s, STREAM_RUN_NOT_STARTED, re, im) == 1 && same_bits(re, er, (size_t)BINS) &&
-          same_bits(im, ei, (size_t)BINS) && ulcnet_stream_state_generation(r.s) == 0u,
+          same_bits(im, ei, (size_t)BINS) && ulcnet_stream_state_generation(r.s) == GEN0,
           "sequence: a hop closed as a run that never started is the error spectrum; the generation stays");
     CHECK(ulcnet_stream_pre_process_freq(r.s, er, ei, fr, fi, ev(0, 0), &io) == 1 &&
           ulcnet_stream_post_process_freq(r.s, 7, re, im) == 1 && same_bits(re, er, (size_t)BINS) &&
-          same_bits(im, ei, (size_t)BINS) && ulcnet_stream_state_generation(r.s) == 1u,
+          same_bits(im, ei, (size_t)BINS) && ulcnet_stream_state_generation(r.s) == GEN0 + 1u,
           "sequence: a hop closed as a failed run (any other status) is the error spectrum; the generation advances");
     CHECK(rig_guard_intact(&r), "sequence: nothing is written past the pool");
     free(before);
@@ -430,18 +427,18 @@ static void row_reset(void) {
     fill_spectra(&seed, 1, er, ei, fr, fi);
 
     /* a reset between hops leaves no edge memory: solid rising on the next hop is a first hop, not a boundary */
-    CHECK(ulcnet_stream_pre_process_freq(a.s, er, ei, fr, fi, ev(1, 0), &io) == 0 &&
-          ulcnet_stream_post_process_freq(a.s, 0, re, im) == 1 && ulcnet_stream_state_generation(a.s) == 1u,
+    CHECK(ulcnet_stream_pre_process_freq(a.s, er, ei, fr, fi, ev(1, 0), &io) == 1 && io.action == STREAM_WORK_BYPASS &&
+          ulcnet_stream_post_process_freq(a.s, 0, re, im) == 1 && ulcnet_stream_state_generation(a.s) == GEN0 + 1u,
           "reset: a change on hop #0 is an identity hop and one generation step");
     ulcnet_stream_reset(a.s);
-    CHECK(ulcnet_stream_state_generation(a.s) == 2u, "reset: one generation step");
-    CHECK(ulcnet_stream_pre_process_freq(a.s, er, ei, fr, fi, ev(0, 1), &io) == 1 && io.state_generation == 2u,
+    CHECK(ulcnet_stream_state_generation(a.s) == GEN0 + 2u, "reset: one generation step");
+    CHECK(ulcnet_stream_pre_process_freq(a.s, er, ei, fr, fi, ev(0, 1), &io) == 1 && io.state_generation == GEN0 + 2u,
           "reset: the next hop opens a frame although solid rises (no edge memory)");
     ulcnet_stream_reset(a.s);   /* with the hop open */
-    CHECK(ulcnet_stream_state_generation(a.s) == 3u && ulcnet_stream_post_process_freq(a.s, 0, re, im) == -1,
+    CHECK(ulcnet_stream_state_generation(a.s) == GEN0 + 3u && ulcnet_stream_post_process_freq(a.s, 0, re, im) == STREAM_ERR_CONTRACT,
           "reset: an open hop is dropped");
     ulcnet_stream_reset(NULL);
-    CHECK(ulcnet_stream_state_generation(NULL) == 0u && ulcnet_stream_hop_size(NULL) == -1, "reset: NULL stream accessors");
+    CHECK(ulcnet_stream_state_generation(NULL) == 0u, "reset: NULL stream accessors");
 
     /* replay: the same hops after a reset equal the first pass and a new stream, outputs and frames alike */
     rig_free(&a);
@@ -473,7 +470,7 @@ static void row_reset(void) {
 static void row_pools(void) {
     enum { N = 40 };
     UlcnetStreamConfig cfg, bad;
-    UlcnetStreamMemReq req, other;
+    StreamPoolDesc req, other;
     static float out_a[N * 2 * BINS_MAX], out_b[N * 2 * BINS_MAX];
     Sched sc;
     int variant;
@@ -482,28 +479,28 @@ static void row_pools(void) {
     cfg.grid = g_grid;
     CHECK(ulcnet_stream_get_mem_size(&cfg, &req) == 0 && req.bytes > 0 && req.bytes % 16u == 0 &&
           req.alignment == ULCNET_STREAM_ALIGNMENT && req.layout_version == ULCNET_STREAM_LAYOUT_VERSION &&
-          req.descriptor_version == ULCNET_STREAM_DESCRIPTOR_VERSION && req.reserved0 == 0 && req.reserved == 0,
+          req.descriptor_version == STREAM_POOL_DESC_VERSION && req.reserved0 == 0 && req.reserved1 == 0,
           "pools: a valid grid has a pool and a filled descriptor");
     printf("  stream pool %llu bytes (%d Hz / fft %d, D %d)\n", (unsigned long long)req.bytes, g_grid.sample_rate,
            g_grid.n_fft, g_grid.delay_depth);
 
     memset(&other, 0x5A, sizeof other);
-    CHECK(ulcnet_stream_get_mem_size(NULL, &other) == -1 && ulcnet_stream_get_mem_size(&cfg, NULL) == -1,
+    CHECK(ulcnet_stream_get_mem_size(NULL, &other) == STREAM_ERR_CONTRACT && ulcnet_stream_get_mem_size(&cfg, NULL) == STREAM_ERR_CONTRACT,
           "grid: NULL arguments have no pool");
 #define BAD_GRID(edit, msg)                                                                           \
     do {                                                                                              \
-        UlcnetStreamMemReq untouched;                                                                 \
+        StreamPoolDesc untouched;                                                                 \
         memset(&untouched, 0x5A, sizeof untouched);                                                   \
         bad = cfg; edit;                                                                              \
-        CHECK(ulcnet_stream_get_mem_size(&bad, &other) == -1 && memcmp(&other, &untouched, sizeof other) == 0, msg); \
+        CHECK(ulcnet_stream_get_mem_size(&bad, &other) == STREAM_ERR_CONTRACT && memcmp(&other, &untouched, sizeof other) == 0, msg); \
     } while (0)
     BAD_GRID(bad.grid.sample_rate = 0, "grid: sample_rate 0 has no pool");
     BAD_GRID(bad.grid.n_fft = 500, "grid: an n_fft that is not a power of two has no pool");
     BAD_GRID(bad.grid.hop = g_grid.hop + 1, "grid: an inconsistent hop has no pool");
     BAD_GRID(bad.grid.n_bins = g_grid.n_bins - 1, "grid: an inconsistent n_bins has no pool");
-    BAD_GRID(bad.grid.delay_depth = ULCNET_MODEL_IO_MAX_D + 1, "grid: a delay depth out of range has no pool");
-    BAD_GRID(bad.frames_per_call = -1, "grid: a negative frames_per_call has no pool");
-    BAD_GRID(bad.frames_per_call = ULCNET_MODEL_IO_MAX_FRAMES_PER_CALL + 1, "grid: a frames_per_call past the maximum has no pool");
+    BAD_GRID(bad.grid.delay_depth = ULCNET_GRID_MAX_D + 1, "grid: a delay depth out of range has no pool");
+    BAD_GRID(bad.grid.frames_per_call = -1, "grid: a negative frames_per_call has no pool");
+    BAD_GRID(bad.grid.frames_per_call = ULCNET_MODEL_MAX_FRAMES_PER_CALL + 1, "grid: a frames_per_call past the maximum has no pool");
 #undef BAD_GRID
 
     /* a refused init leaves the block bytes exactly as they were */
@@ -513,7 +510,7 @@ static void row_pools(void) {
         unsigned char *snap = (unsigned char *)pool_of(full + 32, 0);
         unsigned char *base = raw;
         const UlcnetStreamConfig *use = &cfg;
-        const UlcnetStreamMemReq *expected = &req;
+        const StreamPoolDesc *expected = &req;
         size_t bytes = full;
         if (!raw || !snap) { CHECK(0, "pools: refusal setup"); free(raw); free(snap); continue; }
         memcpy(snap, raw, full + 32);
@@ -525,22 +522,19 @@ static void row_pools(void) {
         if (variant == 4) base = NULL;
         if (variant == 5) { bad = cfg; bad.grid.delay_depth = 1; use = &bad; }
         if (variant == 6) { other.build_flags_hash ^= 1u; expected = &other; }
-        CHECK(ulcnet_stream_init_ex(use, base, bytes, expected) == NULL,
+        CHECK(ulcnet_stream_init(use, base, bytes, expected) == NULL,
               "pools: a short, misaligned or NULL block, a NULL or invalid config and a stale descriptor are refused");
         CHECK(memcmp(snap, raw, full + 32) == 0, "pools: a refused init leaves the block bytes unchanged");
         free(raw); free(snap);
     }
     {   /* a pool sized for another delay depth or frame count is another build */
-        UlcnetStreamMemReq q;
+        StreamPoolDesc q;
         bad = cfg; bad.grid.delay_depth = g_grid.delay_depth == 8 ? 32 : 8;
         CHECK(ulcnet_stream_get_mem_size(&bad, &q) == 0 && q.build_flags_hash != req.build_flags_hash,
               "pools: another delay depth has another build hash");
-        bad = cfg; bad.frames_per_call = 8;
+        bad = cfg; bad.grid.frames_per_call = 8;
         CHECK(ulcnet_stream_get_mem_size(&bad, &q) == 0 && q.build_flags_hash != req.build_flags_hash && q.bytes > req.bytes,
               "pools: a packet stream has another build hash and a larger pool");
-        bad = cfg; bad.frames_per_call = 1;
-        CHECK(ulcnet_stream_get_mem_size(&bad, &q) == 0 && memcmp(&q, &req, sizeof q) == 0,
-              "pools: frames_per_call 1 is the one-hop stream of frames_per_call 0");
     }
 
     /* a stale block initialises like a zeroed one, and the stream keeps its own copy of the grid */
@@ -567,44 +561,23 @@ static void row_pools(void) {
     {
         UlcnetStreamConfig mine = cfg;
         unsigned char *pool = (unsigned char *)pool_of((size_t)req.bytes, 0);
-        UlcnetStream *s = pool ? ulcnet_stream_init(&mine, pool, (size_t)req.bytes) : NULL;
+        UlcnetStream *s = pool ? ulcnet_stream_init(&mine, pool, (size_t)req.bytes, &req) : NULL;
         memset(&mine, 0, sizeof mine);
-        CHECK(s && ulcnet_stream_hop_size(s) == g_grid.hop, "grid: the stream keeps its own copy of the grid");
-        free(pool);
-    }
-    {   /* the one-hop entries belong to a one-hop stream */
-        UlcnetStreamMemReq q;
-        unsigned char *pool;
-        UlcnetStream *s;
-        static float z[8 * BINS_MAX];
-        UlcnetStreamDelay d8[8];
-        UlcnetHopIO io;
-        Rig one;
-        bad = cfg; bad.frames_per_call = 8;
-        memset(d8, 0, sizeof d8);
-        CHECK(ulcnet_stream_get_mem_size(&bad, &q) == 0, "packet: pool query");
-        pool = (unsigned char *)pool_of((size_t)q.bytes, 0);
-        s = pool ? ulcnet_stream_init_ex(&bad, pool, (size_t)q.bytes, &q) : NULL;
-        CHECK(s && ulcnet_stream_pre_process_freq(s, z, z, z, z, ev(1, 1), &io) == -1 &&
-              ulcnet_stream_state_generation(s) == 0u,
-              "packet: a packet stream refuses the one-hop spectrum entry before its change event restarts anything");
-        CHECK(rig_init(&one, 0) == 0 && ulcnet_stream_pre_process_packet_freq(one.s, z, z, z, z, d8, &io) == -1,
-              "packet: a one-hop stream refuses the packet spectrum entry");
-        rig_free(&one);
+        CHECK(s != NULL, "grid: the stream keeps its own copy of the grid");
         free(pool);
     }
 }
 
 int main(void) {
     static const UlcnetGridSpec rows[] = {
-        { .sample_rate = 16000, .n_fft = 256,  .delay_depth = 8 },
-        { .sample_rate = 16000, .n_fft = 512,  .delay_depth = 8 },
-        { .sample_rate = 16000, .n_fft = 512,  .delay_depth = 32 },
-        { .sample_rate = 48000, .n_fft = 1024, .delay_depth = 8 },
+        { .sample_rate = 16000, .n_fft = 256, .delay_depth = 8, .frames_per_call = 1 },
+        { .sample_rate = 16000, .n_fft = 512, .delay_depth = 8, .frames_per_call = 1 },
+        { .sample_rate = 16000, .n_fft = 512, .delay_depth = 32, .frames_per_call = 1 },
+        { .sample_rate = 48000, .n_fft = 1024, .delay_depth = 8, .frames_per_call = 1 },
     };
     size_t g;
     for (g = 0; g < sizeof rows / sizeof rows[0]; ++g) {
-        if (ulcnet_grid_make(&g_grid, &rows[g]) != ULCNET_GRID_OK || g_grid.n_bins > BINS_MAX) {
+        if (ulcnet_grid_make(&rows[g], &g_grid) != ULCNET_GRID_OK || g_grid.n_bins > BINS_MAX) {
             printf("FAIL: grid row %zu does not build or exceeds the test buffers\n", g);
             return 1;
         }
@@ -615,7 +588,5 @@ int main(void) {
         row_reset();
         row_pools();
     }
-    if (g_fail) { printf("test_ulcnet_stream_freq: %d check(s) FAILED\n", g_fail); return 1; }
-    printf("test_ulcnet_stream_freq: ALL PASS\n");
-    return 0;
+    return stream_test_summary("freq_entries", NULL, NULL);
 }

@@ -2,6 +2,7 @@
 
 #include "utility/simd_kernel_nn.h"
 
+#include <math.h>
 #include <string.h>
 
 int deepvqe_ccm_init(DeepVqeCcmState *state, int n_bins,
@@ -79,4 +80,16 @@ void deepvqe_ccm_process(DeepVqeCcmState *state,
     ccm_edge_bin(state, 0, taps, &output_re[0], &output_im[0]);
     ccm_edge_bin(state, state->n_bins - 1, taps + (n - 1) * (size_t)N_TAPS * 2u,
                  &output_re[n - 1], &output_im[n - 1]);
+}
+
+void deepvqe_compress_planar(const float *re, const float *im,
+                             float *out_re, float *out_im, int n_bins) {
+    const float exponent = DEEPVQE_COMPRESSION_EXP - 1.0f;
+    int k;
+
+    skn_mag_eps_f32(out_im, re, im, (size_t)n_bins, 1e-12f);
+    for (k = 0; k < n_bins; ++k)
+        out_im[k] = powf(out_im[k], exponent);
+    skn_mul_f32(out_re, re, out_im, (size_t)n_bins);
+    skn_mul_f32(out_im, im, out_im, (size_t)n_bins);
 }

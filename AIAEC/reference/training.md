@@ -181,7 +181,7 @@ The activation changes no graph port or state shape; only the activation op of
 the exported graph differs.
 
 The graph rows follow the shipped configs: the 16 kHz / FFT 256 rows of
-`stream/aiaec/graph_io_deepvqes.h` and `graph_io_alignulcnet.h` take the
+`stream/aiaec/graph_io_deepvqe.h` and `graph_io_ulcnet.h` take the
 `config_16k_256.ini` values above, the 16 kHz / FFT 512 and 48 kHz rows the
 constructor defaults of their own configs. The Align-ULCNet exporter (and `inference.py calib`) refuses a score
 kernel whose time size is not the grid's logit window (`SCORE_WINDOW_BY_GRID`

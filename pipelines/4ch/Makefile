@@ -283,6 +283,8 @@ SRCS := array_sample_beam.c \
         aec_bf_dfn_res/main.c \
         tests/test_array_sample_beam.c tests/dump_delay_parity.c \
         alignulcnet/tests/test_4ch_ulcnet.c \
+        $(ULCNET_DIR)/ulcnet_grid.c \
+        $(ULCNET_DIR)/ulcnet_process.c \
         $(ULCNET_DIR)/ulcnet_prepost.c \
         alignulcnet/main.c \
         $(ULCNET_DIR)/ulcnet_model_io.c
@@ -365,6 +367,12 @@ $(OBJ_DIR)/4ch_aec_bf_dfn_res_main.o: aec_bf_dfn_res/main.c array_sample_driver.
 # Align-ULCNet model stream.
 $(OBJ_DIR)/ulcnet_stream.o: $(STREAM_ULCNET_DIR)/ulcnet_stream.c $(STREAM_ULCNET_DIR)/ulcnet_stream.h $(STREAM_COMMON_DIR)/stream_mem.h $(STREAM_COMMON_DIR)/stream_run.h $(ULCNET_DIR)/ulcnet_prepost.h | _cfg_guard
 	$(CC) $(LIB_CFLAGS) $(ULCNET_STREAM_INC) -I$(STREAM_COMMON_DIR) -MD -MP -c -o $@ $<
+
+$(OBJ_DIR)/ulcnet_grid.o: $(ULCNET_DIR)/ulcnet_grid.c $(ULCNET_DIR)/ulcnet_grid.h | _cfg_guard
+	$(CC) $(LIB_CFLAGS) -I$(ULCNET_DIR) -MD -MP -c -o $@ $<
+
+$(OBJ_DIR)/ulcnet_process.o: $(ULCNET_DIR)/ulcnet_process.c $(ULCNET_DIR)/ulcnet_process.h | _cfg_guard
+	$(CC) $(LIB_CFLAGS) -I$(ULCNET_DIR) -MD -MP -c -o $@ $<
 
 $(OBJ_DIR)/ulcnet_model_io.o: $(ULCNET_DIR)/ulcnet_model_io.c $(ULCNET_DIR)/ulcnet_model_io.h | _cfg_guard
 	$(CC) $(LIB_CFLAGS) -I$(ULCNET_DIR) -MD -MP -c -o $@ $<
@@ -546,6 +554,8 @@ $(BIN_DIR)/test_array_sample_beam: $(OBJ_DIR)/test_array_sample_beam.o $(UNIT_LI
 
 # The model stream and the pre/post objects it drives.
 ULCNET_4CH_OBJS := $(OBJ_DIR)/ulcnet_stream.o \
+                   $(OBJ_DIR)/ulcnet_grid.o \
+                   $(OBJ_DIR)/ulcnet_process.o \
                    $(OBJ_DIR)/ulcnet_prepost.o \
                    $(OBJ_DIR)/ulcnet_model_io.o
 

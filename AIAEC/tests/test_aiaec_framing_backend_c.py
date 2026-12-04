@@ -10,7 +10,7 @@ the bit-exact twin of torch.stft/istft(center=True)). One program serves both
 grids: n_fft is an argument. The fixture first builds audiolib's NE10 static lib
 the way the AEC C tests document it. The driver shares ONE FftHandle across
 analysis and synthesis (strictly sequential), the sharing contract the pipeline
-variants rely on. The Align-ULCNet back end (ulcnet_model_io_post_frame)
+variants rely on. The Align-ULCNet back end (ulcnet_prepost_post_frame)
 and the DeepVQE-S CCM kernel are checked against their Python statements at
 the same widths.
 
@@ -265,7 +265,7 @@ def test_emission_timing_contract(driver):
 
 @pytest.mark.parametrize('scalar_twin', [False, True], ids=['shipped', 'scalar_twin'])
 def test_ulcnet_back_end_matches_python(driver, audio_common_lib, scalar_twin):
-    """The shipped back end (ulcnet_model_io_validate_run + post_frame over a
+    """The shipped back end (ulcnet_prepost_validate_run + post_frame over a
     state with the features written and nothing registered): the compressed error times the planar mask,
     then the inverse signed power, against the same statement in torch.
     scalar_twin builds the scalar twin that a NEON build replaces."""
@@ -275,18 +275,18 @@ def test_ulcnet_back_end_matches_python(driver, audio_common_lib, scalar_twin):
     source.write_text(r"""
 #include <stdio.h>
 #include <stdlib.h>
-#include "ulcnet_model_io.h"
+#include "ulcnet_prepost.h"
 #define BINS_MAX 513
 _Alignas(16) static unsigned char pool[1024 * 1024];
 int main(int argc, char **argv) {
     static float in[4][BINS_MAX], zero[BINS_MAX], out[2][BINS_MAX];
     UlcnetGridSpec spec;
     UlcnetGrid grid;
-    UlcnetModelIoDescriptor descriptor;
-    UlcnetModelIoMemReq req;
-    UlcnetModelIoState *state;
-    UlcnetModelIoInputs inputs;
-    UlcnetModelIoOutputs outputs;
+    UlcnetPrepostConfig cfg;
+    UlcnetPrepost *state;
+    size_t bytes;
+    UlcnetPrepostInputs inputs;
+    UlcnetPrepostOutputs outputs;
     FILE *fi, *fo;
     int n_bins;
     if (argc != 4) return 2;
@@ -296,20 +296,21 @@ int main(int argc, char **argv) {
     if (!fi || !fo) return 3;
     for (int row = 0; row < 4; ++row)
         if (fread(in[row], sizeof(float), (size_t)n_bins, fi) != (size_t)n_bins) return 4;
-    spec.sample_rate = 16000; spec.n_fft = 2 * (n_bins - 1); spec.delay_depth = 8;
-    if (ulcnet_grid_make(&grid, &spec) != ULCNET_GRID_OK || grid.n_bins != n_bins) return 5;
-    if (ulcnet_model_io_descriptor_default(&grid, &descriptor) != 0) return 5;
-    if (ulcnet_model_io_get_mem_requirements(&descriptor, &req) != 0 || req.bytes > sizeof pool) return 5;
-    state = ulcnet_model_io_init(pool, req.bytes, &descriptor, NULL);   /* no state registered */
+    spec.sample_rate = 16000; spec.n_fft = 2 * (n_bins - 1); spec.delay_depth = 8; spec.frames_per_call = 1;
+    if (ulcnet_grid_make(&spec, &grid) != ULCNET_GRID_OK || grid.n_bins != n_bins) return 5;
+    if (ulcnet_prepost_config_defaults(&cfg, &grid) != 0) return 5;   /* no state registered */
+    bytes = ulcnet_prepost_get_mem_size(&cfg);
+    if (bytes == 0 || bytes > sizeof pool) return 5;
+    state = ulcnet_prepost_init(&cfg, pool, bytes);
     if (!state) return 5;
-    if (ulcnet_model_io_pre_frame(state, 0, in[0], in[1], zero, zero, 0) != 0) return 6;
-    if (ulcnet_model_io_views(state, &inputs, &outputs) != 0) return 6;
+    if (ulcnet_prepost_pre_frame(state, 0, in[0], in[1], zero, zero, 0) != 0) return 6;
+    if (ulcnet_prepost_views(state, &inputs, &outputs) != 0) return 6;
     if (outputs.spectrum_ri_elements != 2u * (size_t)n_bins) return 6;
     for (int bin = 0; bin < n_bins; ++bin) {          /* the planar mask: real plane, then imaginary plane */
         outputs.output[bin] = in[2][bin];
         outputs.output[n_bins + bin] = in[3][bin];
     }
-    if (ulcnet_model_io_validate_run(state) != 0 || ulcnet_model_io_post_frame(state, 0, out[0], out[1]) != 0) return 7;
+    if (ulcnet_prepost_validate_run(state) != 0 || ulcnet_prepost_post_frame(state, 0, out[0], out[1]) != 0) return 7;
     for (int row = 0; row < 2; ++row)
         fwrite(out[row], sizeof(float), (size_t)n_bins, fo);
     fclose(fi); fclose(fo); return 0;
@@ -321,6 +322,8 @@ int main(int argc, char **argv) {
         [cc, '-O2', '-std=c11', '-ffp-contract=off', *flags,
          '-I', _ULCNET_DIR, '-I', _AC_INCLUDE, '-I', _AC_DIR,
          str(source), os.path.join(_ULCNET_DIR, 'ulcnet_model_io.c'),
+         os.path.join(_ULCNET_DIR, 'ulcnet_prepost.c'), os.path.join(_ULCNET_DIR, 'ulcnet_grid.c'),
+         os.path.join(_ULCNET_DIR, 'ulcnet_process.c'),
          audio_common_lib, '-lm', '-o', str(executable)],
         check=True, capture_output=True)
     torch.manual_seed(21)

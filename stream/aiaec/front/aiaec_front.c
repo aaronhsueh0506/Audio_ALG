@@ -1,13 +1,24 @@
 #include "aiaec_front.h"
 #include "aiaec_front_internal.h"
-#include "aiaec_front_test.h"
 
 #include <string.h>
 
 #include "aec.h"
+#include "aiaec_internal.h"
 #include "stream_mem.h"
 
 #define FRONT_MAX_HOP_IN 65536
+
+struct AiaecFront {
+    Aec             *aec;
+    float           *mic_f;
+    float           *far_f;
+    float           *formed;
+    AiaecAlignEvent *events;
+    int              hop;
+    int              frames;
+    int              hop_in;
+};
 
 typedef struct Layout {
     size_t aec_bytes;
@@ -20,60 +31,37 @@ static size_t take(size_t *cur, size_t bytes) {
     return off;
 }
 
-void aiaec_front_config_defaults(AiaecFrontConfig *fc, const AiaecConfig *grid) {
-    if (!fc) return;
-    memset(fc, 0, sizeof(*fc));
-    if (grid) fc->grid = *grid;
-    fc->delay_mode = AIAEC_FRONT_DELAY_MATCHED;
-    fc->delay_num_filters = 5;
-    fc->fixed_delay_samples = -1;
-}
-
-static void build_aec_config(const AiaecFrontConfig *fc, AecConfig *c) {
-    aec_config_from_level(c, AEC_LEVEL_BALANCED, fc->grid.sr);
-    c->fft_size = fc->grid.fft;
-    c->delay_mode = (AecDelayMode)fc->delay_mode;
-    c->delay_num_filters = fc->delay_num_filters;
-    c->fixed_delay_samples = fc->fixed_delay_samples;
+/* The delay policy: BALANCED level, the online matched-filter estimate over 5 filters, the residual state of the AEC. */
+static void build_aec_config(const AiaecConfig *cfg, AecConfig *c) {
+    aec_config_from_level(c, AEC_LEVEL_BALANCED, cfg->sr);
+    c->fft_size = cfg->fft;
+    c->delay_mode = AEC_DELAY_MATCHED;
+    c->delay_num_filters = 5;
+    c->fixed_delay_samples = -1;
     c->residual = AEC_RESIDUAL_STATE;
 }
 
-static int validate(const AiaecFrontConfig *fc, int *hop) {
+static int validate(const AiaecConfig *cfg, int *hop) {
     AecSignalGrid g;
-    if (!fc) return AIAEC_ERR_NULL;
+    if (!cfg) return AIAEC_ERR_NULL;
     /* The front feeds a residual: only the hybrid model takes one. The same codes as aiaec_get_mem_size() for a bad id. */
-    if (fc->grid.model_id != AIAEC_MODEL_ID_HYBRID)
-        return fc->grid.model_id == AIAEC_MODEL_ID_E2E ? AIAEC_ERR_INPUT_KIND : AIAEC_ERR_MODEL_ID;
-    if (aec_resolve_signal_grid(fc->grid.sr, fc->grid.fft, &g) != AEC_OK || g.is_legacy) return AIAEC_ERR_GRID;
-    if (fc->grid.hop_in <= 0 || fc->grid.hop_in > FRONT_MAX_HOP_IN || fc->grid.hop_in % g.hop_size != 0)
-        return AIAEC_ERR_IN_HOP;
-    switch (fc->delay_mode) {
-    case AIAEC_FRONT_DELAY_MATCHED:
-        if (fc->delay_num_filters < 1 || fc->delay_num_filters > 5 || fc->fixed_delay_samples >= 0)
-            return AIAEC_FRONT_ERR_DELAY;
-        break;
-    case AIAEC_FRONT_DELAY_FIXED:
-        if (fc->fixed_delay_samples < 0) return AIAEC_FRONT_ERR_DELAY;
-        break;
-    case AIAEC_FRONT_DELAY_EXTERNAL:
-        if (fc->fixed_delay_samples >= 0) return AIAEC_FRONT_ERR_DELAY;
-        break;
-    default:
-        return AIAEC_FRONT_ERR_DELAY;
-    }
+    if (cfg->model_id != AIAEC_MODEL_ID_HYBRID)
+        return cfg->model_id == AIAEC_MODEL_ID_E2E ? AIAEC_ERR_INPUT_KIND : AIAEC_ERR_MODEL_ID;
+    if (aec_resolve_signal_grid(cfg->sr, cfg->fft, &g) != AEC_OK || g.is_legacy) return AIAEC_ERR_GRID;
+    if (cfg->hop_in <= 0 || cfg->hop_in > FRONT_MAX_HOP_IN || cfg->hop_in % g.hop_size != 0) return AIAEC_ERR_IN_HOP;
     *hop = g.hop_size;
     return AIAEC_OK;
 }
 
-static int plan(const AiaecFrontConfig *fc, int *hop, Layout *l) {
+static int plan(const AiaecConfig *cfg, int *hop, Layout *l) {
     AecConfig ac;
     size_t cur = 0, n;
-    int rc = validate(fc, hop);
+    int rc = validate(cfg, hop);
     if (rc != AIAEC_OK) return rc;
-    build_aec_config(fc, &ac);
+    build_aec_config(cfg, &ac);
     l->aec_bytes = aec_get_mem_size(&ac);
     if (l->aec_bytes == 0) return AIAEC_FRONT_ERR_AEC;
-    n = (size_t)fc->grid.hop_in;
+    n = (size_t)cfg->hop_in;
     take(&cur, sizeof(AiaecFront));
     l->aec_off = take(&cur, l->aec_bytes);
     l->mic_off = take(&cur, n * sizeof(float));
@@ -84,60 +72,44 @@ static int plan(const AiaecFrontConfig *fc, int *hop, Layout *l) {
     return MEM_SIZE_INVALID(l->total) ? AIAEC_ERR_POOL : AIAEC_OK;
 }
 
-size_t aiaec_front_get_mem_size_cfg(const AiaecFrontConfig *fc) {
+int aiaec_front_get_mem_size(const AiaecConfig *cfg, StreamMemReq *req) {
     Layout l;
-    int hop;
-    return plan(fc, &hop, &l) == AIAEC_OK ? l.total : 0;
+    int hop, rc;
+    if (!req) return AIAEC_ERR_NULL;
+    rc = plan(cfg, &hop, &l);
+    if (rc != AIAEC_OK) return rc;
+    req->alignment = AIAEC_FRONT_ALIGNMENT;
+    req->bytes = (uint64_t)l.total;
+    return AIAEC_OK;
 }
 
-AiaecFront *aiaec_front_init_cfg(void *pool, size_t pool_bytes, const AiaecFrontConfig *fc, int *err) {
+int aiaec_front_init(const AiaecConfig *cfg, void *pool, size_t pool_bytes, AiaecFront **out) {
     Layout l;
     AecConfig ac;
     AiaecFront *f;
     unsigned char *base = (unsigned char *)pool;
-    int hop = 0, rc = plan(fc, &hop, &l);
+    int hop = 0, rc;
 
-    if (rc == AIAEC_OK && !pool) rc = AIAEC_ERR_NULL;
-    if (rc == AIAEC_OK && (((uintptr_t)pool % AIAEC_FRONT_ALIGNMENT) != 0 || pool_bytes < l.total))
-        rc = AIAEC_ERR_POOL;
-    if (rc != AIAEC_OK) {
-        if (err) *err = rc;
-        return NULL;
-    }
+    if (!out) return AIAEC_ERR_NULL;
+    *out = NULL;
+    rc = plan(cfg, &hop, &l);
+    if (rc != AIAEC_OK) return rc;
+    if (!pool) return AIAEC_ERR_NULL;
+    if (((uintptr_t)pool % AIAEC_FRONT_ALIGNMENT) != 0 || pool_bytes < l.total) return AIAEC_ERR_POOL;
     memset(base, 0, l.total);
     f = (AiaecFront *)base;
-    build_aec_config(fc, &ac);
+    build_aec_config(cfg, &ac);
     f->aec = aec_init(base + l.aec_off, l.aec_bytes, &ac);
-    if (!f->aec) {
-        if (err) *err = AIAEC_FRONT_ERR_AEC;
-        return NULL;
-    }
+    if (!f->aec) return AIAEC_FRONT_ERR_AEC;
     f->mic_f = (float *)(base + l.mic_off);
     f->far_f = (float *)(base + l.far_off);
     f->formed = (float *)(base + l.formed_off);
     f->events = (AiaecAlignEvent *)(base + l.events_off);
     f->hop = hop;
-    f->hop_in = fc->grid.hop_in;
-    f->frames = fc->grid.hop_in / hop;
-    if (err) *err = AIAEC_OK;
-    return f;
-}
-
-size_t aiaec_front_get_mem_size(const AiaecConfig *grid) {
-    AiaecFrontConfig fc;
-    if (!grid) return 0;
-    aiaec_front_config_defaults(&fc, grid);
-    return aiaec_front_get_mem_size_cfg(&fc);
-}
-
-AiaecFront *aiaec_front_init(void *pool, size_t pool_bytes, const AiaecConfig *grid, int *err) {
-    AiaecFrontConfig fc;
-    if (!grid) {
-        if (err) *err = AIAEC_ERR_NULL;
-        return NULL;
-    }
-    aiaec_front_config_defaults(&fc, grid);
-    return aiaec_front_init_cfg(pool, pool_bytes, &fc, err);
+    f->hop_in = cfg->hop_in;
+    f->frames = cfg->hop_in / hop;
+    *out = f;
+    return AIAEC_OK;
 }
 
 AiaecAlignEvent aiaec_front_event_from_delay_state(int delay_state) {
@@ -172,40 +144,16 @@ static int run(AiaecFront *f, const float *mic, const float *far, AiaecFrontOut 
     return AIAEC_OK;
 }
 
-static int gate(const AiaecFront *f, const void *mic, const void *far, int samples, AiaecFrontOut *out) {
+int aiaec_front_process_i16(AiaecFront *f, const int16_t *mic, const int16_t *far, int samples, AiaecFrontOut *out) {
+    int rc = AIAEC_OK;
     if (out) memset(out, 0, sizeof(*out));
     if (!f || !mic || !far || !out) return AIAEC_ERR_NULL;
     if (samples != f->hop_in) return AIAEC_ERR_INPUT_SIZE;
-    return AIAEC_OK;
-}
-
-int aiaec_front_process_f32(AiaecFront *f, const float *mic, const float *far, int samples,
-                            AiaecFrontOut *out) {
-    int rc = gate(f, mic, far, samples, out);
-    if (rc != AIAEC_OK) return rc;
-    rc = run(f, mic, far, out);
-    if (rc != AIAEC_OK) memset(out, 0, sizeof(*out));
-    return rc;
-}
-
-int aiaec_front_process_i16(AiaecFront *f, const int16_t *mic, const int16_t *far, int samples,
-                            AiaecFrontOut *out) {
-    int i, rc = gate(f, mic, far, samples, out);
-    if (rc != AIAEC_OK) return rc;
-    for (i = 0; i < samples; ++i) {
-        f->mic_f[i] = (float)mic[i] / 32768.0f;
-        f->far_f[i] = (float)far[i] / 32768.0f;
-    }
+    stream_s16_to_f32(f->mic_f, mic, (size_t)samples);
+    stream_s16_to_f32(f->far_f, far, (size_t)samples);
     rc = run(f, f->mic_f, f->far_f, out);
     if (rc != AIAEC_OK) memset(out, 0, sizeof(*out));
     return rc;
-}
-
-void aiaec_front_reset(AiaecFront *f) {
-    if (!f) return;
-    aec_reset(f->aec);
-    memset(f->formed, 0, (size_t)f->hop_in * sizeof(float));
-    memset(f->events, 0, (size_t)f->frames * sizeof(AiaecAlignEvent));
 }
 
 void aiaec_front_fill_align_input(const AiaecFrontOut *out, AiaecInput *in) {
@@ -218,4 +166,33 @@ void aiaec_front_fill_align_input(const AiaecFrontOut *out, AiaecInput *in) {
     in->u.residual_far.far_in = out->raw_far;
     in->u.residual_far.events = out->events;
     in->u.residual_far.event_count = out->event_count;
+}
+
+int aiaec_front_preprocess(AiaecFront *f, AiaecCtx *ctx, const int16_t *mic, const int16_t *far, StreamWork *work) {
+    AiaecFrontOut out;
+    AiaecInput in;
+    int rc;
+
+    if (work) memset(work, 0, sizeof(*work));
+    if (!f || !ctx || !mic || !far || !work) return AIAEC_ERR_NULL;
+    rc = aiaec_precheck(ctx, AIAEC_INPUT_RESIDUAL_FAR, f->hop_in, f->frames);
+    if (rc != AIAEC_OK) return rc;
+    rc = aiaec_front_process_i16(f, mic, far, f->hop_in, &out);
+    if (rc != AIAEC_OK) return rc;
+    aiaec_front_fill_align_input(&out, &in);
+    return aiaec_preprocess(ctx, &in, work);
+}
+
+void aiaec_front_reset(AiaecFront *f) {
+    if (!f) return;
+    aec_reset(f->aec);
+    memset(f->formed, 0, (size_t)f->hop_in * sizeof(float));
+    memset(f->events, 0, (size_t)f->frames * sizeof(AiaecAlignEvent));
+}
+
+const char *aiaec_front_status_text(int code) {
+    switch (code) {
+    case AIAEC_FRONT_ERR_AEC: return "the AEC library refused the resolved configuration";
+    default: return aiaec_status_text(code);
+    }
 }

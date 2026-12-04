@@ -1,54 +1,67 @@
-/* Align-ULCNet pre/post class (contract: ulcnet_prepost.h): object lifecycle, pool carve and per-frame forwarders over
- * ulcnet_model_io.c. Requires -ffp-contract=off. No heap in _init, no globals, no stdio. */
+/* Align-ULCNet pre/post class (contract: ulcnet_prepost.h): lifecycle, pool carve, accelerator views and the per-frame
+ * functions over the math of ulcnet_process.c. Requires -ffp-contract=off. No heap in _init, no globals, no stdio. */
 
 #include "ulcnet_prepost.h"
 
+#include "ulcnet_process.h"
 #include "utility/mem_align.h"
+#include "utility/simd_kernel_nn.h"
 
-#include <stdlib.h>
+#include <math.h>
+#include <stdint.h>
 #include <string.h>
 
-/* Pool carve alignment, shared with ulcnet_model_io so one cursor serves both regions. */
-#define PP_ALIGN ((size_t)ULCNET_MODEL_IO_ALIGNMENT)
+#define PP_ALIGN ((size_t)ULCNET_PREPOST_ALIGNMENT)
 
 struct UlcnetPrepost {
-    UlcnetModelIoState *io;
+    UlcnetGrid grid;
 
-    /* _create bookkeeping; 0 for an _init instance. */
-    void *heap_base;
+    float *output;
+
+    /* The application's recurrent state, borrowed: NULL and 0 when none is registered. */
+    float *key_history;
+    float *value_history;
+    float *logit_history;
+    float *h_gru;
+    size_t key_history_elements;
+    size_t value_history_elements;
+    size_t logit_history_elements;
+    size_t h_gru_elements;
+
+    /* Feature tensors computed by pre_frame(), and the compressed error spectrum kept for post_frame(). */
+    float *error_mag;
+    float *far_mag;
+    float *error_cos;
+    float *error_sin;
+    float *error_ri;
+    float *frame_reset;   /* [frames]; packet boundary only, NULL otherwise */
+
+    unsigned int state_generation;
 };
 
-/* Build identity a pool is valid for: grid, layout and carve versions, delay depth (a pool handed across a grid or D
- * change is refused). The state registration is not in it: the buffers are borrowed and change no pool byte. */
-static uint32_t pp_build_hash(const UlcnetGrid *grid, uint32_t layout, int frames) {
-    uint32_t h = AC_FNV1A_SEED;
-    h = ac_fnv1a_u32(h, (uint32_t)grid->sample_rate);
-    h = ac_fnv1a_u32(h, (uint32_t)grid->n_fft);
-    h = ac_fnv1a_u32(h, layout);
-    h = ac_fnv1a_u32(h, (uint32_t)ULCNET_PREPOST_CARVE_VERSION);
-    h = ac_fnv1a_u32(h, (uint32_t)grid->delay_depth);
-    if (frames > 1) h = ac_fnv1a_u32(h, (uint32_t)frames);
-    return ac_memreq_abi_hash(h);
-}
-
-/* Walk the layout once: base == NULL sizes it, otherwise it also carves; get_mem_size and init share this walk so
- * their order agrees. The model-I/O block is a sub-pool at its own alignment; its init (with the registration)
- * runs here. */
-static int pp_layout(UlcnetPrepost *p, unsigned char *base,
-                     const UlcnetModelIoDescriptor *descriptor,
-                     const UlcnetModelIoStateBuffers *buffers,
-                     const UlcnetModelIoMemReq *io_req,
-                     size_t *total) {
+/* One walk for sizing (base == NULL) and carving, so get_mem_size and init agree. */
+static int pp_layout(UlcnetPrepost *p, unsigned char *base, const UlcnetGrid *grid, size_t *total) {
+    const size_t spectrum = ulcnet_prepost_spectrum_elements(grid);
+    const size_t spectrum_ri = ulcnet_prepost_spectrum_ri_elements(grid);
     size_t cursor = 0;
     void *ptr = NULL;
 
-    if (ck_carve(base, &cursor, 1u, sizeof(UlcnetPrepost), &ptr) != 0) return -1;
+#define CARVE(field, count, type)                                                                  \
+    do {                                                                                           \
+        ptr = NULL;                                                                                \
+        if ((count) != 0u && ck_carve(base, &cursor, (count), sizeof(type), &ptr) != 0) return -1; \
+        if (base && p && (count) != 0u) p->field = (type *)ptr;                                    \
+    } while (0)
 
-    if (ck_carve(base, &cursor, io_req->bytes, 1u, &ptr) != 0) return -1;
-    if (base && p) {
-        p->io = ulcnet_model_io_init(ptr, io_req->bytes, descriptor, buffers);
-        if (!p->io) return -1;
-    }
+    if (ck_carve(base, &cursor, 1u, sizeof(UlcnetPrepost), &ptr) != 0) return -1;
+    CARVE(error_mag, spectrum, float);
+    CARVE(far_mag, spectrum, float);
+    CARVE(error_cos, spectrum, float);
+    CARVE(error_sin, spectrum, float);
+    CARVE(error_ri, spectrum_ri, float);
+    CARVE(output, spectrum_ri, float);
+    CARVE(frame_reset, ulcnet_prepost_frame_reset_elements(grid), float);
+#undef CARVE
 
     *total = ck_align16_size(cursor);
     return MEM_SIZE_INVALID(*total) ? -1 : 0;
@@ -61,172 +74,164 @@ int ulcnet_prepost_config_defaults(UlcnetPrepostConfig *cfg, const UlcnetGrid *g
     return 0;
 }
 
-/* The registration of the config, in the model-I/O form (one validator, there). */
-static void pp_buffers(const UlcnetPrepostConfig *cfg,
-                       UlcnetModelIoStateBuffers *buffers) {
-    buffers->key_history = cfg->key_history;
-    buffers->key_history_elements = cfg->key_history_elements;
-    buffers->value_history = cfg->value_history;
-    buffers->value_history_elements = cfg->value_history_elements;
-    buffers->logit_history = cfg->logit_history;
-    buffers->logit_history_elements = cfg->logit_history_elements;
-    buffers->h_gru = cfg->h_gru;
-    buffers->gru_hidden_elements = cfg->gru_hidden_elements;
-}
-
 static int pp_check_config(const UlcnetPrepostConfig *cfg) {
-    UlcnetModelIoStateBuffers buffers;
     if (!cfg || ulcnet_grid_validate(&cfg->grid) != ULCNET_GRID_OK) return -1;
-    pp_buffers(cfg, &buffers);
-    return ulcnet_model_io_state_buffers_validate(&buffers);
+    return ulcnet_registration_check(cfg->key_history, cfg->key_history_elements, cfg->value_history,
+                                     cfg->value_history_elements, cfg->logit_history,
+                                     cfg->logit_history_elements, cfg->h_gru, cfg->h_gru_elements);
 }
 
-static int pp_descriptor_for(const UlcnetPrepostConfig *cfg,
-                             UlcnetModelIoDescriptor *out) {
-    if (cfg->frames_per_call < 0) return -1;
-    if (cfg->frames_per_call >= 2
-            ? ulcnet_model_io_descriptor_default_packet(&cfg->grid, cfg->frames_per_call, out) != 0
-            : ulcnet_model_io_descriptor_default(&cfg->grid, out) != 0)
-        return -1;
-    if (cfg->model_layout_version)
-        out->layout_version = cfg->model_layout_version;
-    return ulcnet_model_io_descriptor_validate(&cfg->grid, out);
-}
-
-int ulcnet_prepost_get_mem_size(const UlcnetPrepostConfig *cfg,
-                                UlcnetPrepostMemReq *req) {
-    UlcnetModelIoDescriptor descriptor;
-    UlcnetModelIoMemReq io_req;
+size_t ulcnet_prepost_get_mem_size(const UlcnetPrepostConfig *cfg) {
     size_t total = 0;
 
-    if (!req || pp_check_config(cfg) != 0) return -1;
-    if (pp_descriptor_for(cfg, &descriptor) != 0) return -1;
-    if (ulcnet_model_io_get_mem_requirements(&descriptor, &io_req) != 0)
-        return -1;
-    if (pp_layout(NULL, NULL, &descriptor, NULL, &io_req, &total) != 0)
-        return -1;
-
-    memset(req, 0, sizeof(*req));
-    req->descriptor_version = ULCNET_PREPOST_DESCRIPTOR_VERSION;
-    req->layout_version = descriptor.layout_version;
-    req->build_flags_hash = pp_build_hash(&cfg->grid, descriptor.layout_version,
-                                          ulcnet_model_io_descriptor_frames(&descriptor));
-    req->alignment = (uint32_t)(io_req.alignment > PP_ALIGN
-                                ? io_req.alignment : PP_ALIGN);
-    req->bytes = (uint64_t)total;
-    return 0;
+    if (pp_check_config(cfg) != 0) return 0u;
+    if (pp_layout(NULL, NULL, &cfg->grid, &total) != 0) return 0u;
+    return total;
 }
 
-UlcnetPrepost *ulcnet_prepost_init_ex(void *pool, size_t bytes,
-                                      const UlcnetPrepostConfig *cfg,
-                                      const UlcnetPrepostMemReq *expected) {
-    UlcnetModelIoDescriptor descriptor;
-    UlcnetModelIoStateBuffers buffers;
-    UlcnetModelIoMemReq io_req;
-    UlcnetPrepostMemReq req;
+/* Zero the registered tensors; unregistered (NULL) ones are skipped. */
+static void pp_zero_registered(UlcnetPrepost *p) {
+    if (p->key_history) memset(p->key_history, 0, p->key_history_elements * sizeof(float));
+    if (p->value_history) memset(p->value_history, 0, p->value_history_elements * sizeof(float));
+    if (p->logit_history) memset(p->logit_history, 0, p->logit_history_elements * sizeof(float));
+    if (p->h_gru) memset(p->h_gru, 0, p->h_gru_elements * sizeof(float));
+}
+
+UlcnetPrepost *ulcnet_prepost_init(const UlcnetPrepostConfig *cfg, void *pool, size_t bytes) {
+    const size_t want = ulcnet_prepost_get_mem_size(cfg);
     UlcnetPrepost *p;
     size_t total = 0;
 
-    if (!pool || ulcnet_prepost_get_mem_size(cfg, &req) != 0) return NULL;
-    if (bytes < (size_t)req.bytes) return NULL;
-    if (((uintptr_t)pool % (uintptr_t)req.alignment) != 0u) return NULL;
-    if (expected) {
-        if (expected->descriptor_version != req.descriptor_version ||
-            expected->layout_version != req.layout_version ||
-            expected->build_flags_hash != req.build_flags_hash ||
-            expected->alignment != req.alignment ||
-            expected->bytes != req.bytes) {
-            return NULL;
-        }
-    }
-    if (pp_descriptor_for(cfg, &descriptor) != 0) return NULL;
-    if (ulcnet_model_io_get_mem_requirements(&descriptor, &io_req) != 0)
-        return NULL;
-    pp_buffers(cfg, &buffers);
+    if (!pool || want == 0u || bytes < want) return NULL;
+    if (((uintptr_t)pool % (uintptr_t)PP_ALIGN) != 0u) return NULL;
 
     /* Zero the whole control region first so a poisoned pool initialises like a zeroed one. */
-    memset(pool, 0, (size_t)req.bytes);
+    memset(pool, 0, want);
     p = (UlcnetPrepost *)pool;
+    if (pp_layout(p, (unsigned char *)pool, &cfg->grid, &total) != 0) return NULL;
+    if (total != want) return NULL;   /* sizing/carve agreement */
 
-    if (pp_layout(p, (unsigned char *)pool, &descriptor, &buffers, &io_req,
-                  &total) != 0)
-        return NULL;
-    if (total != (size_t)req.bytes) return NULL;   /* sizing/carve agreement */
-
+    p->grid = cfg->grid;
+    p->key_history = cfg->key_history;
+    p->value_history = cfg->value_history;
+    p->logit_history = cfg->logit_history;
+    p->h_gru = cfg->h_gru;
+    p->key_history_elements = cfg->key_history_elements;
+    p->value_history_elements = cfg->value_history_elements;
+    p->logit_history_elements = cfg->logit_history_elements;
+    p->h_gru_elements = cfg->h_gru_elements;
+    pp_zero_registered(p);
+    p->state_generation = 1u;
     return p;
-}
-
-UlcnetPrepost *ulcnet_prepost_init(void *pool, size_t bytes,
-                                   const UlcnetPrepostConfig *cfg) {
-    return ulcnet_prepost_init_ex(pool, bytes, cfg, NULL);
-}
-
-UlcnetPrepost *ulcnet_prepost_create(const UlcnetPrepostConfig *cfg) {
-    UlcnetPrepostMemReq req;
-    UlcnetPrepost *p;
-    void *mem = NULL;
-
-    if (ulcnet_prepost_get_mem_size(cfg, &req) != 0) return NULL;
-#if defined(_ISOC11_SOURCE) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L)
-    mem = aligned_alloc((size_t)req.alignment, (size_t)req.bytes);
-#else
-    if (posix_memalign(&mem, (size_t)req.alignment, (size_t)req.bytes) != 0)
-        mem = NULL;
-#endif
-    if (!mem) return NULL;
-    p = ulcnet_prepost_init(mem, (size_t)req.bytes, cfg);
-    if (!p) {
-        free(mem);
-        return NULL;
-    }
-    p->heap_base = mem;
-    return p;
-}
-
-void ulcnet_prepost_destroy(UlcnetPrepost *p) {
-    void *base;
-    if (!p) return;
-    base = p->heap_base;
-    p->heap_base = NULL;   /* nothing to free for a pool instance; repeat calls are no-ops */
-    if (base) free(base);
-}
-
-void ulcnet_prepost_reset(UlcnetPrepost *p) {
-    if (!p) return;
-    ulcnet_model_io_reset(p->io);
 }
 
 void ulcnet_prepost_zero_state(UlcnetPrepost *p) {
     if (!p) return;
-    ulcnet_model_io_reset(p->io);
+    pp_zero_registered(p);
+    ++p->state_generation;
 }
 
-uint32_t ulcnet_prepost_state_generation(const UlcnetPrepost *p) {
-    return p ? ulcnet_model_io_state_generation(p->io) : 0u;
+void ulcnet_prepost_reset(UlcnetPrepost *p) {
+    if (!p) return;
+    ulcnet_prepost_zero_state(p);
+    memset(p->error_mag, 0, ulcnet_prepost_spectrum_elements(&p->grid) * sizeof(float));
+    memset(p->far_mag, 0, ulcnet_prepost_spectrum_elements(&p->grid) * sizeof(float));
+    memset(p->error_cos, 0, ulcnet_prepost_spectrum_elements(&p->grid) * sizeof(float));
+    memset(p->error_sin, 0, ulcnet_prepost_spectrum_elements(&p->grid) * sizeof(float));
+    memset(p->error_ri, 0, ulcnet_prepost_spectrum_ri_elements(&p->grid) * sizeof(float));
+    memset(p->output, 0, ulcnet_prepost_spectrum_ri_elements(&p->grid) * sizeof(float));
+    if (p->frame_reset) memset(p->frame_reset, 0, ulcnet_prepost_frame_reset_elements(&p->grid) * sizeof(float));
 }
 
-const UlcnetModelIoDescriptor *ulcnet_prepost_descriptor(const UlcnetPrepost *p) {
-    return p ? ulcnet_model_io_descriptor(p->io) : NULL;
+unsigned int ulcnet_prepost_state_generation(const UlcnetPrepost *p) {
+    return p ? p->state_generation : 0u;
 }
 
-int ulcnet_prepost_pre_frame(UlcnetPrepost *p, int slot,
-                             const float *err_re, const float *err_im,
+const UlcnetGrid *ulcnet_prepost_grid(const UlcnetPrepost *p) {
+    return p ? &p->grid : NULL;
+}
+
+int ulcnet_prepost_pre_frame(UlcnetPrepost *p, int slot, const float *error_re, const float *error_im,
                              const float *far_re, const float *far_im, int event) {
-    if (!p) return ULCNET_PREPOST_ERR_ARG;
-    return ulcnet_model_io_pre_frame(p->io, slot, err_re, err_im, far_re, far_im, event);
+    size_t bins, at;
+
+    if (!p || !error_re || !error_im || !far_re || !far_im || slot < 0 || slot >= p->grid.frames_per_call ||
+        (event != 0 && !p->frame_reset)) {
+        return ULCNET_PREPOST_ERR_ARG;
+    }
+    bins = (size_t)p->grid.n_bins;
+    at = (size_t)slot * bins;
+    /* The NEON build stages the far planes in the start of `output`, which views() NaN-fills only after every frame's
+     * front end. */
+    ulcnet_front_end(p->grid.n_bins, error_re, error_im, far_re, far_im, p->error_mag + at, p->far_mag + at,
+                     p->error_cos + at, p->error_sin + at, p->error_ri + 2u * at, p->output);
+    if (p->frame_reset) p->frame_reset[slot] = event != 0 ? 1.0f : 0.0f;
+    return ULCNET_PREPOST_OK;
 }
 
-int ulcnet_prepost_views(UlcnetPrepost *p, UlcnetModelIoInputs *inputs, UlcnetModelIoOutputs *outputs) {
-    if (!p) return -1;
-    return ulcnet_model_io_views(p->io, inputs, outputs);
+int ulcnet_prepost_views(UlcnetPrepost *p, UlcnetPrepostInputs *inputs, UlcnetPrepostOutputs *outputs) {
+    if (!p || !inputs || !outputs) return ULCNET_PREPOST_ERR_ARG;
+    skn_fill_f32(p->output, ulcnet_prepost_spectrum_ri_elements(&p->grid), NAN);
+
+    memset(inputs, 0, sizeof(*inputs));
+    memset(outputs, 0, sizeof(*outputs));
+    inputs->error_mag = p->error_mag;
+    inputs->far_mag = p->far_mag;
+    inputs->error_cos = p->error_cos;
+    inputs->error_sin = p->error_sin;
+    inputs->key_history = p->key_history;
+    inputs->value_history = p->value_history;
+    inputs->logit_history = p->logit_history;
+    inputs->h_gru = p->h_gru;
+    inputs->spectrum_bins_elements = ulcnet_prepost_spectrum_elements(&p->grid);
+    inputs->key_history_elements = p->key_history_elements;
+    inputs->value_history_elements = p->value_history_elements;
+    inputs->logit_history_elements = p->logit_history_elements;
+    inputs->h_gru_elements = p->h_gru_elements;
+    inputs->frame_reset = p->frame_reset;
+    inputs->frame_reset_elements = ulcnet_prepost_frame_reset_elements(&p->grid);
+
+    outputs->output = p->output;
+    outputs->key_history_out = p->key_history;
+    outputs->value_history_out = p->value_history;
+    outputs->logit_history_out = p->logit_history;
+    outputs->h_gru_out = p->h_gru;
+    outputs->spectrum_ri_elements = ulcnet_prepost_spectrum_ri_elements(&p->grid);
+    outputs->key_history_elements = p->key_history_elements;
+    outputs->value_history_elements = p->value_history_elements;
+    outputs->logit_history_elements = p->logit_history_elements;
+    outputs->h_gru_elements = p->h_gru_elements;
+    return ULCNET_PREPOST_OK;
 }
 
+/* Whole state buffers: a non-finite value anywhere in a window would reach `output` on a later frame. */
+static int pp_registered_all_finite(const UlcnetPrepost *p) {
+    return (!p->h_gru || skn_all_finite_f32(p->h_gru, p->h_gru_elements)) &&
+           (!p->key_history || skn_all_finite_f32(p->key_history, p->key_history_elements)) &&
+           (!p->value_history || skn_all_finite_f32(p->value_history, p->value_history_elements)) &&
+           (!p->logit_history || skn_all_finite_f32(p->logit_history, p->logit_history_elements));
+}
+
+/* State is updated in place by the accelerator, so a bad run cannot be rolled back: restart the recurrent state (the
+ * registered buffers; a runtime that holds the state itself sees the generation). */
 int ulcnet_prepost_validate_run(UlcnetPrepost *p) {
-    if (!p) return -1;
-    return ulcnet_model_io_validate_run(p->io);
+    if (!p) return ULCNET_PREPOST_ERR_ARG;
+    if (skn_all_finite_f32(p->output, ulcnet_prepost_spectrum_ri_elements(&p->grid)) && pp_registered_all_finite(p))
+        return ULCNET_PREPOST_OK;
+    ulcnet_prepost_zero_state(p);
+    return ULCNET_PREPOST_ERR_NONFINITE;
 }
 
 int ulcnet_prepost_post_frame(const UlcnetPrepost *p, int slot, float *out_re, float *out_im) {
-    if (!p) return ULCNET_PREPOST_ERR_ARG;
-    return ulcnet_model_io_post_frame(p->io, slot, out_re, out_im);
+    size_t bins, at;
+
+    if (!p || !out_re || !out_im || slot < 0 || slot >= p->grid.frames_per_call) return ULCNET_PREPOST_ERR_ARG;
+    bins = (size_t)p->grid.n_bins;
+    at = (size_t)slot * bins;
+    /* The mask of `slot` is its window in the real plane and in the imaginary plane of `output`. */
+    ulcnet_back_end(p->grid.n_bins, p->error_ri + 2u * at, p->output + at,
+                    p->output + (size_t)p->grid.frames_per_call * bins + at, out_re, out_im);
+    /* A finite mask can still overflow the inverse power, and a non-finite error bin passes straight through it. */
+    return skn_all_finite_f32(out_re, bins) && skn_all_finite_f32(out_im, bins) ? ULCNET_PREPOST_OK
+                                                                                 : ULCNET_PREPOST_ERR_NONFINITE;
 }

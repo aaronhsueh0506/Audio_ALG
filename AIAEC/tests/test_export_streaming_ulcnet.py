@@ -109,12 +109,12 @@ _GRID_PROBE = """
 #include <stdio.h>
 #include "ulcnet_model_io.h"
 int main(int argc, char **argv) {
-    UlcnetGridSpec spec = { .sample_rate = 0, .n_fft = 0, .delay_depth = 8 };
+    UlcnetGridSpec spec = { .sample_rate = 0, .n_fft = 0, .delay_depth = 8, .frames_per_call = 1 };
     UlcnetGrid grid;
     UlcnetModelIoDescriptor descriptor;
     if (argc != 3 || sscanf(argv[1], "%d", &spec.sample_rate) != 1 ||
         sscanf(argv[2], "%d", &spec.n_fft) != 1) return 2;
-    if (ulcnet_grid_make(&grid, &spec) != ULCNET_GRID_OK) return 3;
+    if (ulcnet_grid_make(&spec, &grid) != ULCNET_GRID_OK) return 3;
     if (ulcnet_model_io_descriptor_default(&grid, &descriptor) != 0) return 4;
     printf("%d %d %d %d\\n", grid.sample_rate, grid.n_fft, grid.hop, grid.n_bins);
     return 0;
@@ -161,7 +161,8 @@ def test_c_grid_accepts_every_exporter_grid(
     subprocess.run([
         compiler, '-std=c99', '-Wall', '-Werror',
         '-I', str(ulcnet_dir), '-I', str(ac_dir / 'include'), '-I', str(ac_dir),
-        str(probe), str(ulcnet_dir / 'ulcnet_model_io.c'), audio_common_lib,
+        str(probe), str(ulcnet_dir / 'ulcnet_grid.c'), str(ulcnet_dir / 'ulcnet_model_io.c'),
+        audio_common_lib,
         '-lm', '-o', str(executable),
     ], check=True, capture_output=True)
     c_rate, c_fft, c_hop, c_bins = (
@@ -320,16 +321,18 @@ def test_retired_boundary_switches_are_gone():
             gru_state_layout='split')
 
 
+def _ulcnet_headers():
+    """The text of the Align-ULCNet library headers (the macros live across them)."""
+    directory = Path(__file__).resolve().parents[2] / 'lib' / 'aiaec' / 'ulcnet'
+    return ''.join(path.read_text(encoding='utf-8') for path in sorted(directory.glob('ulcnet_*.h')))
+
+
 def test_c_descriptor_constants_match_export_contract():
-    # ulcnet_model_io.h moved to lib/aiaec/ulcnet/ in the single-model-release restructuring.
-    header = (
-        Path(__file__).resolve().parents[2]
-        / 'lib' / 'aiaec' / 'ulcnet' / 'ulcnet_model_io.h'
-    ).read_text(encoding='utf-8')
+    header = _ulcnet_headers()
     expected = {
         'ULCNET_MODEL_IO_LAYOUT_VERSION': STATE_LAYOUT_VERSION,
-        'ULCNET_MODEL_IO_MIN_D': MIN_DELAY_DEPTH,
-        'ULCNET_MODEL_IO_MAX_D': MAX_DELAY_DEPTH,
+        'ULCNET_GRID_MIN_D': MIN_DELAY_DEPTH,
+        'ULCNET_GRID_MAX_D': MAX_DELAY_DEPTH,
     }
     for name, value in expected.items():
         match = re.search(
@@ -344,28 +347,11 @@ def test_c_descriptor_constants_match_export_contract():
     # model's, not the library's; the C test programs that need them carry a
     # table, pinned by test_c_state_tables_are_one_table_and_match_the_exporter.
 
-    # The far-input enumeration is a two-sided contract: the exporter writes
-    # the numeric value into the metadata, the descriptor carries the same
-    # field, and both pipelines compare them. Pin the enumerators against the
-    # single Python table rather than restating the numbers here.
-    for name, value in FAR_INPUT_MODE_C_VALUES.items():
-        enumerator = 'ULCNET_FAR_' + (
-            'RAW' if name == 'raw_far' else name.replace('_far', '').upper()
-        )
-        match = re.search(
-            r'^\s+%s\s*=\s*(\d+)\s*,?' % re.escape(enumerator),
-            header,
-            flags=re.MULTILINE,
-        )
-        assert match is not None, enumerator
-        assert int(match.group(1)) == value, enumerator
-    assert 'int far_input_mode;' in header
-
     # The compression exponent is applied outside the graph; the C define and
     # the exporter constant could drift silently, so pin them here (the
     # exporter separately refuses checkpoints with any other exponent).
     match = re.search(
-        r'^#define\s+ULCNET_MODEL_IO_COMPRESSION_EXP\s+([0-9.]+)f\s*$',
+        r'^#define\s+ULCNET_COMPRESSION_EXP\s+([0-9.]+)f\s*$',
         header,
         flags=re.MULTILINE,
     )
@@ -375,11 +361,7 @@ def test_c_descriptor_constants_match_export_contract():
 
 def test_c_frontend_contract_equals_the_python_contract_version():
     """The board-side constant is the string the checkpoints are stamped with."""
-    # ulcnet_model_io.h moved to lib/aiaec/ulcnet/ in the single-model-release restructuring.
-    header = (
-        Path(__file__).resolve().parents[2]
-        / 'lib' / 'aiaec' / 'ulcnet' / 'ulcnet_model_io.h'
-    ).read_text(encoding='utf-8')
+    header = _ulcnet_headers()
     match = re.search(
         r'^#define\s+ULCNET_MODEL_IO_FRONTEND_CONTRACT\s+"([^"]+)"\s*$',
         header,
@@ -409,10 +391,11 @@ def test_exported_metadata_carries_the_checkpoint_frontend(tmp_path):
     for key, value in expected.items():
         assert metadata[key] == value
     # The C files the metadata names must exist: the front end and the mask
-    # back end are both in the model-I/O translation unit.
+    # back end are in the process unit, the state in the pre/post unit.
     repo = Path(__file__).resolve().parents[2]
-    for key in ('c_frontend_postprocess', 'c_model_io_state'):
-        assert metadata[key] == 'lib/aiaec/ulcnet/ulcnet_model_io.c'
+    for key, name in (('c_frontend_postprocess', 'ulcnet_process.c'),
+                      ('c_model_io_state', 'ulcnet_prepost.c')):
+        assert metadata[key] == 'lib/aiaec/ulcnet/' + name
         assert (repo / metadata[key]).is_file()
     written = json.loads(path.with_suffix('.json').read_text(encoding='utf-8'))
     props = {p.key: p.value for p in onnx.load(str(path)).metadata_props}

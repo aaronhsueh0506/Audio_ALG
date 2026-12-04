@@ -476,8 +476,10 @@ TARGET_ABI_SRCS := tests/test_target_abi.c \
  $(DFN2_DIR)/dfn2_grid.c $(DFN2_DIR)/dfn2_process.c $(DFN2_DIR)/dfn2_model_io.c $(DFN2_DIR)/dfn2_prepost.c \
  ../lib/ainr/dfn3/dfn3_process.c ../lib/ainr/dfn3/dfn3_model_io.c \
  ../lib/ainr/dfn3/dfn3_prepost.c \
- $(ULCNET_DIR)/ulcnet_model_io.c $(ULCNET_DIR)/ulcnet_prepost.c \
+ $(ULCNET_DIR)/ulcnet_grid.c $(ULCNET_DIR)/ulcnet_model_io.c $(ULCNET_DIR)/ulcnet_process.c $(ULCNET_DIR)/ulcnet_prepost.c \
  $(STREAM_ULCNET_DIR)/ulcnet_stream.c \
+ ../lib/aiaec/deepvqe_s/deepvqe_grid.c \
+ ../lib/aiaec/deepvqe_s/deepvqe_model_io.c \
  ../lib/aiaec/deepvqe_s/deepvqe_process.c \
  ../lib/aiaec/deepvqe_s/deepvqe_prepost.c
 # test_target_abi expects the array instance from an array libaec and its refusal from a single-channel one.
@@ -559,6 +561,12 @@ $(OBJ_DIR)/test_mono_chain.o: mono/aec_nr_res/tests/test_mono_chain.c mono/aec_n
 
 # Align-ULCNet objects (AIAEC-owned sources, compiled here and never edited here): ulcnet_model_io.o
 # is the grid, the descriptor and the graph's front and back end.
+$(OBJ_DIR)/ulcnet_grid.o: $(ULCNET_DIR)/ulcnet_grid.c $(ULCNET_DIR)/ulcnet_grid.h | _cfg_guard
+	$(CC) $(CFLAGS) -I$(ULCNET_DIR) -MD -MP -c -o $@ $<
+
+$(OBJ_DIR)/ulcnet_process.o: $(ULCNET_DIR)/ulcnet_process.c $(ULCNET_DIR)/ulcnet_process.h | _cfg_guard
+	$(CC) $(CFLAGS) -I$(ULCNET_DIR) -MD -MP -c -o $@ $<
+
 $(OBJ_DIR)/ulcnet_model_io.o: $(ULCNET_DIR)/ulcnet_model_io.c $(ULCNET_DIR)/ulcnet_model_io.h | _cfg_guard
 	$(CC) $(CFLAGS) -I$(ULCNET_DIR) -MD -MP -c -o $@ $<
 
@@ -760,7 +768,7 @@ $(BIN_DIR)/test_mono_chain: $(OBJ_DIR)/test_mono_chain.o $(AEC_LIB) $(NR_LIB) $(
 
 # The Align-ULCNet programs link the model stream and the AIAEC pre/post objects it drives
 # directly. They are applications, not additional libraries layered over the component libs.
-ULCNET_PIPELINE_OBJS = $(OBJ_DIR)/ulcnet_stream.o $(OBJ_DIR)/ulcnet_prepost.o $(OBJ_DIR)/ulcnet_model_io.o
+ULCNET_PIPELINE_OBJS = $(OBJ_DIR)/ulcnet_grid.o $(OBJ_DIR)/ulcnet_process.o $(OBJ_DIR)/ulcnet_stream.o $(OBJ_DIR)/ulcnet_prepost.o $(OBJ_DIR)/ulcnet_model_io.o
 
 $(BIN_DIR)/test_mono_ulcnet: $(OBJ_DIR)/test_mono_ulcnet.o $(ULCNET_PIPELINE_OBJS) $(AEC_LIB) $(COMMON_LIB) | _cfg_guard
 	$(LINK) -o $@ $(OBJ_DIR)/test_mono_ulcnet.o $(ULCNET_PIPELINE_OBJS) $(AEC_LIB) $(COMMON_LIB) $(LDFLAGS)

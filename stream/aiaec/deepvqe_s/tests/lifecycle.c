@@ -1,15 +1,16 @@
 /* The per-call lifecycle of deepvqe_stream (the library keeps no per-call latch): the open-call guards, the failure table
  * (generation effect and output of every run status), the NaN-filled head before every run, the range refusal of the
- * _freq entries and the all-N-frames-or-none output of a call whose enhanced spectrum overflows in a later frame.
+ * _freq entries and the all-N-frames-or-none output of a call whose enhanced spectrum overflows in a later frame. Once,
+ * before the rows: the pool descriptor gates.
  * Per grid row (N = 1 and a batched N), on a full stream (PCM and _freq entries) and on a freq_only stream:
- *   - pre twice, post without pre, post twice and a reset with a call open are -1 and change nothing;
+ *   - pre twice, post without pre, post twice and a reset with a call open are STREAM_ERR_CONTRACT and change nothing;
  *   - a clean run commits: generation unchanged; STREAM_RUN_NOT_STARTED leaves the state and the generation alone and
  *     gives N zero frames; any other status, a refused validate_run and a non-finite enhanced bin each restart the
  *     registered state and advance the generation exactly once, and give N zero frames;
  *   - the frames of a committed call equal hand-driven CCM calls in slot order over the raw mic spectra passed in;
  *   - an overflow in frame k > 0 of a PCM call gives the PCM of a twin whose call failed (no frame < k reaches the ISTFT);
  *   - the head is NaN before every run, whatever the previous run wrote;
- *   - a NaN, +Inf or -Inf bin in any of the four _freq planes (first and last position) is DEEPVQE_STREAM_ERR_RANGE with
+ *   - a NaN, +Inf or -Inf bin in any of the four _freq planes (first and last position) is STREAM_ERR_RANGE with
  *     the pool, the generation and the io untouched, and the stream goes on equal to a twin that never saw the call. */
 #include <math.h>
 #include <stdint.h>
@@ -18,19 +19,12 @@
 #include <string.h>
 
 #include "deepvqe_stream.h"
-#include "stream_run.h"
-
-static int g_fail;
-#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); \
-                                       fprintf(stderr, "\n"); ++g_fail; } } while (0)
-
+#include "stream_test.h"
+#include "utility/mem_align.h"
 #define ELEMS 6
 
 typedef struct Row { int sr, fft, depth, n; } Row;
 static const Row ROWS[] = { { 16000, 256, 63, 1 }, { 16000, 256, 63, 8 }, { 48000, 1024, 47, 2 } };
-
-#define GUARD 256u
-#define CANARY 0xC3
 
 typedef struct Rig {
     DeepVqeStream *s;
@@ -43,18 +37,17 @@ typedef struct Rig {
     size_t plane;
 } Rig;
 
-static uint32_t lcg_next(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s; }
-static float lcg_f(uint32_t *s) { return (float)(lcg_next(s) >> 9) / 4194304.0f - 1.0f; }
+static float lcg_f(uint32_t *s) { return (float)(stream_test_lcg_next(s) >> 9) / 4194304.0f - 1.0f; }
 
 static int rig_make(Rig *r, const Row *row, int freq_only) {
     DeepVqeGridSpec spec;
     DeepVqeStreamConfig cfg;
-    DeepVqeStreamMemReq req;
+    StreamPoolDesc desc;
     int id;
     memset(r, 0, sizeof *r);
     memset(&spec, 0, sizeof spec);
     spec.sample_rate = row->sr; spec.n_fft = row->fft; spec.delay_depth = row->depth; spec.frames_per_call = row->n;
-    if (deepvqe_grid_make(&r->g, &spec) != DEEPVQE_GRID_OK) return -1;
+    if (deepvqe_grid_make(&spec, &r->g) != DEEPVQE_GRID_OK) return -1;
     memset(&cfg, 0, sizeof cfg);
     cfg.grid = r->g;
     cfg.freq_only = freq_only;
@@ -64,12 +57,10 @@ static int rig_make(Rig *r, const Row *row, int freq_only) {
         cfg.state[id] = r->reg[id];
         cfg.state_elements[id] = ELEMS;
     }
-    if (deepvqe_stream_get_mem_size(&cfg, &req) != 0) return -1;
-    if (posix_memalign((void **)&r->raw, 16, (size_t)req.bytes + 2u * GUARD) != 0) return -1;
-    memset(r->raw, CANARY, (size_t)req.bytes + 2u * GUARD);
-    r->pool = r->raw + GUARD;
-    r->pool_bytes = (size_t)req.bytes;
-    r->s = deepvqe_stream_init_ex(&cfg, r->pool, r->pool_bytes, &req);
+    if (deepvqe_stream_get_mem_size(&cfg, &desc) != 0) return -1;
+    r->pool_bytes = (size_t)desc.bytes;
+    r->pool = stream_test_guarded_pool(r->pool_bytes, &r->raw);
+    r->s = deepvqe_stream_init(&cfg, r->pool, r->pool_bytes, &desc);
     r->freq_only = freq_only;
     r->plane = (size_t)r->g.n_bins * (size_t)row->n;
     return r->s ? 0 : -1;
@@ -77,10 +68,7 @@ static int rig_make(Rig *r, const Row *row, int freq_only) {
 
 static void rig_free(Rig *r) {
     int id;
-    size_t k;
-    int intact = 1;
-    for (k = 0; k < GUARD; ++k) intact &= r->raw[k] == CANARY && r->raw[GUARD + r->pool_bytes + k] == CANARY;
-    CHECK(intact, "a stream wrote outside its pool");
+    CHECK(stream_test_guards_intact(r->raw, r->pool_bytes), "a stream wrote outside its pool");
     free(r->raw);
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) free(r->reg[id]);
 }
@@ -118,7 +106,7 @@ static void dev(const Rig *r, DeepVqeHopIO *io, int kind, int frame, int pcm) {
 
 typedef struct Call { float *mr, *mi, *fr, *fi; int16_t *mpcm, *fpcm; } Call;
 
-/* The inputs of call `c`: spectra for the _freq entries, PCM for the packet entries. */
+/* The inputs of call `c`: spectra for the _freq entries, PCM for the PCM entries. */
 static void make_call(const Rig *r, Call *c, int idx, int huge_frame) {
     uint32_t seed = 2463534242u + (uint32_t)idx * 977u;
     const size_t hop = (size_t)r->g.hop * (size_t)(r->plane / (size_t)r->g.n_bins);
@@ -135,15 +123,15 @@ static void make_call(const Rig *r, Call *c, int idx, int huge_frame) {
 }
 
 static int pre(Rig *r, const Call *c, int pcm, DeepVqeHopIO *io) {
-    return pcm ? deepvqe_stream_pre_process_packet(r->s, c->mpcm, c->fpcm, io)
-               : deepvqe_stream_pre_process_packet_freq(r->s, c->mr, c->mi, c->fr, c->fi, io);
+    return pcm ? deepvqe_stream_pre_process(r->s, c->mpcm, c->fpcm, io)
+               : deepvqe_stream_pre_process_freq(r->s, c->mr, c->mi, c->fr, c->fi, io);
 }
 
 typedef struct Out { float *re, *im; int16_t *pcm; } Out;
 
 static int post(Rig *r, int pcm, int status, Out *o) {
-    return pcm ? deepvqe_stream_post_process_packet(r->s, status, o->pcm)
-               : deepvqe_stream_post_process_packet_freq(r->s, status, o->re, o->im);
+    return pcm ? deepvqe_stream_post_process(r->s, status, o->pcm)
+               : deepvqe_stream_post_process_freq(r->s, status, o->re, o->im);
 }
 
 static int all_zero_f(const float *x, size_t n) { size_t k; for (k = 0; k < n; ++k) if (x[k] != 0.0f) return 0; return 1; }
@@ -163,15 +151,16 @@ static void guards(const Row *row, int freq_only, int pcm, const char *label) {
     o.re = buf + 4u * r.plane; o.im = buf + 5u * r.plane; o.pcm = pc + 2u * hop;
     make_call(&r, &c, 1, -1);
 
-    CHECK(post(&r, pcm, STREAM_RUN_OK, &o) == -1, "%s: post without pre", label);
+    CHECK(post(&r, pcm, STREAM_RUN_OK, &o) == STREAM_ERR_CONTRACT, "%s: post without pre", label);
     CHECK(pre(&r, &c, pcm, &io) == 1, "%s: pre", label);
+    CHECK(io.action == STREAM_WORK_SUBMIT, "%s: the action is not SUBMIT", label);
     gen = deepvqe_stream_state_generation(r.s);
     CHECK(io.state_generation == gen, "%s: io generation", label);
-    CHECK(pre(&r, &c, pcm, &io2) == -1, "%s: pre twice", label);
+    CHECK(pre(&r, &c, pcm, &io2) == STREAM_ERR_CONTRACT, "%s: pre twice", label);
     CHECK(deepvqe_stream_state_generation(r.s) == gen, "%s: a refused pre moved the generation", label);
     dev(&r, &io, DEV_OK, 0, pcm);
     CHECK(post(&r, pcm, STREAM_RUN_OK, &o) == 1, "%s: post", label);
-    CHECK(post(&r, pcm, STREAM_RUN_OK, &o) == -1, "%s: post twice", label);
+    CHECK(post(&r, pcm, STREAM_RUN_OK, &o) == STREAM_ERR_CONTRACT, "%s: post twice", label);
     CHECK(deepvqe_stream_state_generation(r.s) == gen, "%s: a clean run moved the generation", label);
     CHECK(!state_is_zero(&r), "%s: a clean run left no state", label);
 
@@ -179,7 +168,7 @@ static void guards(const Row *row, int freq_only, int pcm, const char *label) {
     deepvqe_stream_reset(r.s);
     CHECK(deepvqe_stream_state_generation(r.s) == gen + 1u, "%s: reset generation", label);
     CHECK(state_is_zero(&r), "%s: reset left state", label);
-    CHECK(post(&r, pcm, STREAM_RUN_OK, &o) == -1, "%s: post after a reset dropped the call", label);
+    CHECK(post(&r, pcm, STREAM_RUN_OK, &o) == STREAM_ERR_CONTRACT, "%s: post after a reset dropped the call", label);
     CHECK(pre(&r, &c, pcm, &io) == 1, "%s: pre after the reset", label);
     dev(&r, &io, DEV_OK, 0, pcm);
     CHECK(post(&r, pcm, STREAM_RUN_OK, &o) == 1, "%s: the stream went on", label);
@@ -201,7 +190,7 @@ static long one_call(Rig *r, const Call *c, int pcm, int status, int kind, int f
     return (long)deepvqe_stream_state_generation(r->s) - (long)before;
 }
 
-static void failure_table(const Row *row, int freq_only, int pcm, const char *label) {
+static void status_table(const Row *row, int freq_only, int pcm, const char *label) {
     static const struct { int status, kind, delta, zero_out, state_zero; const char *what; } T[] = {
         { STREAM_RUN_OK, DEV_OK, 0, 0, 0, "clean run" },
         { STREAM_RUN_OK, DEV_NAN_TAP, 1, 1, 1, "refused: a NaN tap" },
@@ -319,7 +308,7 @@ static void overflow_all_or_none(const Row *row, const char *label) {
               overflow ? " (a frame before the overflow reached the ISTFT)" : "");
         CHECK(deepvqe_stream_state_generation(a.s) == deepvqe_stream_state_generation(b.s), "%s: call %d: generations differ", label, w);
     }
-    CHECK(deepvqe_stream_state_generation(a.s) == 1u, "%s: the overflow restarted %u times", label, deepvqe_stream_state_generation(a.s));
+    CHECK(deepvqe_stream_state_generation(a.s) == 2u, "%s: the overflow restarted %u times", label, deepvqe_stream_state_generation(a.s) - 1u);
     rig_free(&a); rig_free(&b);
     free(buf); free(pc);
 }
@@ -354,13 +343,11 @@ static void range_refusal(const Row *row, int freq_only, const char *label) {
                 memset(&io, 0x5A, sizeof io);
                 before = io;
                 memcpy(snap, a.pool, a.pool_bytes);
-                CHECK(deepvqe_stream_pre_process_packet_freq(a.s, c.mr, c.mi, c.fr, c.fi, &io) == DEEPVQE_STREAM_ERR_RANGE,
+                CHECK(deepvqe_stream_pre_process_freq(a.s, c.mr, c.mi, c.fr, c.fi, &io) == STREAM_ERR_RANGE,
                       "%s: plane %d bin %d at %zu accepted", label, plane_id, which, at);
-                if (row->n == 1) CHECK(deepvqe_stream_pre_process_freq(a.s, c.mr, c.mi, c.fr, c.fi, &io) == DEEPVQE_STREAM_ERR_RANGE,
-                                       "%s: the one-hop entry accepted", label);
                 CHECK(memcmp(&io, &before, sizeof io) == 0 && memcmp(snap, a.pool, a.pool_bytes) == 0 &&
                       deepvqe_stream_state_generation(a.s) == gen, "%s: a refused call changed the stream", label);
-                CHECK(deepvqe_stream_post_process_packet_freq(a.s, STREAM_RUN_OK, o.re, o.im) == -1, "%s: a call was left open", label);
+                CHECK(deepvqe_stream_post_process_freq(a.s, STREAM_RUN_OK, o.re, o.im) == STREAM_ERR_CONTRACT, "%s: a call was left open", label);
                 pl[plane_id][at] = keep;
                 free(snap);
                 /* the same good call on both streams: equal jobs and outputs, a twin that never saw the refused one */
@@ -368,15 +355,15 @@ static void range_refusal(const Row *row, int freq_only, const char *label) {
                     DeepVqeHopIO ia, ib;
                     float *ra = o.re, *rb = (float *)malloc(a.plane * 2u * sizeof(float));
                     if (!rb) exit(2);
-                    rc_a = deepvqe_stream_pre_process_packet_freq(a.s, c.mr, c.mi, c.fr, c.fi, &ia);
-                    rc_b = deepvqe_stream_pre_process_packet_freq(b.s, c.mr, c.mi, c.fr, c.fi, &ib);
+                    rc_a = deepvqe_stream_pre_process_freq(a.s, c.mr, c.mi, c.fr, c.fi, &ia);
+                    rc_b = deepvqe_stream_pre_process_freq(b.s, c.mr, c.mi, c.fr, c.fi, &ib);
                     CHECK(rc_a == 1 && rc_b == 1 && ia.state_generation == ib.state_generation &&
                           memcmp(ia.inputs.mic, ib.inputs.mic, ia.inputs.spectrum_ri_elements * sizeof(float)) == 0 &&
                           memcmp(ia.inputs.far, ib.inputs.far, ia.inputs.spectrum_ri_elements * sizeof(float)) == 0, "%s: the twin's job differs", label);
                     dev(&a, &ia, DEV_OK, 0, 0);
                     dev(&b, &ib, DEV_OK, 0, 0);
-                    CHECK(deepvqe_stream_post_process_packet_freq(a.s, STREAM_RUN_OK, ra, ra + a.plane) == 1 &&
-                          deepvqe_stream_post_process_packet_freq(b.s, STREAM_RUN_OK, rb, rb + a.plane) == 1 &&
+                    CHECK(deepvqe_stream_post_process_freq(a.s, STREAM_RUN_OK, ra, ra + a.plane) == 1 &&
+                          deepvqe_stream_post_process_freq(b.s, STREAM_RUN_OK, rb, rb + a.plane) == 1 &&
                           memcmp(ra, rb, a.plane * sizeof(float)) == 0 && memcmp(ra + a.plane, rb + a.plane, a.plane * sizeof(float)) == 0 &&
                           deepvqe_stream_state_generation(a.s) == deepvqe_stream_state_generation(b.s), "%s: the twin's output differs", label);
                     free(rb);
@@ -388,8 +375,63 @@ static void range_refusal(const Row *row, int freq_only, const char *label) {
     free(buf);
 }
 
+/* The pool descriptor: 32 bytes, the shared alignment 16, every field compared by init, the hash moved by the grid
+ * (D and N included) and by freq_only; a NULL desc, an undersized or a misaligned pool is refused. */
+static void gates(void) {
+    DeepVqeGridSpec spec = { 16000, 256, 63, 1 };
+    DeepVqeStreamConfig cfg, other;
+    StreamPoolDesc desc, bad, d2;
+    unsigned char *pool;
+    int f;
+    CHECK(sizeof(StreamPoolDesc) == 32u, "pool descriptor is %zu bytes", sizeof(StreamPoolDesc));
+    CHECK((size_t)DEEPVQE_STREAM_ALIGNMENT == 16u && ck_align16_size(1u) == (size_t)DEEPVQE_STREAM_ALIGNMENT,
+          "alignment is not the shared 16");
+    memset(&cfg, 0, sizeof cfg);
+    if (deepvqe_grid_make(&spec, &cfg.grid) != DEEPVQE_GRID_OK || deepvqe_stream_get_mem_size(&cfg, &desc) != 0) exit(2);
+    CHECK(desc.descriptor_version == STREAM_POOL_DESC_VERSION && desc.layout_version == DEEPVQE_STREAM_LAYOUT_VERSION &&
+          desc.alignment == DEEPVQE_STREAM_ALIGNMENT && desc.reserved0 == 0u && desc.reserved1 == 0u && desc.bytes > 0u,
+          "descriptor fields");
+    pool = (unsigned char *)stream_test_alloc((size_t)desc.bytes + 16u, 16u, -1);
+
+    for (f = 0; f < 7; ++f) {   /* one corrupted field at a time */
+        static const char *const NAME[7] = { "descriptor_version", "layout_version", "reserved0", "build_flags_hash",
+                                             "alignment", "reserved1", "bytes" };
+        bad = desc;
+        switch (f) {
+        case 0: bad.descriptor_version ^= 1u; break;
+        case 1: bad.layout_version ^= 1u; break;
+        case 2: bad.reserved0 = 1u; break;
+        case 3: bad.build_flags_hash ^= 1u; break;
+        case 4: bad.alignment ^= 16u; break;
+        case 5: bad.reserved1 = 1u; break;
+        default: bad.bytes += 16u; break;
+        }
+        CHECK(deepvqe_stream_init(&cfg, pool, (size_t)desc.bytes, &bad) == NULL, "a corrupted %s was accepted", NAME[f]);
+    }
+    CHECK(deepvqe_stream_init(&cfg, pool, (size_t)desc.bytes, NULL) == NULL, "a NULL descriptor was accepted");
+    CHECK(deepvqe_stream_init(&cfg, NULL, (size_t)desc.bytes, &desc) == NULL, "a NULL pool was accepted");
+    CHECK(deepvqe_stream_init(&cfg, pool, (size_t)desc.bytes - 1u, &desc) == NULL, "an undersized pool was accepted");
+    CHECK(deepvqe_stream_init(&cfg, pool + 8, (size_t)desc.bytes, &desc) == NULL, "a misaligned pool was accepted");
+
+    other = cfg;   /* D, N and freq_only each move the pool identity */
+    spec.delay_depth = 62;
+    if (deepvqe_grid_make(&spec, &other.grid) != DEEPVQE_GRID_OK || deepvqe_stream_get_mem_size(&other, &d2) != 0) exit(2);
+    CHECK(d2.build_flags_hash != desc.build_flags_hash, "delay_depth does not move the hash");
+    spec.delay_depth = 63; spec.frames_per_call = 2;
+    if (deepvqe_grid_make(&spec, &other.grid) != DEEPVQE_GRID_OK || deepvqe_stream_get_mem_size(&other, &d2) != 0) exit(2);
+    CHECK(d2.build_flags_hash != desc.build_flags_hash, "frames_per_call does not move the hash");
+    other = cfg;
+    other.freq_only = 1;
+    if (deepvqe_stream_get_mem_size(&other, &d2) != 0) exit(2);
+    CHECK(d2.build_flags_hash != desc.build_flags_hash, "freq_only does not move the hash");
+
+    CHECK(deepvqe_stream_init(&cfg, pool, (size_t)desc.bytes, &desc) != NULL, "the matching descriptor was refused");
+    free(pool);
+}
+
 int main(void) {
     size_t i;
+    gates();
     for (i = 0; i < sizeof ROWS / sizeof ROWS[0]; ++i) {
         char label[96];
         int fo;
@@ -399,7 +441,7 @@ int main(void) {
                 if (fo && pcm) continue;
                 snprintf(label, sizeof label, "%d/%d N=%d %s %s", ROWS[i].sr, ROWS[i].fft, ROWS[i].n, fo ? "freq_only" : "full", pcm ? "pcm" : "freq");
                 guards(&ROWS[i], fo, pcm, label);
-                failure_table(&ROWS[i], fo, pcm, label);
+                status_table(&ROWS[i], fo, pcm, label);
             }
             snprintf(label, sizeof label, "%d/%d N=%d %s", ROWS[i].sr, ROWS[i].fft, ROWS[i].n, fo ? "freq_only" : "full");
             range_refusal(&ROWS[i], fo, label);
@@ -410,7 +452,9 @@ int main(void) {
             overflow_all_or_none(&ROWS[i], label);
         }
     }
-    if (g_fail) { printf("lifecycle: %d check(s) FAILED\n", g_fail); return 1; }
-    printf("lifecycle: %d grid(s) -- PASS\n", (int)(sizeof ROWS / sizeof ROWS[0]));
-    return 0;
+    {
+        char detail[64];
+        snprintf(detail, sizeof detail, "%d grid(s), %d checks", (int)(sizeof ROWS / sizeof ROWS[0]), g_checks);
+        return stream_test_summary("lifecycle", NULL, detail);
+    }
 }

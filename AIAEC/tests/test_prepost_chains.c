@@ -298,27 +298,32 @@ static uint64_t run_chain(int depth)
     static float e_re[BINS_MAX], e_im[BINS_MAX], f_re[BINS_MAX], f_im[BINS_MAX],
         o_re[BINS_MAX], o_im[BINS_MAX];
     const UlcnetGridSpec spec = {
-        .sample_rate = g_sample_rate, .n_fft = g_n_fft, .delay_depth = depth };
+        .sample_rate = g_sample_rate, .n_fft = g_n_fft, .delay_depth = depth, .frames_per_call = 1 };
     UlcnetPrepostConfig cfg;
+    size_t bytes;
     UlcnetPrepost* p;
+    void* pool;
     UlLife life;
     Host host;
     Digest d;
     int huge_silent = 0, huge_refused = 0, huge_accepted = 0;
     rng_state = RNG_SEED;
     digest_init(&d);
-    if (ulcnet_grid_make(&g_grid, &spec) != ULCNET_GRID_OK || BINS > BINS_MAX) exit(2);
+    if (ulcnet_grid_make(&spec, &g_grid) != ULCNET_GRID_OK || BINS > BINS_MAX) exit(2);
     if (ulcnet_prepost_config_defaults(&cfg, &g_grid) != 0) exit(2);
     host_make(&host, depth);
     cfg.key_history = host.key;     cfg.key_history_elements = host.nk;
     cfg.value_history = host.value; cfg.value_history_elements = host.nk;
     cfg.logit_history = host.logit; cfg.logit_history_elements = host.nl;
-    cfg.h_gru = host.gru;           cfg.gru_hidden_elements = host.ng;
-    p = ulcnet_prepost_create(&cfg);
+    cfg.h_gru = host.gru;           cfg.h_gru_elements = host.ng;
+    bytes = ulcnet_prepost_get_mem_size(&cfg);
+    if (bytes == 0) exit(2);
+    pool = aligned_alloc(ULCNET_PREPOST_ALIGNMENT, bytes);   /* the size is a multiple of the alignment */
+    p = pool ? ulcnet_prepost_init(&cfg, pool, bytes) : NULL;
     if (!p || ul_life_init(&life, p) != 0) exit(2);
     for (int h = 0; h < HOPS; ++h) {
-        UlcnetModelIoInputs in;
-        UlcnetModelIoOutputs out;
+        UlcnetPrepostInputs in;
+        UlcnetPrepostOutputs out;
         int kind = hop_kind(h), rc, skipped = 0;
         uint32_t generation_before;
         make_spectrum(h, BINS, e_re, e_im);
@@ -328,7 +333,7 @@ static uint64_t run_chain(int depth)
         /* The views are the registered buffers: a forgotten registration must not
          * hash zero elements and pass. */
         if (in.key_history_elements != host.nk || in.value_history_elements != host.nk ||
-            in.logit_history_elements != host.nl || in.gru_hidden_elements != host.ng ||
+            in.logit_history_elements != host.nl || in.h_gru_elements != host.ng ||
             in.key_history != host.key || in.h_gru != host.gru) exit(2);
         hash_f32(&d.in, in.error_mag, in.spectrum_bins_elements);
         hash_f32(&d.in, in.far_mag, in.spectrum_bins_elements);
@@ -337,7 +342,7 @@ static uint64_t run_chain(int depth)
         hash_f32(&d.in, in.key_history, in.key_history_elements);
         hash_f32(&d.in, in.value_history, in.value_history_elements);
         hash_f32(&d.in, in.logit_history, in.logit_history_elements);
-        hash_f32(&d.in, in.h_gru, in.gru_hidden_elements);
+        hash_f32(&d.in, in.h_gru, in.h_gru_elements);
         if (kind != K_SKIP && kind != K_UNWRITTEN) {
             float s = kind_scale(kind);
             for (size_t i = 0; i < (size_t)BINS; ++i) {
@@ -347,7 +352,7 @@ static uint64_t run_chain(int depth)
             fill(out.key_history_out, out.key_history_elements, s);
             fill(out.value_history_out, out.value_history_elements, s);
             fill(out.logit_history_out, out.logit_history_elements, s);
-            fill(out.h_gru_out, out.gru_hidden_elements, s);
+            fill(out.h_gru_out, out.h_gru_elements, s);
             if (kind == K_BAD_HEAD)
                 out.output[(size_t)(h * 37) % (2 * (size_t)BINS)] = bad_value(h);
             if (kind == K_BAD_HEAD_INF)
@@ -365,7 +370,7 @@ static uint64_t run_chain(int depth)
                                   STATE_SCORE_FRAMES, (size_t)depth, 0, kind, h);
                 else
                     out.h_gru_out[kind == K_BAD_STATE_LAST
-                                      ? out.gru_hidden_elements - 1
+                                      ? out.h_gru_elements - 1
                                       : (size_t)(h / 40) * 31u] = bad_value(h);
             }
         }
@@ -390,7 +395,7 @@ static uint64_t run_chain(int depth)
         hash_f32(&d.state, out.key_history_out, out.key_history_elements);
         hash_f32(&d.state, out.value_history_out, out.value_history_elements);
         hash_f32(&d.state, out.logit_history_out, out.logit_history_elements);
-        hash_f32(&d.state, out.h_gru_out, out.gru_hidden_elements);
+        hash_f32(&d.state, out.h_gru_out, out.h_gru_elements);
         ul_life_out(&life, o_re, o_im);
         if (kind == K_HUGE && !huge_silent &&
             (memcmp(o_re, e_re, (size_t)BINS * sizeof(float)) != 0 ||
@@ -406,7 +411,7 @@ static uint64_t run_chain(int depth)
         exit(EXIT_FAILURE);
     }
     ul_life_free(&life);
-    ulcnet_prepost_destroy(p);
+    free(pool);
     host_free(&host);
     print_digest(chain_name(), depth, &d);
     return digest_fold(&d);
@@ -474,11 +479,13 @@ static uint64_t run_chain(int depth)
         .frames_per_call = 1 };
     float* buf[DEEPVQE_STATE_COUNT];
     DeepVqePrepostConfig cfg;
+    size_t bytes;
     DeepVqePrepost* p;
+    void* pool;
     Digest d;
     rng_state = RNG_SEED;
     digest_init(&d);
-    if (deepvqe_grid_make(&g_grid, &spec) != DEEPVQE_GRID_OK || BINS > BINS_MAX) exit(2);
+    if (deepvqe_grid_make(&spec, &g_grid) != DEEPVQE_GRID_OK || BINS > BINS_MAX) exit(2);
     if (deepvqe_prepost_config_defaults(&cfg, &g_grid) != 0) exit(2);
     for (int id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
         size_t n = state_count(id, depth);
@@ -487,7 +494,10 @@ static uint64_t run_chain(int depth)
         cfg.state[id] = buf[id];
         cfg.state_elements[id] = n;
     }
-    p = deepvqe_prepost_create(&cfg);
+    bytes = deepvqe_prepost_get_mem_size(&cfg);
+    if (bytes == 0) exit(2);
+    pool = aligned_alloc(DEEPVQE_PREPOST_ALIGNMENT, bytes);   /* the size is a multiple of the alignment */
+    p = pool ? deepvqe_prepost_init(&cfg, pool, bytes) : NULL;
     if (!p) exit(2);
     dvl_use_grid(1, BINS);
     for (int h = 0; h < HOPS; ++h) {
@@ -556,20 +566,10 @@ static uint64_t run_chain(int depth)
         hash_f32(&d.post, o_im, (size_t)BINS);
     }
     dvl_forget(p);
-    deepvqe_prepost_destroy(p);
+    free(pool);
     for (int id = 0; id < DEEPVQE_STATE_COUNT; ++id) free(buf[id]);
     print_digest(chain_name(), depth, &d);
     return digest_fold(&d);
-}
-#endif
-
-#if defined(CHAIN_ULCNET)
-/* The pool descriptor is a fixed-width 32-byte POD (the carve alignment is pinned in test_prepost_kernels.c). */
-static int pin_memreq_size(void)
-{
-    if (sizeof(UlcnetPrepostMemReq) == 32u) return 1;
-    fprintf(stderr, "FAIL: UlcnetPrepostMemReq is %zu bytes, pinned to 32\n", sizeof(UlcnetPrepostMemReq));
-    return 0;
 }
 #endif
 
@@ -577,9 +577,6 @@ int main(int argc, char** argv)
 {
     uint64_t got[2];
     SK_MATCH_SCALAR_TO_VECTOR_MODE();
-#if defined(CHAIN_ULCNET)
-    if (!pin_memreq_size()) return 1;
-#endif
     for (int i = 1; i < argc; ++i) {
         if (strncmp(argv[i], "grid=", 5) != 0 ||
             sscanf(argv[i] + 5, "%d,%d", &g_sample_rate, &g_n_fft) != 2) {

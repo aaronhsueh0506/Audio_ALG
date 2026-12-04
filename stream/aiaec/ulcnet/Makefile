@@ -1,169 +1,44 @@
-CC  ?= cc
-CXX ?= c++
-AR  ?= ar
-RANLIB ?= ranlib
-CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
-# EXTRA_CFLAGS is the supported hook for a caller's own flags (e.g. a cross-compile -arch/--target):
-# it reaches both this directory's own compiles and the audiolib sub-make below (as that
-# Makefile's own EXTRA_CFLAGS), same convention as pipelines/Makefile's FWD. Plain CFLAGS is never
-# forwarded to the sub-make -- audiolib's Makefile treats a command-line CFLAGS override as fatal
-# (it would silently drop that Makefile's own FP-contraction policy and NE10 defines), and this
-# directory's own CFLAGS carries -I paths meaningless there.
-EXTRA_CFLAGS ?=
-# Same floating-point/include invariants as AIAEC/Makefile.
-override CFLAGS += -ffp-contract=off -fno-math-errno -I. -I../../../lib/aiaec/ulcnet -I../../common $(EXTRA_CFLAGS)
-LDFLAGS ?=
-SIMD ?= 1
-override SIMD := $(strip $(SIMD))
-BACKEND ?= ne10
-ifneq ($(BACKEND),ne10)
-$(error BACKEND must be ne10 (got '$(BACKEND)'): ne10 is the only FFT backend)
-endif
+# Align-ULCNet stream archive: lib/aiaec/ulcnet (grid, model_io, process, prepost) and the stream, one archive.
+# `make test` runs the tests below against that archive.
+STREAM_ROOT := ../..
+LIB_NAME := libulcnet_stream.a
+LIB_DIR := ../../../lib/aiaec/ulcnet
+SOURCES := $(LIB_DIR)/ulcnet_grid.c $(LIB_DIR)/ulcnet_model_io.c $(LIB_DIR)/ulcnet_process.c \
+	$(LIB_DIR)/ulcnet_prepost.c ulcnet_stream.c
+HEADERS := $(wildcard $(LIB_DIR)/*.h) ulcnet_stream.h $(STREAM_ROOT)/common/stream_mem.h $(STREAM_ROOT)/common/stream_run.h
+STREAM_INCLUDES := -I$(LIB_DIR) -I$(STREAM_ROOT)/common
 
-include ../../../lib/deps.mk
+include $(STREAM_ROOT)/common/stream.mk
 
-WERROR ?= 0
-ifeq ($(WERROR),1)
-override CFLAGS += -Werror
-endif
+.PHONY: test test-lifecycle test-freq-only test-freq-entries test-pcm-events verify-vs-sample
 
-# RESOLVE_COMMON_LIB (from lib/deps.mk) resolves COMMON_LIB via a sub-make forwarding
-# BACKEND/SIMD/TOOLCHAIN_FWD and validates it -- a cross-compile (different CC/CXX, or
-# EXTRA_CFLAGS carrying e.g. -arch arm64e) must build a COMMON_LIB for the SAME target, not
-# silently fall back to the host default and fail to link only once an external consumer tries to
-# use it. Skipped outright (not just the validation) for a plain `make clean` -- see
-# RESOLVE_COMMON_LIB's own comment.
-$(eval $(call RESOLVE_COMMON_LIB))
-override CFLAGS += -I$(COMMON_DIR)/include -I$(COMMON_DIR)
+TEST_DEPS := $(LIB) $(COMMON_LIB) $(COMMON_HEADERS) $(STREAM_ROOT)/common/tests/stream_test.h
 
-$(eval $(call CHECK_01,SIMD))
+# $(1): the test's source name.
+define BUILD_RUN
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -I$(STREAM_ROOT)/common/tests tests/$(1).c $(TEST_LIBS) $(LDFLAGS) -lm -o "$(OBJ_DIR)/$(1)"
+	"$(OBJ_DIR)/$(1)" $(2)
+endef
 
-SIMD_CPPFLAGS :=
-ifeq ($(SIMD),0)
-SIMD_CPPFLAGS += -DSIMD_KERNELS_FORCE_SCALAR
-endif
+# The call lifecycle: pool gates, status table, reprime, fault outcomes, range refusal against a twin.
+test-lifecycle: $(TEST_DEPS) tests/lifecycle.c | _cfg_guard
+	$(call BUILD_RUN,lifecycle)
 
-BUILD_DIR := build
-override CC_TARGET_SIG := $(TARGET_ABI_SIGNATURE)
-CFG_SIG_PAYLOAD := CC_TARGET_SIG=$(CC_TARGET_SIG) CC=$(CC) AR=$(AR) CFLAGS=$(CFLAGS) LDFLAGS=$(LDFLAGS) SIMD=$(SIMD) SIMD_CPPFLAGS=$(SIMD_CPPFLAGS) BACKEND=$(BACKEND) WERROR=$(WERROR) COMMON_LIB=$(COMMON_LIB)
-CFG_SIG := $(shell printf '%s' "$(CFG_SIG_PAYLOAD)" | cksum | cut -d' ' -f1)
-OBJ_DIR := $(BUILD_DIR)/simd$(SIMD)-$(CFG_SIG)
+# The spectrum-only stream against a full one, in an exact pool between canaries.
+test-freq-only: $(TEST_DEPS) tests/freq_only.c | _cfg_guard
+	$(call BUILD_RUN,freq_only)
 
-# The Align-ULCNet core, recompiled here under this OBJ_DIR (mirroring how the DFN2/DeepVQE-S
-# stream Makefiles recompile their own cores): ulcnet_prepost.c needs only ulcnet_model_io.c to link.
-CORE_SOURCES := ../../../lib/aiaec/ulcnet/ulcnet_model_io.c \
-	../../../lib/aiaec/ulcnet/ulcnet_prepost.c
-CORE_HEADERS := ../../../lib/aiaec/ulcnet/ulcnet_model_io.h \
-	../../../lib/aiaec/ulcnet/ulcnet_prepost.h
-
-STREAM_SOURCES := ulcnet_stream.c
-STREAM_HEADERS := ulcnet_stream.h ../../common/stream_mem.h ../../common/stream_run.h
-
-LIB := $(OBJ_DIR)/libulcnet_stream.a
-LIB_OBJECTS := $(OBJ_DIR)/ulcnet_model_io.o $(OBJ_DIR)/ulcnet_prepost.o $(OBJ_DIR)/ulcnet_stream.o
-VPATH := ../../../lib/aiaec/ulcnet
-
-SMOKE_BIN := $(OBJ_DIR)/smoke_ulcnet_stream
-SMOKE_SOURCES := tests/smoke_ulcnet_stream.c $(CORE_SOURCES) ulcnet_stream.c
-
-# Compares ulcnet_stream against an independent re-implementation of the board sample's own loop,
-# built directly against lib/aiaec/ulcnet + audiolib (never against ulcnet_stream.c's internals).
-VERIFY_VS_SAMPLE_BIN := $(OBJ_DIR)/verify_vs_sample
-VERIFY_VS_SAMPLE_SOURCES := tests/verify_vs_sample.c $(CORE_SOURCES) ulcnet_stream.c
-
-# The one-hop spectrum entries (the entries the desktop pipelines drive) against expectations built in the test.
-STREAM_FREQ_BIN := $(OBJ_DIR)/test_ulcnet_stream_freq
-STREAM_FREQ_SOURCES := tests/test_ulcnet_stream_freq.c $(CORE_SOURCES) ulcnet_stream.c
+# The spectrum entries against expectations built in the test.
+test-freq-entries: $(TEST_DEPS) tests/freq_entries.c | _cfg_guard
+	$(call BUILD_RUN,freq_entries)
 
 # The PCM entries through alignment events against the spectrum entries around the caller's own framing.
-PCM_EVENTS_BIN := $(OBJ_DIR)/test_ulcnet_pcm_events
-PCM_EVENTS_SOURCES := tests/test_ulcnet_pcm_events.c $(CORE_SOURCES) ulcnet_stream.c
+test-pcm-events: $(TEST_DEPS) tests/pcm_events.c | _cfg_guard
+	$(call BUILD_RUN,pcm_events)
 
-# The spectrum-only stream (cfg.freq_only) against a full one, in an exact pool between canaries.
-FREQ_ONLY_BIN := $(OBJ_DIR)/freq_only
-FREQ_ONLY_SOURCES := tests/freq_only.c $(CORE_SOURCES) ulcnet_stream.c
+# The stream against an independent re-implementation of the board sample's loop; the second run shifts one frame.
+verify-vs-sample: $(TEST_DEPS) tests/verify_vs_sample.c | _cfg_guard
+	$(call BUILD_RUN,verify_vs_sample)
+	"$(OBJ_DIR)/verify_vs_sample" --inject-shift
 
-# The call lifecycle (guards, reprime, status and fault outcomes, range refusal against a twin), public entries only.
-LIFECYCLE_BIN := $(OBJ_DIR)/lifecycle
-LIFECYCLE_SOURCES := tests/lifecycle.c $(CORE_SOURCES) ulcnet_stream.c
-
-.PHONY: all lib print-lib-path print-cflags print-sources test smoke verify-vs-sample test-stream-freq test-pcm-events test-freq-only \
-	test-lifecycle audit-no-stdio clean _cfg_guard
-
-all: lib
-
-lib: $(LIB)
-
-print-lib-path:
-	@echo "$(abspath $(LIB))"
-
-print-cflags:
-	@printf '%s\n' "$(CFLAGS) $(SIMD_CPPFLAGS)"
-
-print-sources:
-	@printf '%s\n' "$(CORE_SOURCES) $(STREAM_SOURCES)"
-
-$(LIB): $(LIB_OBJECTS)
-	rm -f "$@" && $(AR) rcs "$@" $(LIB_OBJECTS)
-
-_cfg_guard:
-	$(CFG_GUARD_RECIPE)
-
-$(OBJ_DIR)/%.o: %.c $(CORE_HEADERS) $(STREAM_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -MMD -MP -c -o "$@" "$<"
-
--include $(LIB_OBJECTS:.o=.d)
-
-COMMON_HEADERS := $(wildcard $(COMMON_DIR)/include/*.h $(COMMON_DIR)/utility/*.h)
-
-$(SMOKE_BIN): $(SMOKE_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(SMOKE_SOURCES) "$(COMMON_LIB)" \
-		$(LDFLAGS) -lm -o "$@"
-
-smoke: $(SMOKE_BIN)
-	"$(SMOKE_BIN)"
-
-$(VERIFY_VS_SAMPLE_BIN): $(VERIFY_VS_SAMPLE_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(VERIFY_VS_SAMPLE_SOURCES) "$(COMMON_LIB)" \
-		$(LDFLAGS) -lm -o "$@"
-
-verify-vs-sample: $(VERIFY_VS_SAMPLE_BIN)
-	"$(VERIFY_VS_SAMPLE_BIN)"
-	"$(VERIFY_VS_SAMPLE_BIN)" --inject-shift
-
-$(STREAM_FREQ_BIN): $(STREAM_FREQ_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(STREAM_FREQ_SOURCES) "$(COMMON_LIB)" \
-		$(LDFLAGS) -lm -o "$@"
-
-$(FREQ_ONLY_BIN): $(FREQ_ONLY_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(FREQ_ONLY_SOURCES) "$(COMMON_LIB)" \
-		$(LDFLAGS) -lm -o "$@"
-
-test-stream-freq: $(STREAM_FREQ_BIN)
-	"$(STREAM_FREQ_BIN)"
-
-$(PCM_EVENTS_BIN): $(PCM_EVENTS_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(PCM_EVENTS_SOURCES) "$(COMMON_LIB)" \
-		$(LDFLAGS) -lm -o "$@"
-
-test-pcm-events: $(PCM_EVENTS_BIN)
-	"$(PCM_EVENTS_BIN)"
-
-test-freq-only: $(FREQ_ONLY_BIN)
-	"$(FREQ_ONLY_BIN)"
-
-$(LIFECYCLE_BIN): $(LIFECYCLE_SOURCES) $(CORE_HEADERS) $(STREAM_HEADERS) $(COMMON_LIB) $(COMMON_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(LIFECYCLE_SOURCES) "$(COMMON_LIB)" \
-		$(LDFLAGS) -lm -o "$@"
-
-test-lifecycle: $(LIFECYCLE_BIN)
-	"$(LIFECYCLE_BIN)"
-
-test: smoke verify-vs-sample test-stream-freq test-pcm-events test-freq-only test-lifecycle
-
-# audit-no-stdio: $(LIB) has no undefined stdio reference; recipe in lib/deps.mk.
-audit-no-stdio: $(LIB)
-	$(AUDIT_NO_STDIO_RECIPE)
-
-clean:
-	rm -rf "$(BUILD_DIR)"
+test: verify-vs-sample test-freq-entries test-pcm-events test-freq-only test-lifecycle

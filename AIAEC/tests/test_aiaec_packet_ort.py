@@ -398,10 +398,10 @@ def test_a_refused_post_sends_no_heap_bytes(driver_path):
 
 
 def test_the_packet_layout_constants_equal_the_exporter():
-    header = (REPO / 'lib' / 'aiaec' / 'ulcnet' / 'ulcnet_model_io.h').read_text(encoding='utf-8')
+    header = ''.join(path.read_text(encoding='utf-8') for path in sorted((REPO / 'lib' / 'aiaec' / 'ulcnet').glob('ulcnet_*.h')))
     import re
     for name, value in (('ULCNET_MODEL_IO_LAYOUT_VERSION', ex.LAYOUT_VERSION),
                         ('ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION', ex.PACKET_LAYOUT_VERSION),
-                        ('ULCNET_MODEL_IO_MAX_FRAMES_PER_CALL', ex.MAX_PACKET_FRAMES)):
+                        ('ULCNET_MODEL_MAX_FRAMES_PER_CALL', ex.MAX_PACKET_FRAMES)):
         match = re.search(r'^#define\s+%s\s+(\d+)u?\b' % name, header, flags=re.MULTILINE)
         assert match is not None and int(match.group(1)) == value, name

@@ -14,7 +14,7 @@
 #include <string.h>
 
 #include "aiaec.h"
-#include "aiaec_front.h"
+#include "aiaec_front_internal.h"
 #include "scene.h"
 
 static int g_fail;
@@ -31,7 +31,7 @@ typedef struct Pair {
 
 static void pair_init(Pair *p, int fft, int n) {
     StreamMemReq req;
-    size_t fbytes;
+    StreamMemReq freq;
     int err = 0;
     memset(p, 0, sizeof(*p));
     p->cfg.sr = 16000; p->cfg.fft = fft; p->cfg.hop_in = fft / 2 * n; p->cfg.model_id = AIAEC_MODEL_ID_HYBRID;
@@ -39,10 +39,9 @@ static void pair_init(Pair *p, int fft, int n) {
     if (posix_memalign(&p->bpool, req.alignment, (size_t)req.bytes) != 0) abort();
     err = aiaec_init(&p->cfg, p->bpool, (size_t)req.bytes, &p->ctx);
     CHECK(err == AIAEC_OK && p->ctx != NULL, "N=%d block init err=%d", n, err);
-    fbytes = aiaec_front_get_mem_size(&p->cfg);
-    CHECK(fbytes > 0, "N=%d front size", n);
-    if (posix_memalign(&p->fpool, AIAEC_FRONT_ALIGNMENT, fbytes) != 0) abort();
-    p->front = aiaec_front_init(p->fpool, fbytes, &p->cfg, &err);
+    CHECK(aiaec_front_get_mem_size(&p->cfg, &freq) == AIAEC_OK, "N=%d front size", n);
+    if (posix_memalign(&p->fpool, AIAEC_FRONT_ALIGNMENT, (size_t)freq.bytes) != 0) abort();
+    err = aiaec_front_init(&p->cfg, p->fpool, (size_t)freq.bytes, &p->front);
     CHECK(p->front != NULL, "N=%d front init err=%d", n, err);
 }
 

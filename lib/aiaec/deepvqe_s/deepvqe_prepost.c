@@ -4,57 +4,17 @@
 
 #include "deepvqe_prepost.h"
 
-#include "audio_stft.h"            /* ac_stft_get_mem_size(): the n_fft rule is audiolib's */
 #include "utility/mem_align.h"
 #include "utility/simd_kernel_nn.h"
 
 #include <math.h>
-#include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 
 #define PP_ALIGN ((size_t)DEEPVQE_PREPOST_ALIGNMENT)
 
-/* Graph tensor names in DeepVqeStateId order (the exporter's input_names[2:]). */
-static const char *const dv_state_names[] = {
-    "state_align_key_ring",
-    "state_align_value_ring",
-    "state_align_score_history",
-    "state_ccm_up_history",
-    "state_far1_history",
-    "state_far2_history",
-    "h_gru",
-    "state_mic1_history",
-    "state_mic2_history",
-    "state_mic3_history",
-    "state_mic4_history",
-    "state_res2_history",
-    "state_res3_history",
-    "state_up1_history",
-    "state_up2_history",
-    "state_up3_history"
-};
-
-static const char *const dv_state_names_out[] = {
-    "state_align_key_ring_out",
-    "state_align_value_ring_out",
-    "state_align_score_history_out",
-    "state_ccm_up_history_out",
-    "state_far1_history_out",
-    "state_far2_history_out",
-    "h_gru_out",
-    "state_mic1_history_out",
-    "state_mic2_history_out",
-    "state_mic3_history_out",
-    "state_mic4_history_out",
-    "state_res2_history_out",
-    "state_res3_history_out",
-    "state_up1_history_out",
-    "state_up2_history_out",
-    "state_up3_history_out"
-};
-
 struct DeepVqePrepost {
-    DeepVqePrepostDescriptor descriptor;
+    DeepVqeGrid grid;
 
     /* Registered state (borrowed; all NULL/0 when none): one buffer per tensor, input and _out. */
     float *state[DEEPVQE_STATE_COUNT];
@@ -67,106 +27,33 @@ struct DeepVqePrepost {
     /* Raw-microphone spectrum ring the CCM taps convolve over (arrays carved from the pool). */
     DeepVqeCcmState ccm;
 
-    size_t taps_elements;
-    int n_bins;
-    int frames_per_call;
-
-    uint32_t state_generation;  /* advances whenever the state is zeroed */
-
-    void *heap_base;    /* _create's allocation; NULL for an _init instance */
+    unsigned int state_generation;  /* advances whenever the state is zeroed */
 };
 
-static int dv_valid_depth(int delay_depth) {
-    return delay_depth >= DEEPVQE_PREPOST_MIN_D &&
-           delay_depth <= DEEPVQE_PREPOST_MAX_D;
-}
-
-static int dv_valid_frames_per_call(int frames_per_call) {
-    return frames_per_call >= 1 &&
-           frames_per_call <= DEEPVQE_MODEL_MAX_FRAMES_PER_CALL;
-}
-
-const char *deepvqe_prepost_state_name(int state_id) {
-    if (state_id < 0 || state_id >= DEEPVQE_STATE_COUNT) return NULL;
-    return dv_state_names[state_id];
-}
-
-const char *deepvqe_prepost_state_name_out(int state_id) {
-    if (state_id < 0 || state_id >= DEEPVQE_STATE_COUNT) return NULL;
-    return dv_state_names_out[state_id];
-}
-
-/* Identity a pool is valid for: grid, layout and carve versions, D, N. The state registration is
- * not in it: the buffers are borrowed and change no pool byte. */
-static uint32_t pp_build_hash(const DeepVqeGrid *grid) {
-    uint32_t h = AC_FNV1A_SEED;
-    h = ac_fnv1a_u32(h, (uint32_t)grid->sample_rate);
-    h = ac_fnv1a_u32(h, (uint32_t)grid->n_fft);
-    h = ac_fnv1a_u32(h, (uint32_t)DEEPVQE_PREPOST_LAYOUT_VERSION);
-    h = ac_fnv1a_u32(h, (uint32_t)DEEPVQE_PREPOST_CARVE_VERSION);
-    h = ac_fnv1a_u32(h, (uint32_t)grid->delay_depth);
-    h = ac_fnv1a_u32(h, (uint32_t)grid->frames_per_call);
-    return ac_memreq_abi_hash(h);
-}
-
 /* One walk for sizing (base == NULL) and carving, so get_mem_size and init agree. */
-static int pp_layout(DeepVqePrepost *p, unsigned char *base, const DeepVqeGrid *grid,
-                     size_t *total) {
+static int pp_layout(DeepVqePrepost *p, unsigned char *base, const DeepVqeGrid *grid, size_t *total) {
+    const size_t signal = deepvqe_prepost_mic_elements(grid);
+    const size_t ring = (size_t)DEEPVQE_TIME_ORDER * (size_t)grid->n_bins;
     size_t cursor = 0;
-    const size_t frame_bytes = (size_t)grid->n_bins * sizeof(float);
-    const size_t call_bytes = (size_t)grid->frames_per_call * frame_bytes;   /* N frames, oldest first */
-    void *ptr;
+    void *ptr = NULL;
 
-    if (ck_carve(base, &cursor, sizeof(DeepVqePrepost), 1u, &ptr) != 0) return -1;
+#define CARVE(field, count, type)                                                          \
+    do {                                                                                   \
+        ptr = NULL;                                                                        \
+        if ((count) != 0u && ck_carve(base, &cursor, (count), sizeof(type), &ptr) != 0) return -1; \
+        if (base && p && (count) != 0u) p->field = (type *)ptr;                            \
+    } while (0)
 
-    if (ck_carve(base, &cursor, deepvqe_prepost_taps_elements(grid) * sizeof(float), 1u,
-                 &ptr) != 0) return -1;
-    if (base && p) p->taps = (float *)ptr;
-    if (ck_carve(base, &cursor, 2u * call_bytes, 1u, &ptr) != 0) return -1;
-    if (base && p) p->mic_ri = (float *)ptr;
-    if (ck_carve(base, &cursor, 2u * call_bytes, 1u, &ptr) != 0) return -1;
-    if (base && p) p->far_ri = (float *)ptr;
-
-    if (ck_carve(base, &cursor, (size_t)DEEPVQE_TIME_ORDER * frame_bytes, 1u, &ptr) != 0) return -1;
-    if (base && p) p->ccm.spectrum_re = (float *)ptr;
-    if (ck_carve(base, &cursor, (size_t)DEEPVQE_TIME_ORDER * frame_bytes, 1u, &ptr) != 0) return -1;
-    if (base && p) p->ccm.spectrum_im = (float *)ptr;
+    if (ck_carve(base, &cursor, 1u, sizeof(DeepVqePrepost), &ptr) != 0) return -1;
+    CARVE(taps, deepvqe_prepost_taps_elements(grid), float);
+    CARVE(mic_ri, signal, float);
+    CARVE(far_ri, deepvqe_prepost_far_elements(grid), float);
+    CARVE(ccm.spectrum_re, ring, float);
+    CARVE(ccm.spectrum_im, ring, float);
+#undef CARVE
 
     *total = ck_align16_size(cursor);
     return MEM_SIZE_INVALID(*total) ? -1 : 0;
-}
-
-int deepvqe_grid_make(DeepVqeGrid *grid, const DeepVqeGridSpec *spec) {
-    AcStftConfig framing;
-    if (!grid || !spec) return DEEPVQE_GRID_ERR_NULL;
-    if (spec->sample_rate <= 0) return DEEPVQE_GRID_ERR_SAMPLE_RATE;
-    ac_stft_config_default(&framing, spec->n_fft);
-    if (ac_stft_get_mem_size(&framing) == 0u) return DEEPVQE_GRID_ERR_N_FFT;
-    if (!dv_valid_depth(spec->delay_depth)) return DEEPVQE_GRID_ERR_DELAY_DEPTH;
-    if (!dv_valid_frames_per_call(spec->frames_per_call))
-        return DEEPVQE_GRID_ERR_FRAMES_PER_CALL;
-    grid->sample_rate = spec->sample_rate;
-    grid->n_fft = spec->n_fft;
-    grid->hop = spec->n_fft / 2;
-    grid->n_bins = spec->n_fft / 2 + 1;
-    grid->delay_depth = spec->delay_depth;
-    grid->frames_per_call = spec->frames_per_call;
-    return DEEPVQE_GRID_OK;
-}
-
-int deepvqe_grid_validate(const DeepVqeGrid *grid) {
-    DeepVqeGridSpec spec;
-    DeepVqeGrid want;
-    int status;
-    if (!grid) return DEEPVQE_GRID_ERR_NULL;
-    spec.sample_rate = grid->sample_rate;
-    spec.n_fft = grid->n_fft;
-    spec.delay_depth = grid->delay_depth;
-    spec.frames_per_call = grid->frames_per_call;
-    status = deepvqe_grid_make(&want, &spec);
-    if (status != DEEPVQE_GRID_OK) return status;
-    return (grid->hop == want.hop && grid->n_bins == want.n_bins)
-               ? DEEPVQE_GRID_OK : DEEPVQE_GRID_ERR_INCONSISTENT;
 }
 
 int deepvqe_prepost_config_defaults(DeepVqePrepostConfig *cfg, const DeepVqeGrid *grid) {
@@ -176,208 +63,85 @@ int deepvqe_prepost_config_defaults(DeepVqePrepostConfig *cfg, const DeepVqeGrid
     return 0;
 }
 
-int deepvqe_prepost_descriptor_default(const DeepVqeGrid *grid,
-                                       DeepVqePrepostDescriptor *descriptor) {
-    if (!descriptor || deepvqe_grid_validate(grid) != DEEPVQE_GRID_OK) return -1;
-    memset(descriptor, 0, sizeof(*descriptor));
-    descriptor->layout_version = DEEPVQE_PREPOST_LAYOUT_VERSION;
-    descriptor->delay_depth = grid->delay_depth;
-    descriptor->sample_rate = grid->sample_rate;
-    descriptor->fft_size = grid->n_fft;
-    descriptor->hop_size = grid->hop;
-    descriptor->spectrum_bins = grid->n_bins;
-    descriptor->time_order = DEEPVQE_TIME_ORDER;
-    descriptor->freq_taps = DEEPVQE_FREQ_TAPS;
-    descriptor->state_tensor_count = DEEPVQE_STATE_COUNT;
-    return 0;
-}
-
-int deepvqe_prepost_descriptor_validate(
-    const DeepVqeGrid *grid, const DeepVqePrepostDescriptor *descriptor) {
-    if (!descriptor || deepvqe_grid_validate(grid) != DEEPVQE_GRID_OK) return -1;
-    /* Field by field, not memcmp: padding must not decide. delay_depth is only range-checked. */
-    if (!dv_valid_depth(descriptor->delay_depth)) return -1;
-    if (descriptor->layout_version != DEEPVQE_PREPOST_LAYOUT_VERSION ||
-        descriptor->sample_rate != grid->sample_rate ||
-        descriptor->fft_size != grid->n_fft ||
-        descriptor->hop_size != grid->hop ||
-        descriptor->spectrum_bins != grid->n_bins ||
-        descriptor->time_order != DEEPVQE_TIME_ORDER ||
-        descriptor->freq_taps != DEEPVQE_FREQ_TAPS ||
-        descriptor->state_tensor_count != DEEPVQE_STATE_COUNT) {
-        return -1;
-    }
-    return 0;
-}
-
-/* All or nothing (deepvqe_prepost.h); a count too large to express in bytes is refused. */
-static int pp_registration_ok(const DeepVqePrepostConfig *cfg) {
-    int registered = 0;
-    int id;
-    for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
-        const int has_pointer = cfg->state[id] != NULL;
-        const int has_count = cfg->state_elements[id] != 0u;
-        if (has_pointer != has_count) return 0;
-        if (MEM_SIZE_INVALID(ck_mul_size(cfg->state_elements[id], sizeof(float))))
-            return 0;
-        registered += has_pointer;
-    }
-    return registered == 0 || registered == DEEPVQE_STATE_COUNT;
-}
-
 static int pp_check_config(const DeepVqePrepostConfig *cfg) {
     if (!cfg) return -1;
     if (deepvqe_grid_validate(&cfg->grid) != DEEPVQE_GRID_OK) return -1;
-    if (!pp_registration_ok(cfg)) return -1;
-    return 0;
+    return deepvqe_registration_check(cfg->state, cfg->state_elements);
 }
 
-int deepvqe_prepost_get_mem_size(const DeepVqePrepostConfig *cfg,
-                                 DeepVqePrepostMemReq *req) {
+size_t deepvqe_prepost_get_mem_size(const DeepVqePrepostConfig *cfg) {
     size_t total = 0;
 
-    if (!req || pp_check_config(cfg) != 0) return -1;
-    if (pp_layout(NULL, NULL, &cfg->grid, &total) != 0) return -1;
-
-    memset(req, 0, sizeof(*req));
-    req->descriptor_version = DEEPVQE_PREPOST_DESCRIPTOR_VERSION;
-    req->layout_version = DEEPVQE_PREPOST_LAYOUT_VERSION;
-    req->build_flags_hash = pp_build_hash(&cfg->grid);
-    req->alignment = (uint32_t)PP_ALIGN;
-    req->bytes = (uint64_t)total;
-    return 0;
+    if (pp_check_config(cfg) != 0) return 0u;
+    if (pp_layout(NULL, NULL, &cfg->grid, &total) != 0) return 0u;
+    return total;
 }
 
 /* Unregistered (NULL) entries are skipped. */
-static void zero_registered(DeepVqePrepost *p) {
+static void pp_zero_registered(DeepVqePrepost *p) {
     int id;
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id)
         if (p->state[id])
             memset(p->state[id], 0, p->state_elements[id] * sizeof(float));
 }
 
-DeepVqePrepost *deepvqe_prepost_init_ex(void *pool, size_t bytes,
-                                        const DeepVqePrepostConfig *cfg,
-                                        const DeepVqePrepostMemReq *expected) {
-    DeepVqePrepostMemReq req;
+/* Whole state buffers, older frames included: the accelerator overwrote them in place, so a non-finite value anywhere
+ * would reach a later frame. */
+static int pp_registered_all_finite(const DeepVqePrepost *p) {
+    int id;
+    for (id = 0; id < DEEPVQE_STATE_COUNT; ++id)
+        if (p->state[id] && !skn_all_finite_f32(p->state[id], p->state_elements[id])) return 0;
+    return 1;
+}
+
+DeepVqePrepost *deepvqe_prepost_init(const DeepVqePrepostConfig *cfg, void *pool, size_t bytes) {
+    const size_t want = deepvqe_prepost_get_mem_size(cfg);
     DeepVqePrepost *p;
     size_t total = 0;
     int id;
 
-    if (!pool || deepvqe_prepost_get_mem_size(cfg, &req) != 0) return NULL;
-    if (bytes < (size_t)req.bytes) return NULL;
-    if (((uintptr_t)pool % (uintptr_t)req.alignment) != 0u) return NULL;
-    if (expected) {
-        /* Stale-pool gate: a pool sized by another build or D is refused, never reinterpreted. */
-        if (expected->descriptor_version != req.descriptor_version ||
-            expected->layout_version != req.layout_version ||
-            expected->build_flags_hash != req.build_flags_hash ||
-            expected->alignment != req.alignment ||
-            expected->bytes != req.bytes) {
-            return NULL;
-        }
-    }
+    if (!pool || want == 0u || bytes < want) return NULL;
+    if (((uintptr_t)pool % (uintptr_t)PP_ALIGN) != 0u) return NULL;
 
     /* Zero the control region first so a poisoned pool initialises like a zeroed one. */
-    memset(pool, 0, (size_t)req.bytes);
+    memset(pool, 0, want);
     p = (DeepVqePrepost *)pool;
-    if (deepvqe_prepost_descriptor_default(&cfg->grid, &p->descriptor) != 0) {
-        return NULL;
-    }
-
     if (pp_layout(p, (unsigned char *)pool, &cfg->grid, &total) != 0) return NULL;
-    if (total != (size_t)req.bytes) return NULL;   /* sizing/carve agreement */
+    if (total != want) return NULL;   /* sizing/carve agreement */
 
-    p->n_bins = cfg->grid.n_bins;
-    p->frames_per_call = cfg->grid.frames_per_call;
-    p->taps_elements = deepvqe_prepost_taps_elements(&cfg->grid);
+    p->grid = cfg->grid;
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
         p->state[id] = cfg->state[id];
         p->state_elements[id] = cfg->state_elements[id];
     }
-    if (deepvqe_ccm_init(&p->ccm, p->n_bins, p->ccm.spectrum_re, p->ccm.spectrum_im) != 0)
+    if (deepvqe_ccm_init(&p->ccm, p->grid.n_bins, p->ccm.spectrum_re, p->ccm.spectrum_im) != 0)
         return NULL;
-    zero_registered(p);
+    pp_zero_registered(p);
+    p->state_generation = 1u;
     return p;
-}
-
-DeepVqePrepost *deepvqe_prepost_init(void *pool, size_t bytes,
-                                     const DeepVqePrepostConfig *cfg) {
-    return deepvqe_prepost_init_ex(pool, bytes, cfg, NULL);
-}
-
-DeepVqePrepost *deepvqe_prepost_create(const DeepVqePrepostConfig *cfg) {
-    DeepVqePrepostMemReq req;
-    DeepVqePrepost *p;
-    void *mem = NULL;
-
-    if (deepvqe_prepost_get_mem_size(cfg, &req) != 0) return NULL;
-#if defined(_ISOC11_SOURCE) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L)
-    mem = aligned_alloc((size_t)req.alignment, (size_t)req.bytes);
-#else
-    if (posix_memalign(&mem, (size_t)req.alignment, (size_t)req.bytes) != 0)
-        mem = NULL;
-#endif
-    if (!mem) return NULL;
-    p = deepvqe_prepost_init(mem, (size_t)req.bytes, cfg);
-    if (!p) {
-        free(mem);
-        return NULL;
-    }
-    p->heap_base = mem;
-    return p;
-}
-
-void deepvqe_prepost_destroy(DeepVqePrepost *p) {
-    void *base;
-    if (!p) return;
-    base = p->heap_base;
-    p->heap_base = NULL;   /* a pool instance has nothing to free; repeat calls are no-ops */
-    if (base) free(base);
 }
 
 void deepvqe_prepost_zero_state(DeepVqePrepost *p) {
     if (!p) return;
-    zero_registered(p);
+    pp_zero_registered(p);
     deepvqe_ccm_reset(&p->ccm);
     ++p->state_generation;
 }
 
 void deepvqe_prepost_reset(DeepVqePrepost *p) {
-    size_t call_bytes;
     if (!p) return;
-    call_bytes = (size_t)p->frames_per_call * (size_t)p->n_bins * sizeof(float);
     deepvqe_prepost_zero_state(p);
-    memset(p->taps, 0, p->taps_elements * sizeof(float));
-    memset(p->mic_ri, 0, 2u * call_bytes);
-    memset(p->far_ri, 0, 2u * call_bytes);
+    memset(p->taps, 0, deepvqe_prepost_taps_elements(&p->grid) * sizeof(float));
+    memset(p->mic_ri, 0, deepvqe_prepost_mic_elements(&p->grid) * sizeof(float));
+    memset(p->far_ri, 0, deepvqe_prepost_far_elements(&p->grid) * sizeof(float));
 }
 
-uint32_t deepvqe_prepost_state_generation(const DeepVqePrepost *p) {
+unsigned int deepvqe_prepost_state_generation(const DeepVqePrepost *p) {
     return p ? p->state_generation : 0u;
 }
 
-const DeepVqePrepostDescriptor *deepvqe_prepost_descriptor(
-    const DeepVqePrepost *p) {
-    return p ? &p->descriptor : NULL;
-}
-
-/* x * |x|^(e-1), |x| = sqrt(re^2 + im^2 + 1e-12): vector sqrt, powf per element, vector scale;
- * out_im is scratch for |x| and then the scale, same as out_re == out, out_im == out + n_bins
- * would be for one frame -- the caller places each frame's real/imaginary destinations itself
- * (planar packing: all N real planes, then all N imaginary planes), so the two need not be
- * contiguous for N > 1. Unfused products (-ffp-contract=off). Python reference:
- * aiaec_common.compressed_ri_feature. */
-static void compress_planar(const float *re, const float *im,
-                            float *out_re, float *out_im, int n_bins) {
-    const float exponent = DEEPVQE_COMPRESSION_EXP - 1.0f;
-    int k;
-
-    skn_mag_eps_f32(out_im, re, im, (size_t)n_bins, 1e-12f);
-    for (k = 0; k < n_bins; ++k)
-        out_im[k] = powf(out_im[k], exponent);
-    skn_mul_f32(out_re, re, out_im, (size_t)n_bins);
-    skn_mul_f32(out_im, im, out_im, (size_t)n_bins);
+const DeepVqeGrid *deepvqe_prepost_grid(const DeepVqePrepost *p) {
+    return p ? &p->grid : NULL;
 }
 
 int deepvqe_prepost_pre_frame(DeepVqePrepost *p, int slot,
@@ -385,55 +149,50 @@ int deepvqe_prepost_pre_frame(DeepVqePrepost *p, int slot,
                               const float *far_re, const float *far_im) {
     size_t at, plane;
     if (!p || !mic_re || !mic_im || !far_re || !far_im) return DEEPVQE_PREPOST_ERR_ARG;
-    if (slot < 0 || slot >= p->frames_per_call) return DEEPVQE_PREPOST_ERR_ARG;
+    if (slot < 0 || slot >= p->grid.frames_per_call) return DEEPVQE_PREPOST_ERR_ARG;
 
     /* Planar packing: the first N * n_bins floats of mic_ri are the real plane (one frame's n_bins at a
      * time, oldest first), the next N * n_bins the imaginary plane, as the exporter's [1,2,N,BINS]
      * mic/far inputs trace to. */
-    at = (size_t)slot * (size_t)p->n_bins;
-    plane = (size_t)p->frames_per_call * (size_t)p->n_bins;
-    compress_planar(mic_re, mic_im, p->mic_ri + at, p->mic_ri + plane + at, p->n_bins);
-    compress_planar(far_re, far_im, p->far_ri + at, p->far_ri + plane + at, p->n_bins);
+    at = (size_t)slot * (size_t)p->grid.n_bins;
+    plane = (size_t)p->grid.frames_per_call * (size_t)p->grid.n_bins;
+    deepvqe_compress_planar(mic_re, mic_im, p->mic_ri + at, p->mic_ri + plane + at, p->grid.n_bins);
+    deepvqe_compress_planar(far_re, far_im, p->far_ri + at, p->far_ri + plane + at, p->grid.n_bins);
     return DEEPVQE_PREPOST_OK;
 }
 
 int deepvqe_prepost_views(DeepVqePrepost *p, DeepVqePrepostInputs *inputs,
                           DeepVqePrepostOutputs *outputs) {
     int id;
-    if (!p || !inputs || !outputs) return -1;
+    if (!p || !inputs || !outputs) return DEEPVQE_PREPOST_ERR_ARG;
 
     /* NaN-fill the head only: the state tensors are the accelerator's input too. */
-    skn_fill_f32(p->taps, p->taps_elements, NAN);
+    skn_fill_f32(p->taps, deepvqe_prepost_taps_elements(&p->grid), NAN);
 
     memset(inputs, 0, sizeof(*inputs));
     memset(outputs, 0, sizeof(*outputs));
     inputs->mic = p->mic_ri;
     inputs->far = p->far_ri;
-    inputs->spectrum_ri_elements = 2u * (size_t)p->frames_per_call * (size_t)p->n_bins;
+    inputs->spectrum_ri_elements = deepvqe_prepost_mic_elements(&p->grid);
     outputs->taps = p->taps;
-    outputs->taps_elements = p->taps_elements;
+    outputs->taps_elements = deepvqe_prepost_taps_elements(&p->grid);
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
         inputs->state[id] = p->state[id];
         inputs->state_elements[id] = p->state_elements[id];
         outputs->state_out[id] = p->state[id];
         outputs->state_elements[id] = p->state_elements[id];
     }
-    return 0;
+    return DEEPVQE_PREPOST_OK;
 }
 
 int deepvqe_prepost_validate_run(DeepVqePrepost *p) {
-    int ok, id;
-    if (!p) return -1;
+    if (!p) return DEEPVQE_PREPOST_ERR_ARG;
 
-    /* Whole state buffers, older frames included: the accelerator overwrote them in place, so a
-     * non-finite value anywhere would reach a later frame. Taps cover all N frames of the call. */
-    ok = skn_all_finite_f32(p->taps, p->taps_elements);
-    for (id = 0; ok && id < DEEPVQE_STATE_COUNT; ++id)
-        ok = p->state[id] == NULL ||
-             skn_all_finite_f32(p->state[id], p->state_elements[id]);
-    if (ok) return 0;
+    /* Taps cover all N frames of the call. */
+    if (skn_all_finite_f32(p->taps, deepvqe_prepost_taps_elements(&p->grid)) && pp_registered_all_finite(p))
+        return DEEPVQE_PREPOST_OK;
     deepvqe_prepost_zero_state(p);
-    return -1;
+    return DEEPVQE_PREPOST_ERR_NONFINITE;
 }
 
 int deepvqe_prepost_post_frame(DeepVqePrepost *p, int slot,
@@ -441,14 +200,14 @@ int deepvqe_prepost_post_frame(DeepVqePrepost *p, int slot,
                                float *out_re, float *out_im) {
     size_t taps_per_frame;
     if (!p || !mic_re || !mic_im || !out_re || !out_im) return DEEPVQE_PREPOST_ERR_ARG;
-    if (slot < 0 || slot >= p->frames_per_call) return DEEPVQE_PREPOST_ERR_ARG;
+    if (slot < 0 || slot >= p->grid.frames_per_call) return DEEPVQE_PREPOST_ERR_ARG;
 
     /* Pushes the raw mic spectrum of the frame and convolves its taps over (t, t-1, t-2). */
-    taps_per_frame = p->taps_elements / (size_t)p->frames_per_call;
+    taps_per_frame = deepvqe_prepost_taps_elements(&p->grid) / (size_t)p->grid.frames_per_call;
     deepvqe_ccm_process(&p->ccm, mic_re, mic_im, p->taps + (size_t)slot * taps_per_frame,
                         out_re, out_im);
     /* Finite taps can still overflow the convolution, and a huge finite mic bin passes through it. */
-    if (!skn_all_finite_f32(out_re, (size_t)p->n_bins) || !skn_all_finite_f32(out_im, (size_t)p->n_bins))
+    if (!skn_all_finite_f32(out_re, (size_t)p->grid.n_bins) || !skn_all_finite_f32(out_im, (size_t)p->grid.n_bins))
         return DEEPVQE_PREPOST_ERR_NONFINITE;
     return DEEPVQE_PREPOST_OK;
 }

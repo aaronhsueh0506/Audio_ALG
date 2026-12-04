@@ -33,6 +33,8 @@
 
 #include "aiaec.h"
 #include "aiaec_test_fixture.h"
+#include "s16_oracle.h"
+#include "stream_test.h"
 #include "audio_stft.h"
 #include "stream_mem.h"
 #include "stream_run.h"
@@ -46,10 +48,6 @@
 #define DEPTH 32   /* the catalog's D: ceil(0.5 s / hop) */
 #define MAX_PACKETS 14
 #define MAX_HOPS (MAX_PACKETS * NF)
-
-static int g_fail = 0;
-#define FAIL(...) do { fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); g_fail = 1; } while (0)
-#define CHECK(cond, ...) do { if (!(cond)) FAIL(__VA_ARGS__); } while (0)
 
 static AiaecConfig cfg_n(int n) {
     AiaecConfig cfg;
@@ -69,13 +67,13 @@ static int ctxs_make(Ctxs *c, int n, int want_blk, int want_freq) {
     int e = 0;
     memset(c, 0, sizeof(*c));
     if (want_blk) {
-        if (aiaec_get_mem_size(&cfg, &rq) != AIAEC_OK) { FAIL("block mem size n=%d", n); return -1; }
+        if (aiaec_get_mem_size(&cfg, &rq) != AIAEC_OK) { CHECK(0, "block mem size n=%d", n); return -1; }
         c->pb = alloc_aligned((size_t)rq.bytes);
         e = aiaec_init(&cfg, c->pb, (size_t)rq.bytes, &c->blk);
         CHECK(e == AIAEC_OK && c->blk != NULL, "init n=%d err=%d", n, e);
     }
     if (want_freq) {
-        if (aiaec_get_mem_size_freq(&cfg, &rq) != AIAEC_OK) { FAIL("freq mem size n=%d", n); return -1; }
+        if (aiaec_get_mem_size_freq(&cfg, &rq) != AIAEC_OK) { CHECK(0, "freq mem size n=%d", n); return -1; }
         c->pf = alloc_aligned((size_t)rq.bytes);
         e = aiaec_init_freq(&cfg, c->pf, (size_t)rq.bytes, &c->freq);
         CHECK(e == AIAEC_OK && c->freq != NULL, "init_freq n=%d err=%d", n, e);
@@ -292,7 +290,7 @@ static void check_event_frames(const Sched *s, const Run *r, const char *what) {
     }
 }
 
-static int section_spectra(void) {
+static int test_spectra(void) {
     Sched s[11];
     int i, h, n = 0;
 
@@ -331,7 +329,7 @@ static int section_spectra(void) {
         CHECK(rp.reset_pattern_ok && rp.resets_seen == edges, "%s: frame_reset pattern (%d ones, %d edges)", s[i].name, rp.resets_seen, edges);
         check_event_frames(&s[i], &rp, "packet");
         check_event_frames(&s[i], &r1, "n1");
-        printf("section_spectra[%s]: %d packets, %d events, %d vendor calls (N=1: %d), bit-equal to N=1\n", s[i].name,
+        printf("test_spectra[%s]: %d packets, %d events, %d vendor calls (N=1: %d), bit-equal to N=1\n", s[i].name,
                s[i].packets, edges, rp.calls, r1.calls);
     }
     return 0;
@@ -382,7 +380,7 @@ static void run_freq_continuous_analyser(const Sched *s, Run *r) {
     ctxs_free(&c);
 }
 
-static int section_families(void) {
+static int test_families(void) {
     static Sched s;
     static Run rf;
     static int16_t pcm[MAX_HOPS * HOP], want_pcm[MAX_HOPS * HOP];
@@ -415,7 +413,7 @@ static int section_families(void) {
     }
     for (h = 0; h < s.packets * NF; ++h) {
         ac_istft_push_planar(syn.istft, rf.re + (size_t)h * BINS, rf.im + (size_t)h * BINS, hopbuf);
-        for (i = 0; i < HOP; ++i) want_pcm[(size_t)h * HOP + (size_t)i] = stream_saturate_s16(hopbuf[i]);
+        for (i = 0; i < HOP; ++i) want_pcm[(size_t)h * HOP + (size_t)i] = s16_oracle(hopbuf[i]);
     }
     CHECK(memcmp(pcm, want_pcm, sizeof(int16_t) * (size_t)s.packets * HOP_IN) == 0,
           "PCM family differs from _freq (continuous analyser) + an external AcIstft");
@@ -426,7 +424,7 @@ static int section_families(void) {
         CHECK(energy > 100000, "PCM output is (nearly) silent: energy %lld", energy);
     }
     ext_free(&syn); ctxs_free(&c);
-    printf("section_families: PCM == _freq(continuous analyser) + ISTFT, through %d events at N=4\n", 5);
+    printf("test_families: PCM == _freq(continuous analyser) + ISTFT, through %d events at N=4\n", 5);
     return 0;
 }
 
@@ -498,7 +496,7 @@ static void run_pcm(const Sched *s, int n, int freq, PcmRun *r) {
             rc = aiaec_postprocess_freq(c.freq, 0, re, im);
             for (k = 0; k < n; ++k) {
                 ac_istft_push_planar(syn.istft, re + (size_t)k * BINS, im + (size_t)k * BINS, hopbuf);
-                for (i = 0; i < HOP; ++i) r->pcm[(size_t)(h0 + k) * HOP + (size_t)i] = stream_saturate_s16(hopbuf[i]);
+                for (i = 0; i < HOP; ++i) r->pcm[(size_t)(h0 + k) * HOP + (size_t)i] = s16_oracle(hopbuf[i]);
             }
         } else {
             rc = aiaec_postprocess(c.blk, 0, r->pcm + (size_t)h0 * HOP);
@@ -559,11 +557,11 @@ static void realign_case(const Sched *s, const PcmRun *none) {
             CHECK(memcmp(bp.pcm + (size_t)fe * HOP, none->pcm + (size_t)fe * HOP, sizeof(int16_t) * HOP) != 0 || fe >= hops,
                   "%s: the event hop %d left the output unchanged (the event had no effect)", s->name, fe);
     }
-    printf("section_realign[%s]: %d hops, %d events, PCM N=4 == N=1 (%d samples), _freq+STFT/ISTFT == PCM; vendor calls N=4 %d (packets %d), N=1 %d\n",
+    printf("test_realign[%s]: %d hops, %d events, PCM N=4 == N=1 (%d samples), _freq+STFT/ISTFT == PCM; vendor calls N=4 %d (packets %d), N=1 %d\n",
            s->name, hops, edges, hops * HOP, bp.calls, s->packets, b1.calls);
 }
 
-static int section_realign(void) {
+static int test_realign(void) {
     static Sched sc[14];
     static PcmRun none;
     int i, h, n = 0;
@@ -608,7 +606,7 @@ static int section_realign(void) {
         CHECK(memcmp(full.pcm + (size_t)fe * HOP, fresh.pcm, sizeof(int16_t) * (size_t)(s->packets * NF - fe) * HOP) == 0,
               "after a full reset the PCM family differs from a fresh stream fed the same remaining input");
     }
-    printf("section_realign: %d scenarios, PCM and _freq at N=4 equal the N=1 stream\n", n);
+    printf("test_realign: %d scenarios, PCM and _freq at N=4 equal the N=1 stream\n", n);
     return 0;
 }
 
@@ -624,8 +622,8 @@ static long long hop_energy(const int16_t *pcm, int hop) {
 /* The PCM entries restart only the model at an event hop: the analysis and synthesis keep running, so the event hop returns
  * the error spectrum through them (it carries the signal, the audio of the hop before it is output); hops before the event
  * are those of the event-free stream, the hop after it is not (the model restarted). N = 4 returns the same PCM as N = 1.
- * Pinned so a change must be deliberate (aiaec.h "Alignment events"); section_families pins the sample values. */
-static int section_event_hop_pin(void) {
+ * Pinned so a change must be deliberate (aiaec.h "Alignment events"); test_families pins the sample values. */
+static int test_event_hop_pin(void) {
     static Sched none, ev;
     static PcmRun r_none, r_ev1, r_evp;
     const int event = 2 * NF + 1, hops = 24;
@@ -648,7 +646,7 @@ static int section_event_hop_pin(void) {
     CHECK(memcmp(r_ev1.pcm + (event + 1) * HOP, r_none.pcm + (event + 1) * HOP, sizeof(int16_t) * HOP) != 0,
           "the hop after the event equals the event-free stream (the model was not restarted)");
     CHECK(memcmp(r_ev1.pcm, r_evp.pcm, sizeof(int16_t) * (size_t)hops * HOP) == 0, "PCM at N=4 differs from N=1 through an event");
-    printf("section_event_hop_pin: the event hop carries signal, N=4 == N=1, neighbours carry signal\n");
+    printf("test_event_hop_pin: the event hop carries signal, N=4 == N=1, neighbours carry signal\n");
     return 0;
 }
 
@@ -673,7 +671,7 @@ static void check_work_views(const StreamWork *w, int n, const char *what) {
           w->outputs[0].w == 257u && w->outputs[0].elements == (size_t)2u * n * 257u, "%s: work.outputs[0] shape", what);
 }
 
-static int section_frame_reset_inputs(void) {
+static int test_frame_reset_inputs(void) {
     static Sched s;
     static int16_t pcm[HOP_IN];
     static float ore[NF * BINS], oim[NF * BINS];
@@ -733,14 +731,14 @@ static int section_frame_reset_inputs(void) {
               "N=1: postprocess");
     }
     ctxs_free(&c1);
-    printf("section_frame_reset_inputs: work views equal the exporter's shapes in both families, frame_reset is the last signal at N=4 and carries the %d edges\n",
+    printf("test_frame_reset_inputs: work views equal the exporter's shapes in both families, frame_reset is the last signal at N=4 and carries the %d edges\n",
            edge[2] + edge[8] + edge[15] + edge[16] + edge[20]);
     return 0;
 }
 
 /* ---- delay and tail ------------------------------------------------------------------------------------------- */
 
-static int section_tail(void) {
+static int test_tail(void) {
     static float resid[4 * HOP_IN], farz[4 * HOP_IN];
     static int16_t out[4 * HOP_IN];
     static AiaecAlignEvent ev[NF];
@@ -773,13 +771,13 @@ static int section_tail(void) {
         CHECK(lost < 1000, "the pulse shows up before the tail block (%d)", lost);
     }
     ctxs_free(&c);
-    printf("section_tail: pulse at %d -> %d (delay %d), drain blocks %d\n", last_real, peak, HOP, tail);
+    printf("test_tail: pulse at %d -> %d (delay %d), drain blocks %d\n", last_real, peak, HOP, tail);
     return 0;
 }
 
 /* ---- failure -------------------------------------------------------------------------------------------------- */
 
-static int section_failure(void) {
+static int test_failure(void) {
     static Sched s;
     static Run r;
     Ctxs c;
@@ -862,13 +860,13 @@ static int section_failure(void) {
               "packet 6 after the NOT_STARTED packets did not start from a zero state");
         ctxs_free(&c);
     }
-    printf("section_failure: failed, non-finite and overflowing packets pass all %d error spectra through\n", NF);
+    printf("test_failure: failed, non-finite and overflowing packets pass all %d error spectra through\n", NF);
     return 0;
 }
 
 /* ---- gates ---------------------------------------------------------------------------------------------------- */
 
-static int section_gates(void) {
+static int test_gates(void) {
     static Sched s;
     static int16_t pcm[HOP_IN];
     Ctxs c;
@@ -926,83 +924,72 @@ static int section_gates(void) {
         free(pool);
     }
     ctxs_free(&c);
-    printf("section_gates: done\n");
+    printf("test_gates: done\n");
     return 0;
 }
 
 /* ---- the model-I/O pin ------------------------------------------------------------------------------------- */
 
-static int section_model_io_pin(void) {
+static int test_model_io_pin(void) {
     UlcnetGridSpec spec;
-    UlcnetGrid grid;
+    UlcnetGrid grid, gridp, refused;
     UlcnetModelIoDescriptor d1, dp, bad;
-    UlcnetModelIoMemReq m1, mp;
-    UlcnetPrepostConfig pc;
-    UlcnetPrepostMemReq q1, qp;
+    UlcnetPrepostConfig c1, cp, cn;
     int frames;
 
     memset(&spec, 0, sizeof(spec));
-    spec.sample_rate = 16000; spec.n_fft = FFT; spec.delay_depth = DEPTH;
-    CHECK(ulcnet_grid_make(&grid, &spec) == ULCNET_GRID_OK, "grid");
+    spec.sample_rate = 16000; spec.n_fft = FFT; spec.delay_depth = DEPTH; spec.frames_per_call = 1;
+    CHECK(ulcnet_grid_make(&spec, &grid) == ULCNET_GRID_OK, "grid");
+    spec.frames_per_call = NF;
+    CHECK(ulcnet_grid_make(&spec, &gridp) == ULCNET_GRID_OK, "packet grid");
     CHECK(ULCNET_MODEL_IO_LAYOUT_VERSION == 18u && ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION == 19u, "layout numbers");
     CHECK(ulcnet_model_io_descriptor_default(&grid, &d1) == 0 && ulcnet_model_io_descriptor_validate(&grid, &d1) == 0 &&
-          ulcnet_model_io_descriptor_frames(&d1) == 1, "layout 18, one frame");
-    CHECK(ulcnet_model_io_descriptor_default_packet(&grid, NF, &dp) == 0 && dp.layout_version == 19u && dp.frames_per_call == NF &&
-          ulcnet_model_io_descriptor_validate(&grid, &dp) == 0 && ulcnet_model_io_descriptor_frames(&dp) == NF, "layout 19, N=4");
+          d1.layout_version == 18u && d1.frames_per_call == 1, "layout 18, one frame");
+    CHECK(ulcnet_model_io_descriptor_default(&gridp, &dp) == 0 && dp.layout_version == 19u && dp.frames_per_call == NF &&
+          ulcnet_model_io_descriptor_validate(&gridp, &dp) == 0, "layout 19, N=4");
 
-    bad = d1; bad.frames_per_call = 1;
-    CHECK(ulcnet_model_io_descriptor_validate(&grid, &bad) == 0, "layout 18 with frames_per_call 1");
+    CHECK(ulcnet_model_io_descriptor_validate(&grid, &dp) != 0, "the packet descriptor against the one-frame grid");
+    CHECK(ulcnet_model_io_descriptor_validate(&gridp, &d1) != 0, "the one-frame descriptor against the packet grid");
     bad = d1; bad.layout_version = 19u;
     CHECK(ulcnet_model_io_descriptor_validate(&grid, &bad) != 0, "layout 19 with one frame");
-    bad = d1; bad.layout_version = 19u; bad.frames_per_call = 1;
-    CHECK(ulcnet_model_io_descriptor_validate(&grid, &bad) != 0, "layout 19 with frames_per_call 1");
     bad = dp; bad.layout_version = 18u;
-    CHECK(ulcnet_model_io_descriptor_validate(&grid, &bad) != 0, "layout 18 with 4 frames");
+    CHECK(ulcnet_model_io_descriptor_validate(&gridp, &bad) != 0, "layout 18 with 4 frames");
     bad = dp; bad.layout_version = 17u;
-    CHECK(ulcnet_model_io_descriptor_validate(&grid, &bad) != 0, "retired layout 17");
+    CHECK(ulcnet_model_io_descriptor_validate(&gridp, &bad) != 0, "retired layout 17");
     bad = dp; bad.layout_version = 20u;
-    CHECK(ulcnet_model_io_descriptor_validate(&grid, &bad) != 0, "layout 20 was never assigned");
-    bad = dp; bad.frames_per_call = ULCNET_MODEL_IO_MAX_FRAMES_PER_CALL + 1;
-    CHECK(ulcnet_model_io_descriptor_validate(&grid, &bad) != 0, "more frames than the exporter's maximum");
+    CHECK(ulcnet_model_io_descriptor_validate(&gridp, &bad) != 0, "layout 20 was never assigned");
+    bad = dp; bad.frames_per_call = ULCNET_MODEL_MAX_FRAMES_PER_CALL + 1;
+    CHECK(ulcnet_model_io_descriptor_validate(&gridp, &bad) != 0, "more frames than the exporter's maximum");
     bad = dp; bad.frames_per_call = -NF;
-    CHECK(ulcnet_model_io_descriptor_validate(&grid, &bad) != 0, "negative frames");
-    for (frames = -1; frames <= 1; ++frames)
-        CHECK(ulcnet_model_io_descriptor_default_packet(&grid, frames, &bad) != 0, "default_packet(%d) must be refused", frames);
-    CHECK(ulcnet_model_io_descriptor_default_packet(&grid, ULCNET_MODEL_IO_MAX_FRAMES_PER_CALL + 1, &bad) != 0, "default_packet(65)");
-    CHECK(ulcnet_model_io_descriptor_default_packet(&grid, ULCNET_MODEL_IO_MAX_FRAMES_PER_CALL, &bad) == 0, "default_packet(64)");
+    CHECK(ulcnet_model_io_descriptor_validate(&gridp, &bad) != 0, "negative frames");
+    for (frames = -1; frames <= 0; ++frames) {
+        spec.frames_per_call = frames;
+        CHECK(ulcnet_grid_make(&spec, &refused) == ULCNET_GRID_ERR_FRAMES_PER_CALL, "grid_make(%d frames) must be refused", frames);
+    }
+    spec.frames_per_call = ULCNET_MODEL_MAX_FRAMES_PER_CALL + 1;
+    CHECK(ulcnet_grid_make(&spec, &refused) == ULCNET_GRID_ERR_FRAMES_PER_CALL, "grid_make(65 frames)");
+    spec.frames_per_call = ULCNET_MODEL_MAX_FRAMES_PER_CALL;
+    CHECK(ulcnet_grid_make(&spec, &refused) == ULCNET_GRID_OK, "grid_make(64 frames)");
 
-    CHECK(ulcnet_model_io_get_mem_requirements(&d1, &m1) == 0 && ulcnet_model_io_get_mem_requirements(&dp, &mp) == 0 &&
-          mp.bytes > m1.bytes, "the packet pool carries N frames of feature and mask planes");
-
-    /* the prepost class: the layout follows frames_per_call, and a mismatch is refused before a pool is sized */
-    CHECK(ulcnet_prepost_config_defaults(&pc, &grid) == 0 && ulcnet_prepost_get_mem_size(&pc, &q1) == 0 && q1.layout_version == 18u,
-          "prepost one frame");
-    pc.frames_per_call = NF;
-    CHECK(ulcnet_prepost_get_mem_size(&pc, &qp) == 0 && qp.layout_version == 19u && qp.build_flags_hash != q1.build_flags_hash &&
-          qp.bytes > q1.bytes, "prepost packet");
-    pc.model_layout_version = 18u;
-    CHECK(ulcnet_prepost_get_mem_size(&pc, &qp) != 0, "prepost N=4 with layout 18");
-    pc.model_layout_version = 19u;
-    CHECK(ulcnet_prepost_get_mem_size(&pc, &qp) == 0, "prepost N=4 with layout 19");
-    pc.frames_per_call = 1;
-    CHECK(ulcnet_prepost_get_mem_size(&pc, &q1) != 0, "prepost N=1 with layout 19");
-    pc.frames_per_call = -1; pc.model_layout_version = 0u;
-    CHECK(ulcnet_prepost_get_mem_size(&pc, &q1) != 0, "prepost negative frames");
+    /* the prepost class: the pool follows N, and an N the grid refuses has no pool */
+    CHECK(ulcnet_prepost_config_defaults(&c1, &grid) == 0 && ulcnet_prepost_config_defaults(&cp, &gridp) == 0, "prepost configs");
+    CHECK(ulcnet_prepost_get_mem_size(&c1) != 0 && ulcnet_prepost_get_mem_size(&cp) > ulcnet_prepost_get_mem_size(&c1),
+          "the packet pool carries N frames of feature and mask planes");
+    cn = c1; cn.grid.frames_per_call = -1;
+    CHECK(ulcnet_prepost_get_mem_size(&cn) == 0, "prepost negative frames");
 
     /* the per-frame calls refuse a slot or an event the instance has no room for */
     {
-        UlcnetPrepostConfig c1, cp;
         UlcnetPrepost *p1, *pp;
         void *m1p, *mpp;
         float z[NF * BINS];
         int ev[NF] = { 0 };
-        UlcnetModelIoInputs in;
-        UlcnetModelIoOutputs out;
+        UlcnetPrepostInputs in;
+        UlcnetPrepostOutputs out;
+        const size_t q1 = ulcnet_prepost_get_mem_size(&c1), qp = ulcnet_prepost_get_mem_size(&cp);
         memset(z, 0, sizeof(z));
-        ulcnet_prepost_config_defaults(&c1, &grid); ulcnet_prepost_config_defaults(&cp, &grid); cp.frames_per_call = NF;
-        ulcnet_prepost_get_mem_size(&c1, &q1); ulcnet_prepost_get_mem_size(&cp, &qp);
-        m1p = alloc_aligned((size_t)q1.bytes); mpp = alloc_aligned((size_t)qp.bytes);
-        p1 = ulcnet_prepost_init(m1p, (size_t)q1.bytes, &c1); pp = ulcnet_prepost_init(mpp, (size_t)qp.bytes, &cp);
+        m1p = alloc_aligned(q1); mpp = alloc_aligned(qp);
+        p1 = ulcnet_prepost_init(&c1, m1p, q1); pp = ulcnet_prepost_init(&cp, mpp, qp);
         CHECK(p1 && pp, "prepost init");
         if (p1 && pp) {
             int k;
@@ -1022,11 +1009,11 @@ static int section_model_io_pin(void) {
         }
         free(m1p); free(mpp);
     }
-    printf("section_model_io_pin: layout 18 <-> one frame, layout 19 <-> 2..%d frames\n", ULCNET_MODEL_IO_MAX_FRAMES_PER_CALL);
+    printf("test_model_io_pin: layout 18 <-> one frame, layout 19 <-> 2..%d frames\n", ULCNET_MODEL_MAX_FRAMES_PER_CALL);
     return 0;
 }
 
-/* ---- the enhanced-spectrum check at the model-I/O packet boundary ------------------------------------------ */
+/* ---- the enhanced-spectrum check at the packet boundary --------------------------------------------------- */
 
 static int packet_frame_finite(const float *re, const float *im, int frame) {
     int b;
@@ -1035,14 +1022,14 @@ static int packet_frame_finite(const float *re, const float *im, int frame) {
     return 1;
 }
 
-/* The stream's closing sequence over the model-I/O calls: validate_run, then post_frame for every frame that is not an
+/* The stream's closing sequence over the prepost calls: validate_run, then post_frame for every frame that is not an
  * event (an event frame is the error spectrum, supplied by the caller), one restart on a non-finite enhanced frame. */
-static int close_packet(UlcnetModelIoState *io, const int *ev, float *re, float *im) {
+static int close_packet(UlcnetPrepost *io, const int *ev, float *re, float *im) {
     int k, ok = 1;
-    if (ulcnet_model_io_validate_run(io) != 0) return -1;
+    if (ulcnet_prepost_validate_run(io) != ULCNET_PREPOST_OK) return -1;
     for (k = 0; k < NF; ++k)
-        if (!ev[k] && ulcnet_model_io_post_frame(io, k, re + (size_t)k * BINS, im + (size_t)k * BINS) != 0) ok = 0;
-    if (!ok) ulcnet_model_io_reset(io);
+        if (!ev[k] && ulcnet_prepost_post_frame(io, k, re + (size_t)k * BINS, im + (size_t)k * BINS) != ULCNET_PREPOST_OK) ok = 0;
+    if (!ok) ulcnet_prepost_zero_state(io);
     return ok ? 0 : -1;
 }
 
@@ -1051,32 +1038,38 @@ static int close_packet(UlcnetModelIoState *io, const int *ev, float *re, float 
  * packet boundary and at the one-frame boundary alike. The mask and state gate
  * keeps what the new check cannot see: a NaN mask bin in the event frame and a NaN in the registered state. The overflow
  * also sits alone in frame 0 and in the last bin of each frame (the NEON scan's scalar tail), at both boundaries. */
-static int section_model_io_enhanced_check(void) {
+static int test_model_io_enhanced_check(void) {
     enum { EVENT_FRAME = 1, BAD_FRAME = 2 };
     static float re[NF * BINS], im[NF * BINS];
     float st[4][8];   /* a registered state; the library knows no shape, only the element counts */
-    UlcnetModelIoStateBuffers reg = { st[0], 8u, st[1], 8u, st[2], 8u, st[3], 8u };
     UlcnetGridSpec spec;
     UlcnetGrid grid;
-    UlcnetModelIoDescriptor dp;
-    UlcnetModelIoMemReq mp;
-    UlcnetModelIoState *io;
-    UlcnetModelIoInputs in;
-    UlcnetModelIoOutputs out;
+    UlcnetPrepostConfig cfg;
+    UlcnetPrepost *io;
+    UlcnetPrepostInputs in;
+    UlcnetPrepostOutputs out;
     void *pool;
+    size_t bytes;
     int ev[NF] = { 0 };
     int k, pass;
     size_t i;
-    uint32_t gen;
+    unsigned int gen;
     enum { PASSES = 5 + NF };   /* 4: frame 0, bin 0; 5 + k: frame k, last bin */
 
     memset(&spec, 0, sizeof(spec));
-    spec.sample_rate = 16000; spec.n_fft = FFT; spec.delay_depth = DEPTH;
-    if (ulcnet_grid_make(&grid, &spec) != ULCNET_GRID_OK || ulcnet_model_io_descriptor_default_packet(&grid, NF, &dp) != 0 ||
-        ulcnet_model_io_get_mem_requirements(&dp, &mp) != 0) { FAIL("enhanced check: model-I/O sizing"); return 1; }
-    pool = alloc_aligned((size_t)mp.bytes);
-    io = ulcnet_model_io_init(pool, (size_t)mp.bytes, &dp, &reg);
-    if (!io) { FAIL("enhanced check: model-I/O init"); free(pool); return 1; }
+    spec.sample_rate = 16000; spec.n_fft = FFT; spec.delay_depth = DEPTH; spec.frames_per_call = NF;
+    if (ulcnet_grid_make(&spec, &grid) != ULCNET_GRID_OK || ulcnet_prepost_config_defaults(&cfg, &grid) != 0) {
+        CHECK(0, "enhanced check: sizing");
+        return 1;
+    }
+    cfg.key_history = st[0]; cfg.key_history_elements = 8u;
+    cfg.value_history = st[1]; cfg.value_history_elements = 8u;
+    cfg.logit_history = st[2]; cfg.logit_history_elements = 8u;
+    cfg.h_gru = st[3]; cfg.h_gru_elements = 8u;
+    bytes = ulcnet_prepost_get_mem_size(&cfg);
+    pool = alloc_aligned(bytes);
+    io = bytes ? ulcnet_prepost_init(&cfg, pool, bytes) : NULL;
+    if (!io) { CHECK(0, "enhanced check: init"); free(pool); return 1; }
     ev[EVENT_FRAME] = 1;
     /* the overflow needs a real error part there (the imaginary part of bin 0 and of the last bin is zero) */
     for (k = 0; k < NF; ++k)
@@ -1089,10 +1082,10 @@ static int section_model_io_enhanced_check(void) {
     for (pass = 0; pass < PASSES; ++pass) {
         const int accept = pass == 0 || pass == 5 + EVENT_FRAME;
         for (k = 0; k < NF; ++k)
-            CHECK(ulcnet_model_io_pre_frame(io, k, g_ere + (size_t)k * BINS, g_eim + (size_t)k * BINS,
-                                            g_fre + (size_t)k * BINS, g_fim + (size_t)k * BINS, ev[k]) == 0,
+            CHECK(ulcnet_prepost_pre_frame(io, k, g_ere + (size_t)k * BINS, g_eim + (size_t)k * BINS,
+                                           g_fre + (size_t)k * BINS, g_fim + (size_t)k * BINS, ev[k]) == 0,
                   "enhanced check: pre_frame %d of pass %d", k, pass);
-        CHECK(ulcnet_model_io_views(io, &in, &out) == 0, "enhanced check: views %d", pass);
+        CHECK(ulcnet_prepost_views(io, &in, &out) == 0, "enhanced check: views %d", pass);
         for (i = 0; i < out.spectrum_ri_elements; ++i) out.output[i] = i < (size_t)NF * BINS ? 0.7f : 0.1f;
         if (pass == 1) out.output[(size_t)(NF + BAD_FRAME) * BINS] = HUGE_MASK;
         if (pass == 2) out.output[(size_t)EVENT_FRAME * BINS + 3u] = NAN;
@@ -1101,9 +1094,9 @@ static int section_model_io_enhanced_check(void) {
         if (pass == 4) out.output[0] = HUGE_MASK;
         if (pass >= 5) out.output[(size_t)(pass - 5) * BINS + BINS - 1] = HUGE_MASK;
         for (i = 0; i < (size_t)NF * BINS; ++i) { re[i] = NAN; im[i] = NAN; }
-        gen = ulcnet_model_io_state_generation(io);
+        gen = ulcnet_prepost_state_generation(io);
         if (accept) {
-            CHECK(close_packet(io, ev, re, im) == 0 && ulcnet_model_io_state_generation(io) == gen,
+            CHECK(close_packet(io, ev, re, im) == 0 && ulcnet_prepost_state_generation(io) == gen,
                   "enhanced check: pass %d, a packet with an unwritten event frame was refused", pass);
             for (i = 0; i < 32u; ++i) CHECK(st[i / 8u][i % 8u] == 0.25f, "enhanced check: an accepted packet changed the state");
             for (k = 0; k < NF; ++k)
@@ -1113,7 +1106,7 @@ static int section_model_io_enhanced_check(void) {
                 CHECK(isnan(re[(size_t)EVENT_FRAME * BINS + i]) && isnan(im[(size_t)EVENT_FRAME * BINS + i]),
                       "enhanced check: event frame bin %d was written", (int)i);
         } else {
-            CHECK(close_packet(io, ev, re, im) == -1 && ulcnet_model_io_state_generation(io) == gen + 1u,
+            CHECK(close_packet(io, ev, re, im) == -1 && ulcnet_prepost_state_generation(io) == gen + 1u,
                   "enhanced check: bad packet %d was accepted or the generation did not advance by one", pass);
             for (i = 0; i < 32u; ++i)
                 CHECK(st[i / 8u][i % 8u] == 0.0f, "enhanced check: refused packet %d left state element %d", pass, (int)i);
@@ -1122,54 +1115,55 @@ static int section_model_io_enhanced_check(void) {
     free(pool);
 
     {   /* the one-frame boundary */
-        UlcnetModelIoDescriptor d1;
-        UlcnetModelIoMemReq m1;
-        if (ulcnet_model_io_descriptor_default(&grid, &d1) != 0 || ulcnet_model_io_get_mem_requirements(&d1, &m1) != 0) {
-            FAIL("enhanced check: one-frame sizing");
+        UlcnetPrepostConfig c1;
+        size_t b1;
+        spec.frames_per_call = 1;
+        if (ulcnet_grid_make(&spec, &grid) != ULCNET_GRID_OK || ulcnet_prepost_config_defaults(&c1, &grid) != 0 ||
+            (b1 = ulcnet_prepost_get_mem_size(&c1)) == 0) {
+            CHECK(0, "enhanced check: one-frame sizing");
             return 1;
         }
-        pool = alloc_aligned((size_t)m1.bytes);
-        io = ulcnet_model_io_init(pool, (size_t)m1.bytes, &d1, NULL);
-        CHECK(io != NULL && ulcnet_model_io_pre_frame(io, 0, g_ere, g_eim, g_fre, g_fim, 0) == 0 &&
-              ulcnet_model_io_views(io, &in, &out) == 0, "enhanced check: one-frame prepare");
+        pool = alloc_aligned(b1);
+        io = ulcnet_prepost_init(&c1, pool, b1);
+        CHECK(io != NULL && ulcnet_prepost_pre_frame(io, 0, g_ere, g_eim, g_fre, g_fim, 0) == 0 &&
+              ulcnet_prepost_views(io, &in, &out) == 0, "enhanced check: one-frame prepare");
         if (io) {
             for (i = 0; i < out.spectrum_ri_elements; ++i) out.output[i] = i < (size_t)BINS ? 0.7f : 0.1f;
             out.output[0] = HUGE_MASK;
-            gen = ulcnet_model_io_state_generation(io);
-            CHECK(ulcnet_model_io_validate_run(io) == 0 && ulcnet_model_io_post_frame(io, 0, re, im) == -2 &&
-                  ulcnet_model_io_state_generation(io) == gen,
+            gen = ulcnet_prepost_state_generation(io);
+            CHECK(ulcnet_prepost_validate_run(io) == 0 && ulcnet_prepost_post_frame(io, 0, re, im) == ULCNET_PREPOST_ERR_NONFINITE &&
+                  ulcnet_prepost_state_generation(io) == gen,
                   "enhanced check: an overflowing one-frame spectrum was accepted, or post_frame touched the generation");
-            ulcnet_model_io_reset(io);
-            CHECK(ulcnet_model_io_state_generation(io) == gen + 1u, "enhanced check: the restart did not advance by one");
+            ulcnet_prepost_zero_state(io);
+            CHECK(ulcnet_prepost_state_generation(io) == gen + 1u, "enhanced check: the restart did not advance by one");
             /* the overflow alone in the last bin */
-            CHECK(ulcnet_model_io_pre_frame(io, 0, g_ere, g_eim, g_fre, g_fim, 0) == 0 &&
-                  ulcnet_model_io_views(io, &in, &out) == 0, "enhanced check: one-frame re-prepare");
+            CHECK(ulcnet_prepost_pre_frame(io, 0, g_ere, g_eim, g_fre, g_fim, 0) == 0 &&
+                  ulcnet_prepost_views(io, &in, &out) == 0, "enhanced check: one-frame re-prepare");
             for (i = 0; i < out.spectrum_ri_elements; ++i) out.output[i] = i < (size_t)BINS ? 0.7f : 0.1f;
             out.output[BINS - 1] = HUGE_MASK;
-            gen = ulcnet_model_io_state_generation(io);
-            CHECK(ulcnet_model_io_validate_run(io) == 0 && ulcnet_model_io_post_frame(io, 0, re, im) == -2 &&
-                  ulcnet_model_io_state_generation(io) == gen,
+            gen = ulcnet_prepost_state_generation(io);
+            CHECK(ulcnet_prepost_validate_run(io) == 0 && ulcnet_prepost_post_frame(io, 0, re, im) == ULCNET_PREPOST_ERR_NONFINITE &&
+                  ulcnet_prepost_state_generation(io) == gen,
                   "enhanced check: a one-frame overflow in the last bin was accepted, or post_frame touched the generation");
         }
         free(pool);
     }
-    printf("section_model_io_enhanced_check: event frame %d left unwritten and unscanned; overflow in frame %d, frame 0 and "
+    printf("test_model_io_enhanced_check: event frame %d left unwritten and unscanned; overflow in frame %d, frame 0 and "
            "every last bin refused once\n", (int)EVENT_FRAME, (int)BAD_FRAME);
     return 0;
 }
 
 int main(void) {
     make_signal(MAX_HOPS);
-    section_spectra();
-    section_families();
-    section_realign();
-    section_event_hop_pin();
-    section_frame_reset_inputs();
-    section_tail();
-    section_failure();
-    section_gates();
-    section_model_io_pin();
-    section_model_io_enhanced_check();
-    printf("test_aiaec_packet: %s\n", g_fail ? "FAIL" : "PASS");
-    return g_fail;
+    test_spectra();
+    test_families();
+    test_realign();
+    test_event_hop_pin();
+    test_frame_reset_inputs();
+    test_tail();
+    test_failure();
+    test_gates();
+    test_model_io_pin();
+    test_model_io_enhanced_check();
+    return stream_test_summary("test_aiaec_packet", "align_ulcnet", NULL);
 }

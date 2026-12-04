@@ -25,9 +25,8 @@ for the module):
 
   equiv      the class vs a rolling analysis + one hand-held in-place state
              buffer set + deepvqe_ccm_process + a hand-built AcIstft
-  stalepool  the stale-pool gate accepts the matching MemReq and refuses every
-             mismatched one; the pool follows the grid, not D
-  lifecycle  _create/_destroy against _init on a caller pool
+  poolsize   the pool follows the grid, not D
+  lifecycle  two pool instances of one config give identical output, and an instance reruns after a reset
   reject     _get_mem_size / _init / the per-frame calls, reject-first
   reset      _reset really clears state (a re-run reproduces the first run)
   skip       a bypassed call MUTES (fail-closed), leaves the state as the
@@ -43,7 +42,7 @@ for the module):
              healthy
   whole      commit checks the whole of every registered buffer; a non-finite
              value in the newest, an older or the dropped frame is refused
-  generation state_generation starts at 0 and advances on reset, on a
+  generation state_generation starts at 1 and advances on reset, on a
              refused commit and on a failed call with a started run, and on
              nothing else (each advance restarts the CCM ring:
              test_deepvqe_ccm_restart_c.py)
@@ -56,7 +55,7 @@ for the module):
   descriptor a validate/shape dump driven from argv, so the Python side can feed
              it a descriptor MEASURED from the built graph
   board      nothing registered (the accelerator owns the state): empty state
-             views, generation 0 at init, a refused commit advances it by one
+             views, generation 1 at init, a refused commit advances it by one
              and the next hop recovers, the pool fences stay intact
   registration  all sixteen state pairs or none: every partial registration is
              refused and changes nothing, then the full one is accepted and runs
@@ -92,10 +91,16 @@ _AC_INCLUDE = os.path.join(_AC_DIR, 'include')
 
 _PREPOST_HEADER = os.path.join(_DEEPVQE_DIR, 'deepvqe_prepost.h')
 
-_SOURCES = (
-    os.path.join(_DEEPVQE_DIR, 'deepvqe_prepost.c'),
-    os.path.join(_DEEPVQE_DIR, 'deepvqe_process.c'),
-)
+_SOURCES = tuple(os.path.join(_DEEPVQE_DIR, name) for name in (
+    'deepvqe_prepost.c', 'deepvqe_process.c', 'deepvqe_grid.c', 'deepvqe_model_io.c'))
+
+
+def _library_headers():
+    """The text of the DeepVQE-S library headers (the macros live across them)."""
+    names = sorted(name for name in os.listdir(_DEEPVQE_DIR)
+                   if name.startswith('deepvqe_') and name.endswith('.h'))
+    return ''.join(open(os.path.join(_DEEPVQE_DIR, name), encoding='utf-8').read()
+                   for name in names)
 
 _GRID_16K = 'grid=16000,512'
 _GRID_48K = 'grid=48000,1024'
@@ -159,7 +164,7 @@ static DeepVqeGrid grid_with_depth(int depth) {
                                    .n_fft = g_grid.n_fft, .delay_depth = depth,
                                    .frames_per_call = 1 };
     DeepVqeGrid made;
-    if (deepvqe_grid_make(&made, &spec) != DEEPVQE_GRID_OK) made.n_fft = 0;
+    if (deepvqe_grid_make(&spec, &made) != DEEPVQE_GRID_OK) made.n_fft = 0;
     return made;
 }
 
@@ -416,15 +421,28 @@ static void compress_ref(const float *re, const float *im, float *ri) {
     }
 }
 
+/* The pool of a config: its size and the alignment the library asks for (a test-side stand-in for the size query). */
+typedef struct PoolReq {
+    size_t bytes;
+    size_t alignment;
+} PoolReq;
+
+static int pool_req(const DeepVqePrepostConfig *cfg, PoolReq *req) {
+    const size_t bytes = deepvqe_prepost_get_mem_size(cfg);
+    if (bytes == 0u) return -1;
+    req->bytes = bytes;
+    req->alignment = DEEPVQE_PREPOST_ALIGNMENT;
+    return 0;
+}
+
 /* An instance with the application's sixteen state buffers (NaN-filled, so an
  * instance that did not zero what it was handed shows up) registered. */
 typedef struct Inst {
     DeepVqePrepost *p;
     DeepVqePrepostConfig cfg;
-    DeepVqePrepostMemReq req;
+    PoolReq req;
     void *pool;
     float *buf[DEEPVQE_STATE_COUNT];
-    int heap;
 } Inst;
 
 static int inst_config(Inst *in, int depth) {
@@ -444,29 +462,21 @@ static int inst_config(Inst *in, int depth) {
     return 0;
 }
 
-/* A pool instance (heap == 0) or a _create instance (heap == 1). */
-static int inst_init(Inst *in, int heap) {
-    in->heap = heap;
-    if (deepvqe_prepost_get_mem_size(&in->cfg, &in->req) != 0) return -1;
-    if (heap) {
-        in->p = deepvqe_prepost_create(&in->cfg);
-    } else {
-        in->pool = alloc_aligned(in->req.alignment, (size_t)in->req.bytes);
-        if (!in->pool) return -1;
-        in->p = deepvqe_prepost_init_ex(in->pool, (size_t)in->req.bytes, &in->cfg,
-                                        &in->req);
-    }
+static int inst_init(Inst *in) {
+    if (pool_req(&in->cfg, &in->req) != 0) return -1;
+    in->pool = alloc_aligned(in->req.alignment, in->req.bytes);
+    if (!in->pool) return -1;
+    in->p = deepvqe_prepost_init(&in->cfg, in->pool, in->req.bytes);
     return in->p ? 0 : -1;
 }
 
 static int inst_make(Inst *in) {
-    return inst_config(in, D) == 0 && inst_init(in, 0) == 0 ? 0 : -1;
+    return inst_config(in, D) == 0 && inst_init(in) == 0 ? 0 : -1;
 }
 
 static void inst_free(Inst *in) {
     int id;
     dvl_forget(in->p);
-    deepvqe_prepost_destroy(in->p);
     free(in->pool);
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) free(in->buf[id]);
 }
@@ -554,7 +564,7 @@ static int case_compression(void) {
     static float mic_re[BINS_MAX], mic_im[BINS_MAX];
     static float far_re[BINS_MAX], far_im[BINS_MAX];
     DeepVqePrepostConfig cfg;
-    DeepVqePrepostMemReq req;
+    PoolReq req;
     DeepVqePrepostInputs inputs;
     DeepVqePrepostOutputs outputs;
     DeepVqePrepost *p;
@@ -576,10 +586,10 @@ static int case_compression(void) {
 
     /* The front end needs no recurrent state: nothing registered. */
     CHECK(deepvqe_prepost_config_defaults(&cfg, &g_grid) == 0);
-    CHECK(deepvqe_prepost_get_mem_size(&cfg, &req) == 0);
+    CHECK(pool_req(&cfg, &req) == 0);
     pool = alloc_aligned(req.alignment, (size_t)req.bytes);
     CHECK(pool != NULL);
-    p = deepvqe_prepost_init(pool, (size_t)req.bytes, &cfg);
+    p = deepvqe_prepost_init(&cfg, pool, (size_t)req.bytes);
     CHECK(p != NULL);
     CHECK(dvl_pre_process_freq(p, mic_re, mic_im, far_re,
                                            far_im) == 1);
@@ -603,7 +613,6 @@ static int case_compression(void) {
                   4e-6 * fabs(want_im) + 1e-30);
         }
     }
-    deepvqe_prepost_destroy(p);
     free(pool);
     return 0;
 }
@@ -680,8 +689,8 @@ static int case_equiv(FftHandle *fft) {
 
     /* Path B -- the class, fed the same analysed spectra. */
     CHECK(inst_make(&inst) == 0);
-    CHECK(deepvqe_prepost_descriptor(inst.p) != NULL);
-    CHECK(deepvqe_prepost_descriptor(inst.p)->delay_depth == D);
+    CHECK(deepvqe_prepost_grid(inst.p) != NULL);
+    CHECK(deepvqe_prepost_grid(inst.p)->delay_depth == D);
     CHECK(drive_spec(inst.p, 0, HOPS, outs_b) == 0);
     for (hop = 0; hop < HOPS; ++hop) {
         float *slot = out_b + (size_t)hop * HOP;
@@ -704,151 +713,88 @@ static int case_equiv(FftHandle *fft) {
     return 0;
 }
 
-/* ---- stalepool: the stale-pool gate ----------------------------------- */
+/* ---- poolsize: the pool follows the grid, not D ----------------------- */
 
-/* A refused _init_ex returns NULL and leaves the pool and the registered buffers byte for byte unchanged. */
-static int stale_refused(void *pool, size_t bytes, const Inst *in,
-                         const DeepVqePrepostMemReq *expected, const Snap *snap) {
-    return deepvqe_prepost_init_ex(pool, bytes, &in->cfg, expected) == NULL &&
-           bytes_are(pool, bytes, 0xa5u) && snap_same(snap, in);
-}
-
-/* The pool request for another grid. */
-static int req_for_grid(const DeepVqeGridSpec *spec, DeepVqePrepostMemReq *req) {
+/* The pool size for another grid. */
+static int bytes_for_grid(const DeepVqeGridSpec *spec, size_t *bytes) {
     DeepVqePrepostConfig other_cfg;
+    PoolReq req;
     DeepVqeGrid other;
-    if (deepvqe_grid_make(&other, spec) != DEEPVQE_GRID_OK ||
-        deepvqe_prepost_config_defaults(&other_cfg, &other) != 0) return -1;
-    return deepvqe_prepost_get_mem_size(&other_cfg, req);
+    if (deepvqe_grid_make(spec, &other) != DEEPVQE_GRID_OK ||
+        deepvqe_prepost_config_defaults(&other_cfg, &other) != 0 ||
+        pool_req(&other_cfg, &req) != 0) return -1;
+    *bytes = (size_t)req.bytes;
+    return 0;
 }
 
-static int case_stalepool(void) {
+static int case_poolsize(void) {
     Inst a, deep, shipped;
-    DeepVqePrepostMemReq req_rate, req_fft;
+    size_t bytes_rate, bytes_fft;
     const DeepVqeGridSpec rate_spec = { .sample_rate = 2 * g_grid.sample_rate,
                                         .n_fft = g_grid.n_fft, .delay_depth = D,
                                         .frames_per_call = 1 };
     const DeepVqeGridSpec fft_spec = { .sample_rate = g_grid.sample_rate,
                                        .n_fft = 2 * g_grid.n_fft, .delay_depth = D,
                                        .frames_per_call = 1 };
-    Snap snap;
-    void *pool;
-    int id;
 
     CHECK(inst_config(&a, D) == 0);
     CHECK(inst_config(&deep, 2 * D) == 0);
     CHECK(inst_config(&shipped, SHIPPED_D) == 0);
-    CHECK(deepvqe_prepost_get_mem_size(&a.cfg, &a.req) == 0);
-    CHECK(deepvqe_prepost_get_mem_size(&deep.cfg, &deep.req) == 0);
-    CHECK(deepvqe_prepost_get_mem_size(&shipped.cfg, &shipped.req) == 0);
-    CHECK(req_for_grid(&rate_spec, &req_rate) == 0);
-    CHECK(req_for_grid(&fft_spec, &req_fft) == 0);
+    CHECK(pool_req(&a.cfg, &a.req) == 0);
+    CHECK(pool_req(&deep.cfg, &deep.req) == 0);
+    CHECK(pool_req(&shipped.cfg, &shipped.req) == 0);
+    CHECK(bytes_for_grid(&rate_spec, &bytes_rate) == 0);
+    CHECK(bytes_for_grid(&fft_spec, &bytes_fft) == 0);
 
     printf("pool D=%d = %llu B\npool D=%d = %llu B\n", D,
            (unsigned long long)a.req.bytes, SHIPPED_D,
            (unsigned long long)shipped.req.bytes);
 
     /* The pool holds the signal staging only: it follows the grid, not D (the
-     * attention rings are state tensors, the application's). D moves the stale-pool
-     * identity. */
+     * attention rings are state tensors, the application's). */
     CHECK(deep.req.bytes == a.req.bytes && shipped.req.bytes == a.req.bytes);
-    CHECK(deep.req.build_flags_hash != a.req.build_flags_hash);
-    CHECK(shipped.req.build_flags_hash != a.req.build_flags_hash);
-    /* Another sample rate keeps the size and moves the hash; another n_fft moves both. */
-    CHECK(req_rate.bytes == a.req.bytes && req_rate.build_flags_hash != a.req.build_flags_hash);
-    CHECK(req_fft.bytes != a.req.bytes && req_fft.build_flags_hash != a.req.build_flags_hash);
-    CHECK(a.req.descriptor_version == DEEPVQE_PREPOST_DESCRIPTOR_VERSION);
-    CHECK(a.req.layout_version == DEEPVQE_PREPOST_LAYOUT_VERSION);
-    CHECK(a.req.reserved0 == 0u && a.req.reserved1 == 0u);
+    /* Another sample rate keeps the size; another n_fft moves it. */
+    CHECK(bytes_rate == (size_t)a.req.bytes);
+    CHECK(bytes_fft != (size_t)a.req.bytes);
     CHECK(a.req.alignment == DEEPVQE_PREPOST_ALIGNMENT);
 
-    pool = alloc_aligned(a.req.alignment, (size_t)a.req.bytes);
-    CHECK(pool != NULL);
-
-    /* The gate must be able to PASS, or every refusal below is vacuous. */
-    CHECK(deepvqe_prepost_init_ex(pool, (size_t)a.req.bytes, &a.cfg, &a.req) != NULL);
-    CHECK(!bytes_are(pool, (size_t)a.req.bytes, 0xa5u) && inst_state_zero(&a));
-    /* Poison the pool and the registered buffers: a refusal must leave both as they are. */
-    memset(pool, 0xa5, (size_t)a.req.bytes);
-    for (id = 0; id < DEEPVQE_STATE_COUNT; ++id)
-        for (size_t i = 0; i < a.cfg.state_elements[id]; ++i) a.buf[id][i] = NAN;
-    CHECK(snap_take(&snap, &a) == 0);
-    /* ...and refuse a pool recorded for another D or another grid. */
-    CHECK(stale_refused(pool, (size_t)a.req.bytes, &a, &deep.req, &snap));
-    CHECK(stale_refused(pool, (size_t)a.req.bytes, &a, &req_rate, &snap));
-    CHECK(stale_refused(pool, (size_t)a.req.bytes, &a, &req_fft, &snap));
-    {
-        DeepVqePrepostMemReq stale;
-        stale = a.req;
-        ++stale.descriptor_version;
-        CHECK(stale_refused(pool, (size_t)a.req.bytes, &a, &stale, &snap));
-        stale = a.req;
-        ++stale.layout_version;
-        CHECK(stale_refused(pool, (size_t)a.req.bytes, &a, &stale, &snap));
-        stale = a.req;
-        ++stale.build_flags_hash;
-        CHECK(stale_refused(pool, (size_t)a.req.bytes, &a, &stale, &snap));
-        stale = a.req;
-        ++stale.bytes;
-        CHECK(stale_refused(pool, (size_t)a.req.bytes, &a, &stale, &snap));
-        stale = a.req;
-        ++stale.alignment;
-        CHECK(stale_refused(pool, (size_t)a.req.bytes, &a, &stale, &snap));
-        /* Unperturbed again, so the five refusals above are attributable to
-         * the perturbation and not to the pool going stale on its own. */
-        CHECK(deepvqe_prepost_init_ex(pool, (size_t)a.req.bytes, &a.cfg, &a.req) != NULL);
-        CHECK(!bytes_are(pool, (size_t)a.req.bytes, 0xa5u) && inst_state_zero(&a));
-    }
-    snap_free(&snap);
-    free(pool);
+    /* An instance in exactly that pool is zeroed and runs. */
+    CHECK(inst_init(&a) == 0);
+    CHECK(inst_state_zero(&a));
+    CHECK(drive_spec(a.p, 0, SHORT_HOPS, outs_a) == 0 && outs_nonzero(outs_a, SHORT_HOPS));
+    inst_free(&a);
+    inst_free(&deep);
+    inst_free(&shipped);
     return 0;
 }
 
-/* ---- lifecycle: _create/_destroy against _init on a caller pool ------ */
+/* ---- lifecycle: pool instances of one config -------------------------- */
 
 static int case_lifecycle(void) {
-    Inst heap, stack;
-    DeepVqePrepostConfig bad;
+    Inst first, second;
 
-    CHECK(inst_config(&heap, D) == 0 && inst_init(&heap, 1) == 0);
-    CHECK(deepvqe_prepost_descriptor(heap.p) != NULL);
-    CHECK(deepvqe_prepost_descriptor(heap.p)->delay_depth == D);
-    CHECK(deepvqe_prepost_descriptor(heap.p)->layout_version ==
-          DEEPVQE_PREPOST_LAYOUT_VERSION);
-    CHECK(drive_spec(heap.p, 0, SHORT_HOPS, outs_a) == 0);
+    CHECK(inst_config(&first, D) == 0 && inst_init(&first) == 0);
+    CHECK(deepvqe_prepost_grid(first.p) != NULL);
+    CHECK(deepvqe_prepost_grid(first.p)->delay_depth == D);
+    CHECK(drive_spec(first.p, 0, SHORT_HOPS, outs_a) == 0);
     CHECK(outs_nonzero(outs_a, SHORT_HOPS));
 
-    /* A created instance and a pool instance are the same object. */
-    CHECK(inst_config(&stack, D) == 0 && inst_init(&stack, 0) == 0);
-    CHECK(drive_spec(stack.p, 0, SHORT_HOPS, outs_b) == 0);
+    /* A second instance of the same config is the same object. */
+    CHECK(inst_config(&second, D) == 0 && inst_init(&second) == 0);
+    CHECK(drive_spec(second.p, 0, SHORT_HOPS, outs_b) == 0);
     CHECK(outs_identical(outs_a, outs_b, SHORT_HOPS));
 
-    /* _destroy frees only what _create allocated, so on a pool instance it
-     * is a genuine no-op and therefore idempotent -- the instance still runs
-     * afterwards. (Repeating it on a CREATED instance would be a
-     * use-after-free, exactly as for fft_destroy; see fft_wrapper.h.) */
-    deepvqe_prepost_destroy(stack.p);
-    deepvqe_prepost_destroy(stack.p);
-    dvl_reset(stack.p);
+    /* A reset instance runs again from the start. */
+    dvl_reset(second.p);
     memset(outs_b, 0, sizeof outs_b);
-    CHECK(drive_spec(stack.p, 0, SHORT_HOPS, outs_b) == 0);
+    CHECK(drive_spec(second.p, 0, SHORT_HOPS, outs_b) == 0);
     CHECK(outs_identical(outs_a, outs_b, SHORT_HOPS));
 
-    dvl_forget(heap.p);
-    deepvqe_prepost_destroy(heap.p);
-    deepvqe_prepost_destroy(NULL);
-    heap.p = NULL;
-    inst_free(&heap);
-    inst_free(&stack);
-
-    /* _create refuses what _get_mem_size refuses, and allocates nothing. */
-    CHECK(deepvqe_prepost_create(NULL) == NULL);
-    CHECK(deepvqe_prepost_config_defaults(&bad, &g_grid) == 0);
-    bad.grid.delay_depth = 0;
-    CHECK(deepvqe_prepost_create(&bad) == NULL);
+    inst_free(&first);
+    inst_free(&second);
 
     /* Accessors on NULL. */
-    CHECK(deepvqe_prepost_descriptor(NULL) == NULL);
+    CHECK(deepvqe_prepost_grid(NULL) == NULL);
     dvl_reset(NULL);
     return 0;
 }
@@ -857,7 +803,7 @@ static int case_lifecycle(void) {
 
 static int case_reject(void) {
     DeepVqePrepostConfig cfg;
-    DeepVqePrepostMemReq req, guard;
+    PoolReq req;
     DeepVqeGrid bad_grid, edge;
     Inst inst;
     void *pool;
@@ -865,59 +811,53 @@ static int case_reject(void) {
     /* The accepting case first, so the refusals below are not vacuous. */
     CHECK(inst_config(&inst, D) == 0);
     cfg = inst.cfg;
-    CHECK(deepvqe_prepost_get_mem_size(&cfg, &req) == 0);
+    CHECK(pool_req(&cfg, &req) == 0);
     CHECK(req.bytes > 0u);
 
-    CHECK(deepvqe_prepost_get_mem_size(NULL, &req) == -1);
-    CHECK(deepvqe_prepost_get_mem_size(&cfg, NULL) == -1);
+    CHECK(deepvqe_prepost_get_mem_size(NULL) == 0u);
     CHECK(deepvqe_prepost_config_defaults(NULL, &g_grid) == -1);
     CHECK(deepvqe_prepost_config_defaults(&cfg, NULL) == -1);
     cfg = inst.cfg;
 
-    /* An inconsistent grid. *req is left untouched on a refusal. */
-    memset(&guard, 0xa5, sizeof guard);
-    req = guard;
+    /* An inconsistent grid has no pool. */
     bad_grid = g_grid;
     bad_grid.n_bins += 1;
     CHECK(deepvqe_prepost_config_defaults(&cfg, &bad_grid) == -1);
     cfg = inst.cfg;
     cfg.grid = bad_grid;
-    CHECK(deepvqe_prepost_get_mem_size(&cfg, &req) == -1);
-    CHECK(memcmp(&req, &guard, sizeof req) == 0);
+    CHECK(deepvqe_prepost_get_mem_size(&cfg) == 0u);
 
     /* D outside [MIN_D, MAX_D]. */
     bad_grid = g_grid;
-    bad_grid.delay_depth = DEEPVQE_PREPOST_MIN_D - 1;
+    bad_grid.delay_depth = DEEPVQE_GRID_MIN_D - 1;
     cfg.grid = bad_grid;
-    req = guard;
-    CHECK(deepvqe_prepost_get_mem_size(&cfg, &req) == -1);
-    CHECK(memcmp(&req, &guard, sizeof req) == 0);
-    bad_grid.delay_depth = DEEPVQE_PREPOST_MAX_D + 1;
+    CHECK(deepvqe_prepost_get_mem_size(&cfg) == 0u);
+    bad_grid.delay_depth = DEEPVQE_GRID_MAX_D + 1;
     cfg.grid = bad_grid;
-    CHECK(deepvqe_prepost_get_mem_size(&cfg, &req) == -1);
+    CHECK(deepvqe_prepost_get_mem_size(&cfg) == 0u);
     CHECK(deepvqe_prepost_config_defaults(&cfg, &bad_grid) == -1);
     /* Both ends of the range are accepted. */
-    edge = grid_with_depth(DEEPVQE_PREPOST_MIN_D);
+    edge = grid_with_depth(DEEPVQE_GRID_MIN_D);
     CHECK(edge.n_fft != 0 && deepvqe_prepost_config_defaults(&cfg, &edge) == 0);
-    CHECK(deepvqe_prepost_get_mem_size(&cfg, &req) == 0);
-    edge = grid_with_depth(DEEPVQE_PREPOST_MAX_D);
+    CHECK(pool_req(&cfg, &req) == 0);
+    edge = grid_with_depth(DEEPVQE_GRID_MAX_D);
     CHECK(edge.n_fft != 0 && deepvqe_prepost_config_defaults(&cfg, &edge) == 0);
-    CHECK(deepvqe_prepost_get_mem_size(&cfg, &req) == 0);
+    CHECK(pool_req(&cfg, &req) == 0);
 
     /* _init: NULL pool, undersized pool, misaligned pool, then success. */
     cfg = inst.cfg;
-    CHECK(deepvqe_prepost_get_mem_size(&cfg, &req) == 0);
+    CHECK(pool_req(&cfg, &req) == 0);
     pool = alloc_aligned(req.alignment, (size_t)req.bytes + req.alignment);
     CHECK(pool != NULL);
-    CHECK(deepvqe_prepost_init(NULL, (size_t)req.bytes, &cfg) == NULL);
-    CHECK(deepvqe_prepost_init(pool, (size_t)req.bytes - 1u, &cfg) == NULL);
-    CHECK(deepvqe_prepost_init((unsigned char *)pool + 1,
-                               (size_t)req.bytes, &cfg) == NULL);
-    CHECK(deepvqe_prepost_init(pool, (size_t)req.bytes, &cfg) != NULL);
+    CHECK(deepvqe_prepost_init(&cfg, NULL, (size_t)req.bytes) == NULL);
+    CHECK(deepvqe_prepost_init(&cfg, pool, (size_t)req.bytes - 1u) == NULL);
+    CHECK(deepvqe_prepost_init(&cfg, (unsigned char *)pool + 1,
+                               (size_t)req.bytes) == NULL);
+    CHECK(deepvqe_prepost_init(&cfg, pool, (size_t)req.bytes) != NULL);
 
     /* The per-frame calls on NULL and on a slot outside [0, N). */
     {
-        DeepVqePrepost *p = deepvqe_prepost_init(pool, (size_t)req.bytes, &cfg);
+        DeepVqePrepost *p = deepvqe_prepost_init(&cfg, pool, (size_t)req.bytes);
         DeepVqePrepostInputs inputs;
         DeepVqePrepostOutputs outputs;
         static float got_re[BINS_MAX], got_im[BINS_MAX];
@@ -937,7 +877,7 @@ static int case_reject(void) {
         CHECK(deepvqe_prepost_views(p, NULL, &outputs) == -1);
         CHECK(deepvqe_prepost_views(p, &inputs, NULL) == -1);
         CHECK(deepvqe_prepost_validate_run(NULL) == -1);
-        CHECK(deepvqe_prepost_state_generation(p) == 0u);
+        CHECK(deepvqe_prepost_state_generation(p) == 1u);
         memset(got_re, 0x7F, sizeof got_re);
         memset(got_im, 0x7F, sizeof got_im);
         CHECK(deepvqe_prepost_post_frame(NULL, 0, specs[0].mr, specs[0].mi, got_re, got_im) == DEEPVQE_PREPOST_ERR_ARG);
@@ -1404,7 +1344,7 @@ static int frames_inst(Inst *in, int n) {
     int id;
     size_t i;
     memset(in, 0, sizeof *in);
-    if (deepvqe_grid_make(&grid, &spec) != DEEPVQE_GRID_OK) return -1;
+    if (deepvqe_grid_make(&spec, &grid) != DEEPVQE_GRID_OK) return -1;
     if (deepvqe_prepost_config_defaults(&in->cfg, &grid) != 0) return -1;
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
         const size_t count = state_count(id, D);
@@ -1414,7 +1354,7 @@ static int frames_inst(Inst *in, int n) {
         in->cfg.state[id] = in->buf[id];
         in->cfg.state_elements[id] = count;
     }
-    if (inst_init(in, 1) != 0) return -1;
+    if (inst_init(in) != 0) return -1;
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id)   /* init zeroed them: a state with something in it */
         for (i = 0; i < state_count(id, D); ++i) in->buf[id][i] = 0.5f;
     return 0;
@@ -1426,7 +1366,7 @@ static int frames_refusal(DeepVqePrepost *p, const Inst *in, DeepVqePrepostOutpu
     int id;
     if (which < 0) out->taps[last ? out->taps_elements - 1u : 0u] = NAN;
     else out->state_out[which][last ? out->state_elements[which] - 1u : 0u] = (which & 1) ? INFINITY : NAN;
-    if (deepvqe_prepost_validate_run(p) != -1) return 0;
+    if (deepvqe_prepost_validate_run(p) != DEEPVQE_PREPOST_ERR_NONFINITE) return 0;
     if (deepvqe_prepost_state_generation(p) != gen + 1u) return 0;
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id)
         if (!all_zero(in->buf[id], state_count(id, D))) return 0;
@@ -1695,7 +1635,7 @@ static int case_generation(void) {
 
     CHECK(deepvqe_prepost_state_generation(NULL) == 0u);
     CHECK(inst_make(&inst) == 0);
-    CHECK(deepvqe_prepost_state_generation(inst.p) == 0u);
+    CHECK(deepvqe_prepost_state_generation(inst.p) == 1u);
 
     /* Healthy commits, skips and new frames change nothing. */
     CHECK(open_and_run(inst.p, &inputs, &outputs, 0.0f) == 0);
@@ -1703,19 +1643,19 @@ static int case_generation(void) {
     CHECK(dvl_post_process_freq(inst.p, got_re, got_im) == 0);
     CHECK(open_and_run(inst.p, &inputs, &outputs, 0.5f) == 0);
     CHECK(dvl_frame_bypass(inst.p) == 0);
-    CHECK(deepvqe_prepost_state_generation(inst.p) == 0u);
+    CHECK(deepvqe_prepost_state_generation(inst.p) == 1u);
 
     /* reset advances it, once per call. */
     dvl_reset(inst.p);
-    CHECK(deepvqe_prepost_state_generation(inst.p) == 1u);
-    dvl_reset(inst.p);
     CHECK(deepvqe_prepost_state_generation(inst.p) == 2u);
+    dvl_reset(inst.p);
+    CHECK(deepvqe_prepost_state_generation(inst.p) == 3u);
 
     /* A refused commit advances it once. */
     CHECK(open_and_run(inst.p, &inputs, &outputs, 0.25f) == 0);
     outputs.taps[outputs.taps_elements / 2] = NAN;
     CHECK(dvl_frame_finish(inst.p) == -1);
-    CHECK(deepvqe_prepost_state_generation(inst.p) == 3u);
+    CHECK(deepvqe_prepost_state_generation(inst.p) == 4u);
     CHECK(dvl_frame_bypass(inst.p) == 0);
 
     /* A commit refused for a hole in a state tensor counts the same. */
@@ -1723,23 +1663,23 @@ static int case_generation(void) {
     outputs.state_out[DEEPVQE_STATE_UP3_HISTORY][newest_element(
         DEEPVQE_STATE_UP3_HISTORY, 0)] = NAN;
     CHECK(dvl_frame_finish(inst.p) == -1);
-    CHECK(deepvqe_prepost_state_generation(inst.p) == 4u);
+    CHECK(deepvqe_prepost_state_generation(inst.p) == 5u);
     CHECK(dvl_frame_bypass(inst.p) == 0);
 
     /* ...and the next healthy frame leaves it alone. */
     CHECK(open_and_run(inst.p, &inputs, &outputs, 0.125f) == 0);
     CHECK(dvl_frame_finish(inst.p) == 0);
-    CHECK(deepvqe_prepost_state_generation(inst.p) == 4u);
+    CHECK(deepvqe_prepost_state_generation(inst.p) == 5u);
 
     /* frame_fail: a run that never started leaves it, a started one advances it once. */
     CHECK(open_and_run(inst.p, &inputs, &outputs, 0.375f) == 0);
     CHECK(dvl_frame_fail(inst.p, 0) == 0);
-    CHECK(deepvqe_prepost_state_generation(inst.p) == 4u);
+    CHECK(deepvqe_prepost_state_generation(inst.p) == 5u);
     CHECK(dvl_frame_fail(inst.p, 1) == -1);   /* nothing open: refused, unchanged */
-    CHECK(deepvqe_prepost_state_generation(inst.p) == 4u);
+    CHECK(deepvqe_prepost_state_generation(inst.p) == 5u);
     CHECK(open_and_run(inst.p, &inputs, &outputs, 0.625f) == 0);
     CHECK(dvl_frame_fail(inst.p, 1) == 0);
-    CHECK(deepvqe_prepost_state_generation(inst.p) == 5u);
+    CHECK(deepvqe_prepost_state_generation(inst.p) == 6u);
     inst_free(&inst);
     return 0;
 }
@@ -1776,7 +1716,7 @@ static int case_fail(void) {
     CHECK(dvl_post_process_freq(b.p, b_re, b_im) == 0);
     CHECK(all_zero(a_re, BINS) && all_zero(a_im, BINS));
     CHECK(identical(a_re, b_re, BINS) && identical(a_im, b_im, BINS));
-    CHECK(deepvqe_prepost_state_generation(b.p) == 0u);
+    CHECK(deepvqe_prepost_state_generation(b.p) == 1u);
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id)
         CHECK(identical(a.buf[id], b.buf[id], state_count(id, D)) && !all_zero(b.buf[id], state_count(id, D)));
     CHECK(commit_freq(a.p, f3_re, f3_im, far_re, far_im, a_re, a_im) == 0);
@@ -1788,13 +1728,13 @@ static int case_fail(void) {
     CHECK(open_and_run(c.p, &in_c, &out_c, 0.125f) == 0);
     CHECK(!inst_state_zero(&c));
     CHECK(dvl_frame_fail(c.p, 1) == 0);
-    CHECK(deepvqe_prepost_state_generation(c.p) == 1u);
+    CHECK(deepvqe_prepost_state_generation(c.p) == 2u);
     CHECK(inst_state_zero(&c));
     CHECK(dvl_post_process_freq(c.p, c_re, c_im) == 0);
     CHECK(all_zero(c_re, BINS) && all_zero(c_im, BINS));
-    CHECK(deepvqe_prepost_state_generation(c.p) == 1u);
+    CHECK(deepvqe_prepost_state_generation(c.p) == 2u);
     CHECK(commit_freq(c.p, f3_re, f3_im, far_re, far_im, c_re, c_im) == 0);
-    CHECK(!all_zero(c_re, BINS) && deepvqe_prepost_state_generation(c.p) == 1u);
+    CHECK(!all_zero(c_re, BINS) && deepvqe_prepost_state_generation(c.p) == 2u);
 
     inst_free(&a);
     inst_free(&b);
@@ -1810,8 +1750,8 @@ static const char *const dv_external_field_names[8] = {
     "time_order", "freq_taps", "state_tensor_count"
 };
 
-static int perturbation_refused(const DeepVqePrepostDescriptor *base, int field) {
-    DeepVqePrepostDescriptor probe = *base;
+static int perturbation_refused(const DeepVqeModelIoDescriptor *base, int field) {
+    DeepVqeModelIoDescriptor probe = *base;
     switch (field) {
     case 0:  probe.layout_version += 1u;      break;
     case 1:  probe.sample_rate += 1;          break;
@@ -1823,61 +1763,41 @@ static int perturbation_refused(const DeepVqePrepostDescriptor *base, int field)
     case 7:  probe.state_tensor_count += 1;   break;
     default: return 0;
     }
-    if (deepvqe_prepost_descriptor_validate(&g_grid, &probe) == -1) return 1;
+    if (deepvqe_model_io_descriptor_validate(&g_grid, &probe) == -1) return 1;
     fprintf(stderr, "descriptor field '%s' +1 was ACCEPTED\n",
             dv_external_field_names[field]);
     return 0;
 }
 
 static int case_boundary(void) {
-    DeepVqePrepostDescriptor base, probe;
-    int id, field;
-
-    for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
-        const char *name = deepvqe_prepost_state_name(id);
-        const char *name_out = deepvqe_prepost_state_name_out(id);
-        size_t length;
-
-        CHECK(name != NULL);
-        CHECK(name_out != NULL);
-        length = strlen(name);
-        /* The graph's handoff convention: the output tensor is the input
-         * tensor's name plus "_out". */
-        CHECK(strncmp(name_out, name, length) == 0);
-        CHECK(strcmp(name_out + length, "_out") == 0);
-    }
-
-    /* Bad ids. */
-    CHECK(deepvqe_prepost_state_name(-1) == NULL);
-    CHECK(deepvqe_prepost_state_name(DEEPVQE_STATE_COUNT) == NULL);
-    CHECK(deepvqe_prepost_state_name_out(-1) == NULL);
-    CHECK(deepvqe_prepost_state_name_out(DEEPVQE_STATE_COUNT) == NULL);
+    DeepVqeModelIoDescriptor base, probe;
+    int field;
 
     /* The validator. */
-    CHECK(deepvqe_prepost_descriptor_default(&g_grid, &base) == 0);
-    CHECK(deepvqe_prepost_descriptor_validate(&g_grid, &base) == 0);
-    CHECK(deepvqe_prepost_descriptor_default(&g_grid, NULL) == -1);
-    CHECK(deepvqe_prepost_descriptor_default(NULL, &base) == -1);
-    CHECK(deepvqe_prepost_descriptor_default(&g_grid, &base) == 0);
-    CHECK(deepvqe_prepost_descriptor_validate(&g_grid, NULL) == -1);
-    CHECK(deepvqe_prepost_descriptor_validate(NULL, &base) == -1);
+    CHECK(deepvqe_model_io_descriptor_default(&g_grid, &base) == 0);
+    CHECK(deepvqe_model_io_descriptor_validate(&g_grid, &base) == 0);
+    CHECK(deepvqe_model_io_descriptor_default(&g_grid, NULL) == -1);
+    CHECK(deepvqe_model_io_descriptor_default(NULL, &base) == -1);
+    CHECK(deepvqe_model_io_descriptor_default(&g_grid, &base) == 0);
+    CHECK(deepvqe_model_io_descriptor_validate(&g_grid, NULL) == -1);
+    CHECK(deepvqe_model_io_descriptor_validate(NULL, &base) == -1);
     probe = base;
-    probe.delay_depth = DEEPVQE_PREPOST_MIN_D - 1;
-    CHECK(deepvqe_prepost_descriptor_validate(&g_grid, &probe) == -1);
+    probe.delay_depth = DEEPVQE_GRID_MIN_D - 1;
+    CHECK(deepvqe_model_io_descriptor_validate(&g_grid, &probe) == -1);
     probe = base;
-    probe.delay_depth = DEEPVQE_PREPOST_MAX_D + 1;
-    CHECK(deepvqe_prepost_descriptor_validate(&g_grid, &probe) == -1);
+    probe.delay_depth = DEEPVQE_GRID_MAX_D + 1;
+    CHECK(deepvqe_model_io_descriptor_validate(&g_grid, &probe) == -1);
     /* delay_depth is range-checked, not pinned: the export depth is the
      * application's to know. */
     probe = base;
     probe.delay_depth = base.delay_depth + 1;
-    CHECK(deepvqe_prepost_descriptor_validate(&g_grid, &probe) == 0);
+    CHECK(deepvqe_model_io_descriptor_validate(&g_grid, &probe) == 0);
 
     for (field = 0; field < 8; ++field) {
         CHECK(perturbation_refused(&base, field));
         /* The unperturbed descriptor is accepted again, so the refusal
          * above is attributable to the perturbation. */
-        CHECK(deepvqe_prepost_descriptor_validate(&g_grid, &base) == 0);
+        CHECK(deepvqe_model_io_descriptor_validate(&g_grid, &base) == 0);
     }
 
     /* The four model-interior fields are the graph's: zero here, never read. */
@@ -1888,12 +1808,12 @@ static int case_boundary(void) {
     probe.score_window_frames = 5;
     probe.gru_layers = 1;
     probe.gru_hidden = 192;
-    CHECK(deepvqe_prepost_descriptor_validate(&g_grid, &probe) == 0);
+    CHECK(deepvqe_model_io_descriptor_validate(&g_grid, &probe) == 0);
     probe.conv_window_frames += 1;
     probe.score_window_frames += 1;
     probe.gru_layers += 1;
     probe.gru_hidden += 1;
-    CHECK(deepvqe_prepost_descriptor_validate(&g_grid, &probe) == 0);
+    CHECK(deepvqe_model_io_descriptor_validate(&g_grid, &probe) == 0);
     return 0;
 }
 
@@ -1903,7 +1823,7 @@ static int case_boundary(void) {
  * is the one under test; the state shapes printed are the test-owned table's, which the
  * Python side compares with the graph's tensors. */
 static int case_descriptor(char **argv) {
-    DeepVqePrepostDescriptor descriptor;
+    DeepVqeModelIoDescriptor descriptor;
     int dims[4];
     int id;
 
@@ -1922,29 +1842,14 @@ static int case_descriptor(char **argv) {
     descriptor.gru_hidden            = atoi(argv[13]);
     descriptor.state_tensor_count    = atoi(argv[14]);
 
-    printf("validate=%d\n", deepvqe_prepost_descriptor_validate(&g_grid, &descriptor));
+    printf("validate=%d\n", deepvqe_model_io_descriptor_validate(&g_grid, &descriptor));
     for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
         int rank;
         memset(dims, 0, sizeof dims);
         rank = state_dims(id, descriptor.delay_depth, dims);
-        printf("%s %d %d %d %d %d\n", deepvqe_prepost_state_name(id), rank,
+        printf("%d %d %d %d %d %d\n", id, rank,
                dims[0], dims[1], dims[2], dims[3]);
     }
-    return 0;
-}
-
-/* ---- hash: the stale-pool identity of this build ---------------------- */
-
-static int case_hash(void) {
-    DeepVqePrepostConfig cfg;
-    DeepVqePrepostMemReq req;
-    CHECK(deepvqe_prepost_config_defaults(&cfg, &g_grid) == 0);
-    CHECK(deepvqe_prepost_get_mem_size(&cfg, &req) == 0);
-    /* The ABI token folded into the hash follows the C target, which a
-     * cross-built driver run under an emulator does not share with the
-     * Python host. */
-    printf("hash=%u layout=%u ptr_bytes=%zu\n", req.build_flags_hash,
-           req.layout_version, sizeof(void *));
     return 0;
 }
 
@@ -1988,7 +1893,7 @@ static int fences_intact(const unsigned char *raw, size_t bytes) {
 
 static int case_board(void) {
     DeepVqePrepostConfig cfg;
-    DeepVqePrepostMemReq req;
+    PoolReq req;
     DeepVqePrepost *board;
     Inst twin;
     static HopOut got[4], ref[4];
@@ -1996,17 +1901,17 @@ static int case_board(void) {
     size_t bytes;
 
     CHECK(deepvqe_prepost_config_defaults(&cfg, &g_grid) == 0);   /* nothing registered */
-    CHECK(deepvqe_prepost_get_mem_size(&cfg, &req) == 0);
+    CHECK(pool_req(&cfg, &req) == 0);
     bytes = (size_t)req.bytes;
     raw = (unsigned char *)alloc_aligned(req.alignment, bytes + 2u * FENCE);
     CHECK(raw != NULL);
     memset(raw, 0xa5, bytes + 2u * FENCE);
-    board = deepvqe_prepost_init_ex(raw + FENCE, bytes, &cfg, &req);
+    board = deepvqe_prepost_init(&cfg, raw + FENCE, bytes);
     CHECK(board != NULL);
     /* The same hops through a float host with registered state: the signal path is the same. */
     CHECK(inst_make(&twin) == 0);
-    CHECK(deepvqe_prepost_state_generation(board) == 0u);
-    CHECK(deepvqe_prepost_state_generation(twin.p) == 0u);
+    CHECK(deepvqe_prepost_state_generation(board) == 1u);
+    CHECK(deepvqe_prepost_state_generation(twin.p) == 1u);
 
     /* Two healthy hops. */
     CHECK(head_hop(board, 0, 1, 0) == 0 && head_hop(twin.p, 0, 0, 0) == 0);
@@ -2017,16 +1922,16 @@ static int case_board(void) {
     CHECK(dvl_post_process_freq(twin.p, ref[1].re, ref[1].im) == 0);
     CHECK(outs_identical(got, ref, 2) && outs_nonzero(got, 2));
     CHECK(!identical(got[0].re, got[1].re, BINS));
-    CHECK(deepvqe_prepost_state_generation(board) == 0u && fences_intact(raw, bytes));
+    CHECK(deepvqe_prepost_state_generation(board) == 1u && fences_intact(raw, bytes));
 
     /* A non-finite tap: refused, the generation moves by exactly one (nothing registered included). */
     CHECK(head_hop(board, 2, 1, 1) == -1 && head_hop(twin.p, 2, 0, 1) == -1);
-    CHECK(deepvqe_prepost_state_generation(board) == 1u);
-    CHECK(deepvqe_prepost_state_generation(twin.p) == 1u);
+    CHECK(deepvqe_prepost_state_generation(board) == 2u);
+    CHECK(deepvqe_prepost_state_generation(twin.p) == 2u);
     CHECK(dvl_frame_bypass(board) == 0 && dvl_frame_bypass(twin.p) == 0);
     CHECK(dvl_post_process_freq(board, got[2].re, got[2].im) == 0);
     CHECK(all_zero(got[2].re, BINS) && all_zero(got[2].im, BINS));   /* fail closed: silence */
-    CHECK(deepvqe_prepost_state_generation(board) == 1u && fences_intact(raw, bytes));
+    CHECK(deepvqe_prepost_state_generation(board) == 2u && fences_intact(raw, bytes));
 
     /* The next hop recovers and matches the float host again. */
     CHECK(head_hop(board, 3, 1, 0) == 0 && head_hop(twin.p, 3, 0, 0) == 0);
@@ -2034,7 +1939,7 @@ static int case_board(void) {
     CHECK(dvl_post_process_freq(twin.p, ref[3].re, ref[3].im) == 0);
     CHECK(identical(got[3].re, ref[3].re, BINS) && identical(got[3].im, ref[3].im, BINS));
     CHECK(!all_zero(got[3].re, BINS));
-    CHECK(deepvqe_prepost_state_generation(board) == 1u && fences_intact(raw, bytes));
+    CHECK(deepvqe_prepost_state_generation(board) == 2u && fences_intact(raw, bytes));
 
     free(raw);
     inst_free(&twin);
@@ -2044,32 +1949,32 @@ static int case_board(void) {
 /* frame_fail on a board (nothing registered): the generation is all there is to move. */
 static int case_fail_board(void) {
     DeepVqePrepostConfig cfg;
-    DeepVqePrepostMemReq req;
+    PoolReq req;
     DeepVqePrepost *board;
     static float re[BINS_MAX], im[BINS_MAX], got_re[BINS_MAX], got_im[BINS_MAX];
     unsigned char *raw;
     size_t bytes;
 
     CHECK(deepvqe_prepost_config_defaults(&cfg, &g_grid) == 0);
-    CHECK(deepvqe_prepost_get_mem_size(&cfg, &req) == 0);
+    CHECK(pool_req(&cfg, &req) == 0);
     bytes = (size_t)req.bytes;
     raw = (unsigned char *)alloc_aligned(req.alignment, bytes + 2u * FENCE);
     CHECK(raw != NULL);
     memset(raw, 0xa5, bytes + 2u * FENCE);
-    board = deepvqe_prepost_init_ex(raw + FENCE, bytes, &cfg, &req);
+    board = deepvqe_prepost_init(&cfg, raw + FENCE, bytes);
     CHECK(board != NULL);
     make_frame(re, im, 0.25f);
 
     CHECK(head_hop(board, 0, 1, 0) == 0);
     CHECK(dvl_post_process_freq(board, got_re, got_im) == 0);
-    CHECK(deepvqe_prepost_state_generation(board) == 0u);
+    CHECK(deepvqe_prepost_state_generation(board) == 1u);
     CHECK(dvl_pre_process_freq(board, re, im, re, im) == 1);
-    CHECK(dvl_frame_fail(board, 0) == 0 && deepvqe_prepost_state_generation(board) == 0u);
+    CHECK(dvl_frame_fail(board, 0) == 0 && deepvqe_prepost_state_generation(board) == 1u);
     CHECK(dvl_pre_process_freq(board, re, im, re, im) == 1);
-    CHECK(dvl_frame_fail(board, 1) == 0 && deepvqe_prepost_state_generation(board) == 1u);
+    CHECK(dvl_frame_fail(board, 1) == 0 && deepvqe_prepost_state_generation(board) == 2u);
     CHECK(dvl_post_process_freq(board, got_re, got_im) == 0);
     CHECK(all_zero(got_re, BINS) && all_zero(got_im, BINS));
-    CHECK(head_hop(board, 2, 1, 0) == 0 && deepvqe_prepost_state_generation(board) == 1u);
+    CHECK(head_hop(board, 2, 1, 0) == 0 && deepvqe_prepost_state_generation(board) == 2u);
     CHECK(fences_intact(raw, bytes));
     free(raw);
     return 0;
@@ -2093,23 +1998,16 @@ static void partial_registration(DeepVqePrepostConfig *cfg, int shape, int id) {
 
 /* Every entry refuses with its documented status and changes nothing. */
 static int registration_refused(const DeepVqePrepostConfig *cfg, void *pool, size_t bytes,
-                                const DeepVqePrepostMemReq *good, const Inst *in,
-                                const Snap *snap) {
-    DeepVqePrepostMemReq req, guard;
-    memset(&guard, 0xa5, sizeof guard);
-    req = guard;
-    return deepvqe_prepost_get_mem_size(cfg, &req) == -1 &&
-           memcmp(&req, &guard, sizeof req) == 0 &&
-           deepvqe_prepost_init(pool, bytes, cfg) == NULL &&
-           deepvqe_prepost_init_ex(pool, bytes, cfg, good) == NULL &&
-           deepvqe_prepost_create(cfg) == NULL &&
+                                const Inst *in, const Snap *snap) {
+    return deepvqe_prepost_get_mem_size(cfg) == 0u &&
+           deepvqe_prepost_init(cfg, pool, bytes) == NULL &&
            bytes_are(pool, bytes, 0xa5u) && snap_same(snap, in);
 }
 
 static int case_registration(void) {
     Inst in;
     DeepVqePrepostConfig none, cfg;
-    DeepVqePrepostMemReq req, req_none;
+    PoolReq req, req_none;
     Snap snap;
     size_t bytes;
     int shape, id;
@@ -2117,8 +2015,8 @@ static int case_registration(void) {
     CHECK(inst_config(&in, D) == 0);   /* the full registration, NaN-filled buffers */
     CHECK(deepvqe_prepost_config_defaults(&none, &in.cfg.grid) == 0);
     /* The two accepted extremes first: the registration is in neither the pool size nor the hash. */
-    CHECK(deepvqe_prepost_get_mem_size(&in.cfg, &req) == 0);
-    CHECK(deepvqe_prepost_get_mem_size(&none, &req_none) == 0);
+    CHECK(pool_req(&in.cfg, &req) == 0);
+    CHECK(pool_req(&none, &req_none) == 0);
     CHECK(memcmp(&req, &req_none, sizeof req) == 0);
     bytes = (size_t)req.bytes;
     in.pool = alloc_aligned(req.alignment, bytes);
@@ -2130,15 +2028,15 @@ static int case_registration(void) {
         for (id = 0; id < DEEPVQE_STATE_COUNT; ++id) {
             cfg = in.cfg;
             partial_registration(&cfg, shape, id);
-            CHECK(registration_refused(&cfg, in.pool, bytes, &req, &in, &snap));
+            CHECK(registration_refused(&cfg, in.pool, bytes, &in, &snap));
         }
     }
 
-    /* The full registration is accepted afterwards: buffers zeroed, generation 0, a frame runs. */
-    in.p = deepvqe_prepost_init_ex(in.pool, bytes, &in.cfg, &req);
+    /* The full registration is accepted afterwards: buffers zeroed, generation 1, a frame runs. */
+    in.p = deepvqe_prepost_init(&in.cfg, in.pool, bytes);
     CHECK(in.p != NULL);
     CHECK(inst_state_zero(&in));
-    CHECK(deepvqe_prepost_state_generation(in.p) == 0u);
+    CHECK(deepvqe_prepost_state_generation(in.p) == 1u);
     CHECK(drive_spec(in.p, 0, 3, outs_a) == 0);
     CHECK(!inst_state_zero(&in));
     snap_free(&snap);
@@ -2154,7 +2052,7 @@ static int case_registration(void) {
     DeepVqeGrid refused_out, refused_guard; \
     memset(&refused_out, 0xa5, sizeof refused_out); \
     refused_guard = refused_out; \
-    CHECK(deepvqe_grid_make(&refused_out, &refused_spec) == (status)); \
+    CHECK(deepvqe_grid_make(&refused_spec, &refused_out) == (status)); \
     CHECK(memcmp(&refused_out, &refused_guard, sizeof refused_out) == 0); \
 } while (0)
 
@@ -2179,18 +2077,18 @@ static int case_grid(void) {
 
     /* Accepted, both ends of the depth range included; the derived fields are the rule. */
     CHECK(audiolib_builds(512) && audiolib_builds(1024));
-    CHECK(deepvqe_grid_make(&made, &spec) == DEEPVQE_GRID_OK);
+    CHECK(deepvqe_grid_make(&spec, &made) == DEEPVQE_GRID_OK);
     CHECK(made.sample_rate == 16000 && made.n_fft == 512 && made.hop == 256 &&
           made.n_bins == 257 && made.delay_depth == D);
     spec.n_fft = 1024;
-    spec.delay_depth = DEEPVQE_PREPOST_MIN_D;
-    CHECK(deepvqe_grid_make(&made, &spec) == DEEPVQE_GRID_OK);
-    CHECK(made.hop == 512 && made.n_bins == 513 && made.delay_depth == DEEPVQE_PREPOST_MIN_D);
-    spec.delay_depth = DEEPVQE_PREPOST_MAX_D;
-    CHECK(deepvqe_grid_make(&made, &spec) == DEEPVQE_GRID_OK);
-    CHECK(made.delay_depth == DEEPVQE_PREPOST_MAX_D);
+    spec.delay_depth = DEEPVQE_GRID_MIN_D;
+    CHECK(deepvqe_grid_make(&spec, &made) == DEEPVQE_GRID_OK);
+    CHECK(made.hop == 512 && made.n_bins == 513 && made.delay_depth == DEEPVQE_GRID_MIN_D);
+    spec.delay_depth = DEEPVQE_GRID_MAX_D;
+    CHECK(deepvqe_grid_make(&spec, &made) == DEEPVQE_GRID_OK);
+    CHECK(made.delay_depth == DEEPVQE_GRID_MAX_D);
 
-    CHECK(deepvqe_grid_make(NULL, &spec) == DEEPVQE_GRID_ERR_NULL);
+    CHECK(deepvqe_grid_make(&spec, NULL) == DEEPVQE_GRID_ERR_NULL);
     MAKE_REFUSED(DEEPVQE_GRID_ERR_SAMPLE_RATE, .sample_rate = 0, .n_fft = 512, .delay_depth = D,
                  .frames_per_call = 1);
     MAKE_REFUSED(DEEPVQE_GRID_ERR_SAMPLE_RATE, .sample_rate = -16000, .n_fft = 512,
@@ -2201,9 +2099,9 @@ static int case_grid(void) {
                      .delay_depth = D, .frames_per_call = 1);
     }
     MAKE_REFUSED(DEEPVQE_GRID_ERR_DELAY_DEPTH, .sample_rate = 16000, .n_fft = 512,
-                 .delay_depth = DEEPVQE_PREPOST_MIN_D - 1, .frames_per_call = 1);
+                 .delay_depth = DEEPVQE_GRID_MIN_D - 1, .frames_per_call = 1);
     MAKE_REFUSED(DEEPVQE_GRID_ERR_DELAY_DEPTH, .sample_rate = 16000, .n_fft = 512,
-                 .delay_depth = DEEPVQE_PREPOST_MAX_D + 1, .frames_per_call = 1);
+                 .delay_depth = DEEPVQE_GRID_MAX_D + 1, .frames_per_call = 1);
     MAKE_REFUSED(DEEPVQE_GRID_ERR_DELAY_DEPTH, .sample_rate = 16000, .n_fft = 512,
                  .delay_depth = -1, .frames_per_call = 1);
     MAKE_REFUSED(DEEPVQE_GRID_ERR_FRAMES_PER_CALL, .sample_rate = 16000, .n_fft = 512,
@@ -2221,21 +2119,21 @@ static int case_grid(void) {
         DeepVqeGrid untouched;
         memset(&untouched, 0xa5, sizeof untouched);
         made = untouched;
-        CHECK(deepvqe_grid_make(&made, NULL) == DEEPVQE_GRID_ERR_NULL);
+        CHECK(deepvqe_grid_make(NULL, &made) == DEEPVQE_GRID_ERR_NULL);
         CHECK(memcmp(&made, &untouched, sizeof made) == 0);
     }
 
     /* _validate: the same checks, then hop and n_bins must be what _make derives. */
     spec.n_fft = 512;
     spec.delay_depth = D;
-    CHECK(deepvqe_grid_make(&made, &spec) == DEEPVQE_GRID_OK);
+    CHECK(deepvqe_grid_make(&spec, &made) == DEEPVQE_GRID_OK);
     CHECK(deepvqe_grid_validate(&made) == DEEPVQE_GRID_OK);
     CHECK(deepvqe_grid_validate(NULL) == DEEPVQE_GRID_ERR_NULL);
     VALIDATE_AS(DEEPVQE_GRID_ERR_SAMPLE_RATE, sample_rate, 0);
     VALIDATE_AS(DEEPVQE_GRID_ERR_N_FFT, n_fft, 0);
     VALIDATE_AS(DEEPVQE_GRID_ERR_N_FFT, n_fft, 513);
-    VALIDATE_AS(DEEPVQE_GRID_ERR_DELAY_DEPTH, delay_depth, DEEPVQE_PREPOST_MIN_D - 1);
-    VALIDATE_AS(DEEPVQE_GRID_ERR_DELAY_DEPTH, delay_depth, DEEPVQE_PREPOST_MAX_D + 1);
+    VALIDATE_AS(DEEPVQE_GRID_ERR_DELAY_DEPTH, delay_depth, DEEPVQE_GRID_MIN_D - 1);
+    VALIDATE_AS(DEEPVQE_GRID_ERR_DELAY_DEPTH, delay_depth, DEEPVQE_GRID_MAX_D + 1);
     VALIDATE_AS(DEEPVQE_GRID_ERR_FRAMES_PER_CALL, frames_per_call, 0);
     VALIDATE_AS(DEEPVQE_GRID_ERR_FRAMES_PER_CALL, frames_per_call,
                 DEEPVQE_MODEL_MAX_FRAMES_PER_CALL + 1);
@@ -2260,14 +2158,13 @@ int main(int argc, char **argv) {
     {
         const DeepVqeGridSpec spec = { .sample_rate = sample_rate, .n_fft = n_fft,
                                        .delay_depth = D, .frames_per_call = 1 };
-        CHECK(deepvqe_grid_make(&g_grid, &spec) == DEEPVQE_GRID_OK);
+        CHECK(deepvqe_grid_make(&spec, &g_grid) == DEEPVQE_GRID_OK);
     }
     CHECK(g_grid.n_bins <= BINS_MAX && g_grid.hop <= HOP_MAX);
     dvl_use_grid(g_grid.frames_per_call, g_grid.n_bins);
     ac_window_build(window, N_FFT);
     fill_pcm(pcm_mic, pcm_far, (int)(HOPS * HOP));
 
-    if (strcmp(argv[1], "hash") == 0) return case_hash();
     if (strcmp(argv[1], "descriptor") == 0) {
         if (argc != 16) {
             fprintf(stderr, "descriptor needs 13 fields, got %d\n", argc - 3);
@@ -2292,7 +2189,7 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], "equiv") == 0)          status = case_equiv(fft);
     else if (strcmp(argv[1], "compression") == 0)
                                                 status = case_compression();
-    else if (strcmp(argv[1], "stalepool") == 0) status = case_stalepool();
+    else if (strcmp(argv[1], "poolsize") == 0)  status = case_poolsize();
     else if (strcmp(argv[1], "lifecycle") == 0) status = case_lifecycle();
     else if (strcmp(argv[1], "reject") == 0)    status = case_reject();
     else if (strcmp(argv[1], "reset") == 0)     status = case_reset();
@@ -2405,36 +2302,30 @@ def test_host_front_end_is_the_models_compression(driver):
 def test_compression_exponent_matches_the_exporter():
     from AIAEC._streaming_export import DEEPVQE_COMPRESSION_EXPONENT
 
-    with open(_PREPOST_HEADER, encoding='utf-8') as stream:
-        text = stream.read()
+    text = _library_headers()
     found = re.findall(r'^#define\s+DEEPVQE_COMPRESSION_EXP\s+([0-9.]+)f\s*$',
                        text, re.MULTILINE)
     assert len(found) == 1, found
     assert float(found[0]) == DEEPVQE_COMPRESSION_EXPONENT
 
 
-def test_stale_pool_gate_holds_and_the_pool_follows_the_grid(driver):
+def test_pool_follows_the_grid_not_d(driver):
     """D does not move the pool size (the attention rings are the
-    application's state tensors) but it does move the stale-pool identity, and
-    _init_ex must refuse a pool recorded for another D, another sample rate or
-    n_fft, or a perturbed descriptor/layout/hash/size/alignment -- leaving the
-    pool and the registered buffers byte for byte unchanged -- while still
-    accepting the matching one."""
-    stdout = _run(driver, 'stalepool')
+    application's state tensors); another sample rate keeps it, another n_fft
+    moves it, and an instance in exactly that pool runs."""
+    stdout = _run(driver, 'poolsize')
     assert 'pool D=' in stdout
 
 
-def test_create_destroy_roundtrip_and_pool_init_agree(driver):
-    """Both house lifecycles: _create/_destroy on the heap and _init on a
-    caller pool produce identical output, _destroy is NULL-safe, and on a
-    pool instance it is the repeatable no-op the contract promises."""
+def test_pool_instances_agree_and_rerun_after_reset(driver):
+    """Two pool instances of one config produce identical output, an instance
+    reruns identically after a reset, and the accessors are NULL-safe."""
     _run(driver, 'lifecycle')
 
 
 def test_reject_first_validation(driver):
     """_get_mem_size / _init refuse NULLs, an inconsistent grid, a D outside
-    [MIN_D, MAX_D], and an undersized or misaligned pool -- leaving *req
-    untouched. The per-frame calls refuse NULL and a slot outside [0, N) and
+    [MIN_D, MAX_D], and an undersized or misaligned pool. The per-frame calls refuse NULL and a slot outside [0, N) and
     change nothing, and a partial accelerator write is refused whether the
     hole is in the taps or in one state tensor."""
     _run(driver, 'reject')
@@ -2488,7 +2379,7 @@ def test_a_finite_batch_with_an_overflowing_enhanced_spectrum_is_refused(driver)
 
 
 def test_state_generation_counts_restarts(driver):
-    """0 at init; reset, a refused commit and frame_fail with a started run
+    """1 at init; reset, a refused commit and frame_fail with a started run
     advance it, once each; healthy commits, skips, a frame_fail whose run never
     started do not. NULL reads 0. A board with a
     fixed-point accelerator state refills it with quantized zeros when the
@@ -2548,7 +2439,7 @@ def test_state_boundary_names_and_descriptor_validation(driver):
 def test_board_form_nothing_registered_runs_and_counts_restarts(
         request, build, grid):
     """The board configuration: no state registered, the accelerator owns it.
-    All sixteen state views are empty, the generation starts at 0, a commit
+    All sixteen state views are empty, the generation starts at 1, a commit
     refused on a non-finite tap moves it by exactly one,
     bypass emits silence, the next hop commits again and equals a float host's
     output, and the bytes around the pool are never written. Run on the NEON
@@ -2559,7 +2450,7 @@ def test_board_form_nothing_registered_runs_and_counts_restarts(
 def test_state_registration_is_all_or_none(driver):
     """Every partial registration of the sixteen state pairs -- one pair alone,
     all but one, a pointer without a count, a count without a pointer -- is
-    refused by _get_mem_size (req untouched), _init, _init_ex and _create,
+    refused by _get_mem_size (no pool) and _init,
     leaving the pool and the registered buffers byte for byte unchanged; the
     full registration is accepted afterwards and runs. Control flow only: no
     SIMD twin to compare."""
@@ -2579,7 +2470,7 @@ def test_grid_make_and_validate_report_each_documented_status(driver):
 
 
 def test_layout_version_matches_c_header():
-    """The C header is the source of truth for DEEPVQE_PREPOST_LAYOUT_VERSION
+    """The C header is the source of truth for DEEPVQE_MODEL_IO_LAYOUT_VERSION
     and _streaming_export.py writes it into every artifact. If the two drift,
     the host validator refuses every graph the exporter writes; the board
     never sees the layout version (it checks port counts,
@@ -2589,10 +2480,9 @@ def test_layout_version_matches_c_header():
     the COMPILED constant through the C validator."""
     from AIAEC._streaming_export import DEEPVQE_C_LAYOUT_VERSION
 
-    with open(_PREPOST_HEADER, encoding='utf-8') as stream:
-        text = stream.read()
+    text = _library_headers()
     found = re.findall(
-        r'^#define\s+DEEPVQE_PREPOST_LAYOUT_VERSION\s+(\d+)u?\s*$',
+        r'^#define\s+DEEPVQE_MODEL_IO_LAYOUT_VERSION\s+(\d+)u?\s*$',
         text, re.MULTILINE)
     assert len(found) == 1, found
     assert int(found[0]) == DEEPVQE_C_LAYOUT_VERSION
@@ -2651,15 +2541,31 @@ def _parse_shapes(stdout):
         assert len(parts) == 6, line
         rank = int(parts[1])
         dims = tuple(int(value) for value in parts[2:])
-        rows.append((parts[0], rank, dims))
+        rows.append((int(parts[0]), rank, dims))
     return lines[0], rows
+
+
+def _state_id_names():
+    """The DeepVqeStateId enumerators in declaration order, as the graph names them
+    (the library carries ids, not names: the graph binds by position)."""
+    import glob
+    for path in sorted(glob.glob(os.path.join(_DEEPVQE_DIR, 'deepvqe_*.h'))):
+        with open(path, encoding='utf-8') as stream:
+            text = stream.read()
+        match = re.search(r'typedef enum DeepVqeStateId \{(.*?)\} DeepVqeStateId;', text, re.DOTALL)
+        if match:
+            ids = re.findall(r'DEEPVQE_STATE_([A-Z0-9_]+)', match.group(1))
+            assert ids[-1] == 'COUNT', ids
+            return [name.lower() for name in ids[:-1]]
+    raise AssertionError('DeepVqeStateId not found')
 
 
 def test_c_descriptor_matches_the_built_graph(driver, deepvqe_built):
     """The C class's compiled ABI against the graph the exporter actually
     builds: the descriptor measured from the boundary tensors must validate,
-    and every one of the sixteen state tensors must have the same NAME, in
-    the same ORDER, with the same SHAPE on both sides. The shapes are the
+    and every one of the sixteen state tensors must have the same ORDER (the
+    DeepVqeStateId enumerators against the graph input names) and the same
+    SHAPE on both sides. The shapes are the
     driver's own table (the library knows none): this is the probe that pins it
     to the graph, so a channel-schedule or frequency-ladder change in model.py
     surfaces here rather than as a silently wrong binding on the board. The
@@ -2673,9 +2579,12 @@ def test_c_descriptor_matches_the_built_graph(driver, deepvqe_built):
     assert verdict == 'validate=0', stdout
 
     state_names = input_names[2:]
-    assert len(rows) == len(state_names) == 16
-    for index, (name, rank, dims) in enumerate(rows):
-        assert name == state_names[index], (index, name, state_names[index])
+    enum_names = _state_id_names()
+    assert len(rows) == len(state_names) == len(enum_names) == 16
+    for index, (state_id, rank, dims) in enumerate(rows):
+        assert state_id == index, (index, state_id)
+        # the graph spells the id as `state_<id>`, except h_gru
+        assert state_names[index].replace('state_', '', 1) == enum_names[index], (index, state_names[index])
         assert dims[:rank] == tuple(inputs[2 + index].shape)
 
     assert descriptor['delay_depth'] == model.max_delay_frames == 32
@@ -2728,39 +2637,3 @@ def test_export_metadata_carries_the_c_descriptor(driver, deepvqe_built,
     assert written['state_layout_version'] == DEEPVQE_C_LAYOUT_VERSION
     assert written['c_descriptor'] == descriptor
     assert written['output_schema']['output'] == [1, 1, 257, 18]
-
-
-def _fnv1a(values):
-    h = 2166136261
-    for value in values:
-        for shift in (0, 8, 16, 24):
-            h ^= (value >> shift) & 0xff
-            h = (h * 16777619) & 0xffffffff
-    return h
-
-
-def test_pool_identity_moved_with_the_full_window_carve(driver):
-    """The stale-pool gate keys on (grid, layout, carve version, D).
-    A pool requested under layout 3 / carve 3 (conv and score windows one
-    frame shorter, rank-3 h_gru) or under another carve must hash differently
-    from the shipped one; the hash is recomputed here from the published
-    constants."""
-    out = _run(driver, 'hash')
-    c_hash = int(re.search(r'hash=(\d+)', out).group(1))
-    layout = int(re.search(r'layout=(\d+)', out).group(1))
-    with open(_PREPOST_HEADER, encoding='utf-8') as stream:
-        carve = int(re.search(
-            r'^#define\s+DEEPVQE_PREPOST_CARVE_VERSION\s+(\d+)u',
-            stream.read(), re.MULTILINE).group(1))
-    assert (layout, carve) == (4, 9)
-    expected = _fnv1a([16000, 512, layout, carve, 8, 1])
-    ptr_bytes = int(re.search(r'ptr_bytes=(\d+)', out).group(1))
-    if ptr_bytes == 4:
-        for byte in b'|abi:ilp32':
-            expected = ((expected ^ byte) * 16777619) & 0xffffffff
-    assert c_hash == expected
-    assert c_hash != _fnv1a([16000, 512, 3, 3, 8, 1])
-    assert c_hash != _fnv1a([16000, 512, layout, carve - 1, 8, 1])
-    assert c_hash != _fnv1a([16000, 512, layout, carve, 32, 1])
-    assert c_hash != _fnv1a([48000, 1024, layout, carve, 8, 1])
-    assert c_hash != _fnv1a([16000, 512, layout, carve, 8, 4])

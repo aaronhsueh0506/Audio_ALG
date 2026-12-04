@@ -9,9 +9,9 @@
  *     array_sample_beam_process_with_activity(unit, mics, far, vad, vad, NULL, &beam, &info);
  *     ac_stft_push_planar(far_stft, far, far_re, far_im);
  *     err_re[k] = beam.spectrum[k].r;  err_im[k] = beam.spectrum[k].i;        // the beamformed spectrum, planar
- *     pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im,
- *                                          {info.delay.changed, .solid}, &io);
- *     if (pre == 1) ai_rc = run_accelerator(NULL, &io.inputs, &io.outputs);   // STREAM_RUN_* (stream_run.h)
+ *     delay = {info.delay.changed, info.delay.solid};
+ *     pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, &delay, &io);
+ *     if (io.action == STREAM_WORK_SUBMIT) ai_rc = run_accelerator(NULL, &io.inputs, &io.outputs);   // STREAM_RUN_* (stream_run.h)
  *     ulcnet_stream_post_process_freq(stream, ai_rc, out_re, out_im);         // accepted frame, else the error
  *     ac_istft_push_planar(istft, out_re, out_im, out);                       // one hop
  *
@@ -43,8 +43,8 @@
 
 /* The shipped grids: one row per sample rate. */
 static const UlcnetGridSpec k_grids[] = {
-    { .sample_rate = 16000, .n_fft = 512,  .delay_depth = ULCNET_EXAMPLE_DELAY_FRAMES },
-    { .sample_rate = 48000, .n_fft = 1024, .delay_depth = ULCNET_EXAMPLE_DELAY_FRAMES },
+    { .sample_rate = 16000, .n_fft = 512,  .delay_depth = ULCNET_EXAMPLE_DELAY_FRAMES, .frames_per_call = 1 },
+    { .sample_rate = 48000, .n_fft = 1024, .delay_depth = ULCNET_EXAMPLE_DELAY_FRAMES, .frames_per_call = 1 },
 };
 enum { K_GRIDS = (int)(sizeof k_grids / sizeof k_grids[0]) };
 
@@ -77,10 +77,10 @@ static void usage(const char* prog) {
  * the graph to the buffer of the state input of the same name, write `outputs->output`, read
  * every state input before writing any state output, and return STREAM_RUN_OK (STREAM_RUN_NOT_STARTED when
  * nothing ran, STREAM_RUN_FAILED once the run started and failed). Load quantized zeros into fixed-point state
- * at start and whenever UlcnetHopIO.state_generation changes. See ulcnet_model_io.h. */
+ * at start and whenever UlcnetHopIO.state_generation changes. See ulcnet_prepost.h. */
 static int run_accelerator(void *user,
-                           const UlcnetModelIoInputs *inputs,
-                           UlcnetModelIoOutputs *outputs) {
+                           const UlcnetPrepostInputs *inputs,
+                           UlcnetPrepostOutputs *outputs) {
     (void)user;
     (void)inputs;
     (void)outputs;
@@ -105,7 +105,7 @@ typedef struct UlcSample {
     ExampleCliDelayOptions profile;
     UlcnetModelIoDescriptor model_descriptor;
     UlcnetStreamConfig stream_cfg;
-    UlcnetStreamMemReq stream_req;
+    StreamPoolDesc stream_req;
     Aec *aec;
     ArraySampleBeam *unit;
     UlcnetStream *stream;
@@ -166,11 +166,11 @@ static int ulc_setup(void *user, ArraySampleHopView *view) {
     AcStftConfig sc;
     size_t stft_bytes, istft_bytes, plane_bytes;
     unsigned char *cur;
-    int rc = ulcnet_grid_make(&s->grid, &k_grids[s->grid_index]);
+    int rc = ulcnet_grid_make(&k_grids[s->grid_index], &s->grid);
     if (rc != ULCNET_GRID_OK) {
         fprintf(stderr, "4ch_alignulcnet: grid refused (%d): delay depth %d, accepted range [%d, %d] "
                 "(-DULCNET_EXAMPLE_DELAY_FRAMES)\n", rc, k_grids[s->grid_index].delay_depth,
-                ULCNET_MODEL_IO_MIN_D, ULCNET_MODEL_IO_MAX_D);
+                ULCNET_GRID_MIN_D, ULCNET_GRID_MAX_D);
         return 1;
     }
     s->cfg = ulcnet_example_unit_config(&s->grid);
@@ -218,7 +218,7 @@ static int ulc_setup(void *user, ArraySampleHopView *view) {
      * layout, grid or far input, or a packet graph, before any hop runs; here it is the grid's own. */
     if (ulcnet_model_io_descriptor_default(&s->grid, &s->model_descriptor) != 0 ||
         ulcnet_model_io_descriptor_validate(&s->grid, &s->model_descriptor) != 0 ||
-        ulcnet_model_io_descriptor_frames(&s->model_descriptor) != 1) {
+        s->model_descriptor.frames_per_call != 1) {
         return 1;
     }
     printf("%s: model I/O D=%d -> model stream pool %zu bytes (align %u)\n",
@@ -239,7 +239,7 @@ static int ulc_setup(void *user, ArraySampleHopView *view) {
         : NULL;
     /* The stream holds no recurrent state: a board's accelerator does. */
     s->stream = s->stream_pool
-        ? ulcnet_stream_init_ex(&s->stream_cfg, s->stream_pool, s->stream_bytes, &s->stream_req) : NULL;
+        ? ulcnet_stream_init(&s->stream_cfg, s->stream_pool, s->stream_bytes, &s->stream_req) : NULL;
     if (s->frame_pool) {
         cur = (unsigned char *)s->frame_pool;
         s->far_stft = ac_stft_init(cur, stft_bytes, &sc);   cur += ALIGN16(stft_bytes);
@@ -275,7 +275,7 @@ static int ulc_read(void *user, int frame) {
 static int ulc_hop(UlcSample *s) {
     ArraySampleBeamResult beam;
     ArraySampleBeamInfo info;
-    UlcnetStreamDelay delay;
+    UlcnetStreamEvent delay;
     UlcnetHopIO io;
     int k, pre, ai_rc = STREAM_RUN_NOT_STARTED;
     if (array_sample_beam_process_with_activity(s->unit, s->microphones, s->far, 0, 0, NULL,
@@ -288,9 +288,9 @@ static int ulc_hop(UlcSample *s) {
         s->err_re[k] = beam.spectrum[k].r;
         s->err_im[k] = beam.spectrum[k].i;
     }
-    pre = ulcnet_stream_pre_process_freq(s->stream, s->err_re, s->err_im, s->far_re, s->far_im, delay, &io);
-    if (pre < 0) return -1;
-    if (pre == 1) ai_rc = run_accelerator(NULL, &io.inputs, &io.outputs);
+    pre = ulcnet_stream_pre_process_freq(s->stream, s->err_re, s->err_im, s->far_re, s->far_im, &delay, &io);
+    if (pre != 1) return -1;
+    if (io.action == STREAM_WORK_SUBMIT) ai_rc = run_accelerator(NULL, &io.inputs, &io.outputs);
     if (ulcnet_stream_post_process_freq(s->stream, ai_rc, s->out_re, s->out_im) != 1) return -1;
     return ac_istft_push_planar(s->istft, s->out_re, s->out_im, s->output) == s->grid.hop ? 0 : -1;
 }

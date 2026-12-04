@@ -1,16 +1,21 @@
 /* DeepVQE-S PCM stream: everything. No <stdio.h>, no malloc/calloc/posix_memalign anywhere in
  * this TU -- it links into a NO_STDIO target. See deepvqe_stream.h for the public contract. */
 
+#include "deepvqe_stream.h"
+
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
-#include "deepvqe_stream.h"
-#include "fft_wrapper.h"
 #include "audio_stft.h"
+#include "fft_wrapper.h"
 #include "utility/mem_align.h"
+#include "utility/simd_kernels.h"
 #include "stream_mem.h"
 #include "stream_run.h"
+
+/* Largest accepted |bin| of a _freq input plane, as IEEE bits (FLT_MAX): a NaN, an Inf or anything beyond is refused. */
+#define BIN_LIMIT_BITS 0x7F7FFFFFu
 
 struct DeepVqeStream {
     DeepVqeGrid grid;
@@ -35,7 +40,8 @@ struct DeepVqeStream {
     float *enh_re;
     float *enh_im;
 
-    int pending; /* 1: a pre_process succeeded, its call is open and the post_process is due */
+    int open;    /* 1: a job is out, post_process validates its heads */
+    int pending; /* 1: a pre_process succeeded and the post_process is due */
 };
 
 typedef struct DeepVqeStreamLayout {
@@ -44,14 +50,13 @@ typedef struct DeepVqeStreamLayout {
     void *stft_mic_mem;
     void *stft_far_mem;
     void *istft_mem;
+    size_t stft_bytes;   /* the STFT and ISTFT regions, which borrow the FFT handle */
+    size_t istft_bytes;
     void *prepost_mem;
     size_t prepost_bytes;
     void *stage_mem;     /* the raw mic spectra of one call */
     void *scratch_mem;   /* the PCM scratch slab */
-    uint32_t prepost_build_hash;   /* DeepVqePrepostMemReq.build_flags_hash, folded into this stream's hash */
 } DeepVqeStreamLayout;
-
-#define DEEPVQE_STREAM_ALIGN DEEPVQE_STREAM_ALIGNMENT
 
 /* -1: inconsistent (some but not all of cfg->state[]/state_elements[] set, or a single entry with
  * a non-NULL pointer and a zero count or vice versa). 0: none registered (the accelerator owns
@@ -85,8 +90,7 @@ static int deepvqe_stream_layout(const DeepVqeStreamConfig *cfg, unsigned char *
     void *ptr;
     AcStftConfig scfg;
     DeepVqePrepostConfig pcfg;
-    DeepVqePrepostMemReq pp_req;
-    size_t fft_bytes, stft_bytes, istft_bytes, stage_bytes, scratch_bytes;
+    size_t pp_bytes, fft_bytes, scratch_bytes;
     size_t hop, n_bins, plane;
     int i;
 
@@ -104,21 +108,18 @@ static int deepvqe_stream_layout(const DeepVqeStreamConfig *cfg, unsigned char *
         if (fft_bytes == 0 || stream_carve(base, &cursor, fft_bytes, &ptr) != 0) return -1;
         out->fft_mem = ptr;
 
-        /* One AcStftConfig, reused for sizing stft_mic/stft_far/istft (analysis ignores ola).
-         * scfg.fft stays NULL here (own-carve sizing; the shared handle doesn't exist yet). ola =
-         * AC_OLA_ACCUMULATE, this stream's real-time contract for every grid it serves. */
+        /* The framing objects borrow the stream's FFT: their regions are the own-FFT sizes less the FFT field. */
         ac_stft_config_default(&scfg, cfg->grid.n_fft);
         scfg.ola = AC_OLA_ACCUMULATE;
+        out->stft_bytes = stream_borrowed_fft_size(ac_stft_get_mem_size(&scfg), cfg->grid.n_fft);
+        out->istft_bytes = stream_borrowed_fft_size(ac_istft_get_mem_size(&scfg), cfg->grid.n_fft);
+        if (out->stft_bytes == 0 || out->istft_bytes == 0) return -1;
 
-        stft_bytes = ac_stft_get_mem_size(&scfg);
-        if (stft_bytes == 0 || stream_carve(base, &cursor, stft_bytes, &ptr) != 0) return -1;
+        if (stream_carve(base, &cursor, out->stft_bytes, &ptr) != 0) return -1;
         out->stft_mic_mem = ptr;
-
-        if (stft_bytes == 0 || stream_carve(base, &cursor, stft_bytes, &ptr) != 0) return -1;
+        if (stream_carve(base, &cursor, out->stft_bytes, &ptr) != 0) return -1;
         out->stft_far_mem = ptr;
-
-        istft_bytes = ac_istft_get_mem_size(&scfg);
-        if (istft_bytes == 0 || stream_carve(base, &cursor, istft_bytes, &ptr) != 0) return -1;
+        if (stream_carve(base, &cursor, out->istft_bytes, &ptr) != 0) return -1;
         out->istft_mem = ptr;
     }
 
@@ -127,15 +128,14 @@ static int deepvqe_stream_layout(const DeepVqeStreamConfig *cfg, unsigned char *
         pcfg.state[i] = cfg->state[i];
         pcfg.state_elements[i] = cfg->state_elements[i];
     }
-    if (deepvqe_prepost_get_mem_size(&pcfg, &pp_req) != 0) return -1;
-    if (stream_carve(base, &cursor, (size_t)pp_req.bytes, &ptr) != 0) return -1;
+    pp_bytes = deepvqe_prepost_get_mem_size(&pcfg);
+    if (pp_bytes == 0 || stream_carve(base, &cursor, pp_bytes, &ptr) != 0) return -1;
     out->prepost_mem = ptr;
-    out->prepost_bytes = (size_t)pp_req.bytes;
-    out->prepost_build_hash = pp_req.build_flags_hash;
+    out->prepost_bytes = pp_bytes;
 
     /* mic_re, mic_im [N * n_bins] of the open call. */
-    stage_bytes = ck_mul_size(2u, ck_mul_size(plane, sizeof(float)));
-    if (MEM_SIZE_INVALID(stage_bytes) || stream_carve(base, &cursor, stage_bytes, &ptr) != 0) return -1;
+    scratch_bytes = ck_mul_size(2u, ck_mul_size(plane, sizeof(float)));
+    if (MEM_SIZE_INVALID(scratch_bytes) || stream_carve(base, &cursor, scratch_bytes, &ptr) != 0) return -1;
     out->stage_mem = ptr;
 
     /* mic_f, far_f, hop_out [hop] + far_re, far_im [n_bins] + enh_re, enh_im [N * n_bins], one slab;
@@ -154,7 +154,7 @@ static int deepvqe_stream_layout(const DeepVqeStreamConfig *cfg, unsigned char *
     return MEM_SIZE_INVALID(*total) ? -1 : 0;
 }
 
-static uint32_t build_hash(const DeepVqeStreamConfig *cfg, uint32_t prepost_hash) {
+static uint32_t build_hash(const DeepVqeStreamConfig *cfg) {
     uint32_t h = AC_FNV1A_SEED;
     const DeepVqeGrid *g = &cfg->grid;
     h = stream_fnv1a_u32(h, (uint32_t)g->sample_rate);
@@ -162,78 +162,58 @@ static uint32_t build_hash(const DeepVqeStreamConfig *cfg, uint32_t prepost_hash
     h = stream_fnv1a_u32(h, (uint32_t)g->hop);
     h = stream_fnv1a_u32(h, (uint32_t)g->n_bins);
     h = stream_fnv1a_u32(h, (uint32_t)g->delay_depth);
+    h = stream_fnv1a_u32(h, (uint32_t)g->frames_per_call);
     h = stream_fnv1a_u32(h, (uint32_t)DEEPVQE_STREAM_LAYOUT_VERSION);
+    h = stream_fnv1a_u32(h, (uint32_t)DEEPVQE_PREPOST_CARVE_VERSION);
     h = stream_fnv1a_u32(h, (uint32_t)(state_mode(cfg) > 0 ? 1u : 0u));
     h = stream_fnv1a_u32(h, cfg->freq_only ? 1u : 0u);
-    h = stream_fnv1a_u32(h, prepost_hash);
     return ac_memreq_abi_hash(h);
 }
 
-int deepvqe_stream_get_mem_size(const DeepVqeStreamConfig *cfg, DeepVqeStreamMemReq *req) {
+int deepvqe_stream_get_mem_size(const DeepVqeStreamConfig *cfg, StreamPoolDesc *desc) {
     DeepVqeStreamLayout layout;
     size_t total = 0;
 
-    if (!req || !cfg_valid(cfg)) return -1;
+    if (!desc || !cfg_valid(cfg)) return -1;
     if (deepvqe_stream_layout(cfg, NULL, &layout, &total) != 0) return -1;
 
-    memset(req, 0, sizeof(*req));
-    req->descriptor_version = DEEPVQE_STREAM_DESCRIPTOR_VERSION;
-    req->layout_version = DEEPVQE_STREAM_LAYOUT_VERSION;
-    req->build_flags_hash = build_hash(cfg, layout.prepost_build_hash);
-    req->alignment = DEEPVQE_STREAM_ALIGN;
-    req->bytes = (uint64_t)total;
+    memset(desc, 0, sizeof(*desc));
+    desc->descriptor_version = STREAM_POOL_DESC_VERSION;
+    desc->layout_version = DEEPVQE_STREAM_LAYOUT_VERSION;
+    desc->build_flags_hash = build_hash(cfg);
+    desc->alignment = DEEPVQE_STREAM_ALIGNMENT;
+    desc->bytes = (uint64_t)total;
     return 0;
 }
 
-/* Field-by-field memory-requirement comparison for the stale-pool gate. */
-static int deepvqe_stream_descriptor_matches(const DeepVqeStreamMemReq *expected,
-                                             const DeepVqeStreamMemReq *req) {
-    return expected->descriptor_version == req->descriptor_version &&
-           expected->layout_version == req->layout_version &&
-           expected->reserved0 == req->reserved0 &&
-           expected->build_flags_hash == req->build_flags_hash &&
-           expected->alignment == req->alignment &&
-           expected->reserved == req->reserved &&
-           expected->bytes == req->bytes;
-}
-
 /* Constructs every carved object; NULL leaves no valid instance. Called after deepvqe_stream_layout() and the caller's
- * size / alignment / stale-pool checks. */
-static DeepVqeStream *deepvqe_stream_finish_init(const DeepVqeStreamConfig *cfg, unsigned char *base,
-                                                 const DeepVqeStreamLayout *layout) {
-    DeepVqeStream *s;
+ * descriptor / size / alignment checks. */
+static DeepVqeStream *deepvqe_stream_finish_init(const DeepVqeStreamConfig *cfg, const DeepVqeStreamLayout *layout) {
+    DeepVqeStream *s = layout->self;
     AcStftConfig scfg;
     DeepVqePrepostConfig pcfg;
     size_t hop, n_bins, plane;
     int i;
 
-    if (!cfg || !base || !layout || !layout->self) return NULL;
-    s = layout->self;
-
     s->grid = cfg->grid;
-    s->pending = 0;
-
-    s->fft = NULL;
-    s->stft_mic = s->stft_far = NULL;
-    s->istft = NULL;
 
     if (!cfg->freq_only) {
         s->fft = fft_init(layout->fft_mem, fft_get_mem_size(cfg->grid.n_fft), cfg->grid.n_fft);
         if (!s->fft) return NULL;
 
-        /* Real, now-constructed handle, borrowed by all three framing objects -- a smaller scfg
-         * than the sizing one above, which the larger carved region always fits. */
         ac_stft_config_default(&scfg, cfg->grid.n_fft);
         scfg.ola = AC_OLA_ACCUMULATE;
         scfg.fft = s->fft;
+        if (ac_stft_get_mem_size(&scfg) != layout->stft_bytes || ac_istft_get_mem_size(&scfg) != layout->istft_bytes)
+            return NULL;
 
-        s->stft_mic = ac_stft_init(layout->stft_mic_mem, ac_stft_get_mem_size(&scfg), &scfg);
+        s->stft_mic = ac_stft_init(layout->stft_mic_mem, layout->stft_bytes, &scfg);
         if (!s->stft_mic) return NULL;
 
-        s->stft_far = ac_stft_init(layout->stft_far_mem, ac_stft_get_mem_size(&scfg), &scfg);
+        s->stft_far = ac_stft_init(layout->stft_far_mem, layout->stft_bytes, &scfg);
         if (!s->stft_far) return NULL;
 
-        s->istft = ac_istft_init(layout->istft_mem, ac_istft_get_mem_size(&scfg), &scfg);
+        s->istft = ac_istft_init(layout->istft_mem, layout->istft_bytes, &scfg);
         if (!s->istft) return NULL;
     }
 
@@ -242,7 +222,7 @@ static DeepVqeStream *deepvqe_stream_finish_init(const DeepVqeStreamConfig *cfg,
         pcfg.state[i] = cfg->state[i];
         pcfg.state_elements[i] = cfg->state_elements[i];
     }
-    s->prepost = deepvqe_prepost_init(layout->prepost_mem, layout->prepost_bytes, &pcfg);
+    s->prepost = deepvqe_prepost_init(&pcfg, layout->prepost_mem, layout->prepost_bytes);
     if (!s->prepost) return NULL;
 
     n_bins = (size_t)cfg->grid.n_bins;
@@ -263,27 +243,21 @@ static DeepVqeStream *deepvqe_stream_finish_init(const DeepVqeStreamConfig *cfg,
     return s;
 }
 
-DeepVqeStream *deepvqe_stream_init_ex(const DeepVqeStreamConfig *cfg, void *pool, size_t pool_bytes,
-                                      const DeepVqeStreamMemReq *expected) {
-    DeepVqeStreamMemReq req;
+DeepVqeStream *deepvqe_stream_init(const DeepVqeStreamConfig *cfg, void *pool, size_t pool_bytes,
+                                   const StreamPoolDesc *desc) {
+    StreamPoolDesc own;
     DeepVqeStreamLayout layout;
     size_t total = 0;
 
-    if (!pool || !cfg_valid(cfg)) return NULL;
-    if (deepvqe_stream_get_mem_size(cfg, &req) != 0) return NULL;
-    if (pool_bytes < (size_t)req.bytes) return NULL;
-    if (((uintptr_t)pool % (uintptr_t)req.alignment) != 0u) return NULL;
-    if (expected && !deepvqe_stream_descriptor_matches(expected, &req)) return NULL;
+    if (!desc || !cfg_valid(cfg)) return NULL;
+    if (deepvqe_stream_get_mem_size(cfg, &own) != 0) return NULL;
+    if (!stream_pool_desc_equal(desc, &own) || stream_pool_check(pool, pool_bytes, &own) != 0) return NULL;
 
-    memset(pool, 0, (size_t)req.bytes);
+    memset(pool, 0, (size_t)own.bytes);
     if (deepvqe_stream_layout(cfg, (unsigned char *)pool, &layout, &total) != 0) return NULL;
-    if (total != (size_t)req.bytes) return NULL;   /* sizing/carve agreement */
+    if (total != (size_t)own.bytes) return NULL;   /* sizing/carve agreement */
 
-    return deepvqe_stream_finish_init(cfg, (unsigned char *)pool, &layout);
-}
-
-DeepVqeStream *deepvqe_stream_init(const DeepVqeStreamConfig *cfg, void *pool, size_t pool_bytes) {
-    return deepvqe_stream_init_ex(cfg, pool, pool_bytes, NULL);
+    return deepvqe_stream_finish_init(cfg, &layout);
 }
 
 void deepvqe_stream_reset(DeepVqeStream *s) {
@@ -294,84 +268,37 @@ void deepvqe_stream_reset(DeepVqeStream *s) {
         ac_istft_reset(s->istft);
     }
     deepvqe_prepost_reset(s->prepost);
+    s->open = 0;
     s->pending = 0;
 }
 
-uint32_t deepvqe_stream_state_generation(const DeepVqeStream *s) {
+unsigned int deepvqe_stream_state_generation(const DeepVqeStream *s) {
     return s ? deepvqe_prepost_state_generation(s->prepost) : 0u;
 }
 
-int deepvqe_stream_hop_size(const DeepVqeStream *s) {
-    return s ? s->grid.hop : -1;
-}
-
-/* N frames in, one accelerator job. The PCM entries (mic_in non-NULL) analyse hop by hop, the mic spectrum straight into
- * its slot of the call's staging; the spectrum entries copy the N * n_bins mic planes into it. Each frame goes through
- * pre_frame, then the views are published once. */
-static int open_packet(DeepVqeStream *s, const int16_t *mic_in, const int16_t *far_in,
-                       const float *mic_re, const float *mic_im, const float *far_re, const float *far_im,
-                       DeepVqeHopIO *io) {
-    const int n = s->grid.frames_per_call, hop = s->grid.hop;
-    const size_t nb = (size_t)s->grid.n_bins;
-    int i, k;
-
-    for (k = 0; k < n; ++k) {
-        float *sr = s->mic_re + (size_t)k * nb, *si = s->mic_im + (size_t)k * nb;
-        const float *fr, *fi;
-
-        if (mic_in) {
-            const size_t off = (size_t)k * (size_t)hop;
-            for (i = 0; i < hop; ++i) {
-                s->mic_f[i] = (float)mic_in[off + (size_t)i] / 32768.0f;
-                s->far_f[i] = (float)far_in[off + (size_t)i] / 32768.0f;
-            }
-            ac_stft_push_planar(s->stft_mic, s->mic_f, sr, si);
-            ac_stft_push_planar(s->stft_far, s->far_f, s->far_re, s->far_im);
-            fr = s->far_re; fi = s->far_im;
-        } else {
-            memcpy(sr, mic_re + (size_t)k * nb, nb * sizeof(float));
-            memcpy(si, mic_im + (size_t)k * nb, nb * sizeof(float));
-            fr = far_re + (size_t)k * nb; fi = far_im + (size_t)k * nb;
-        }
-        if (deepvqe_prepost_pre_frame(s->prepost, k, sr, si, fr, fi) != DEEPVQE_PREPOST_OK) return -1;
-    }
-    if (deepvqe_prepost_views(s->prepost, &io->inputs, &io->outputs) != 0) return -1;
+/* Publishes the views after the last pre_frame of the call and opens it. */
+static int open_call(DeepVqeStream *s, DeepVqeHopIO *io) {
+    if (deepvqe_prepost_views(s->prepost, &io->inputs, &io->outputs) != 0) return STREAM_ERR_CONTRACT;
+    io->action = STREAM_WORK_SUBMIT;
     io->state_generation = deepvqe_prepost_state_generation(s->prepost);
+    s->open = 1;
     s->pending = 1;
     return 1;
-}
-
-int deepvqe_stream_pre_process_packet(DeepVqeStream *s, const int16_t *mic_in, const int16_t *far_in,
-                                      DeepVqeHopIO *io) {
-    if (!s || !mic_in || !far_in || !io || !s->stft_mic || s->pending) return -1;
-    return open_packet(s, mic_in, far_in, NULL, NULL, NULL, NULL, io);
-}
-
-int deepvqe_stream_pre_process_packet_freq(DeepVqeStream *s, const float *mic_re, const float *mic_im,
-                                           const float *far_re, const float *far_im, DeepVqeHopIO *io) {
-    size_t plane;
-    if (!s || !mic_re || !mic_im || !far_re || !far_im || !io || s->pending) return -1;
-    plane = (size_t)s->grid.frames_per_call * (size_t)s->grid.n_bins;
-    if (!stream_plane_within(mic_re, plane, DEEPVQE_STREAM_BIN_LIMIT_BITS) ||
-        !stream_plane_within(mic_im, plane, DEEPVQE_STREAM_BIN_LIMIT_BITS) ||
-        !stream_plane_within(far_re, plane, DEEPVQE_STREAM_BIN_LIMIT_BITS) ||
-        !stream_plane_within(far_im, plane, DEEPVQE_STREAM_BIN_LIMIT_BITS))
-        return DEEPVQE_STREAM_ERR_RANGE;
-    return open_packet(s, NULL, NULL, mic_re, mic_im, far_re, far_im, io);
 }
 
 /* Closes the open call into re / im (N * n_bins each): commit on a clean run, else N zero frames. A run that left the
  * device state dirty restarts the state (once); a refused validate_run restarted it already; so does a non-finite
  * enhanced bin, which discards the frames computed before it. */
-static void close_packet(DeepVqeStream *s, int ai_rc, float *re, float *im) {
+static void close_call(DeepVqeStream *s, int ai_rc, float *re, float *im) {
     DeepVqePrepost *p = s->prepost;
     const int n = s->grid.frames_per_call;
     const size_t nb = (size_t)s->grid.n_bins;
     int ok = 0, k;
 
+    s->open = 0;
     s->pending = 0;
     if (ai_rc == STREAM_RUN_OK) {
-        if (deepvqe_prepost_validate_run(p) == 0) {
+        if (deepvqe_prepost_validate_run(p) == DEEPVQE_PREPOST_OK) {
             for (k = 0; k < n; ++k)
                 if (deepvqe_prepost_post_frame(p, k, s->mic_re + (size_t)k * nb, s->mic_im + (size_t)k * nb,
                                                re + (size_t)k * nb, im + (size_t)k * nb) != DEEPVQE_PREPOST_OK) break;
@@ -387,46 +314,66 @@ static void close_packet(DeepVqeStream *s, int ai_rc, float *re, float *im) {
     }
 }
 
-int deepvqe_stream_post_process_packet_freq(DeepVqeStream *s, int ai_rc, float *re, float *im) {
-    if (!s || !re || !im || !s->pending) return -1;
-    close_packet(s, ai_rc, re, im);
+/* Runs pre_frame on frame k: the mic spectrum sr / si (its slot of the call's staging) and the far spectrum fr / fi. */
+static int pre_frame(DeepVqeStream *s, int k, const float *fr, const float *fi) {
+    const size_t o = (size_t)k * (size_t)s->grid.n_bins;
+    return deepvqe_prepost_pre_frame(s->prepost, k, s->mic_re + o, s->mic_im + o, fr, fi) == DEEPVQE_PREPOST_OK;
+}
+
+int deepvqe_stream_pre_process(DeepVqeStream *s, const int16_t *mic_in, const int16_t *far_in, DeepVqeHopIO *io) {
+    const int n = s ? s->grid.frames_per_call : 0;
+    const size_t hop = s ? (size_t)s->grid.hop : 0u, nb = s ? (size_t)s->grid.n_bins : 0u;
+    int k;
+
+    if (!s || !mic_in || !far_in || !io || !s->stft_mic || s->pending) return STREAM_ERR_CONTRACT;
+    for (k = 0; k < n; ++k) {
+        stream_s16_to_f32(s->mic_f, mic_in + (size_t)k * hop, hop);
+        stream_s16_to_f32(s->far_f, far_in + (size_t)k * hop, hop);
+        ac_stft_push_planar(s->stft_mic, s->mic_f, s->mic_re + (size_t)k * nb, s->mic_im + (size_t)k * nb);
+        ac_stft_push_planar(s->stft_far, s->far_f, s->far_re, s->far_im);
+        if (!pre_frame(s, k, s->far_re, s->far_im)) return STREAM_ERR_CONTRACT;
+    }
+    return open_call(s, io);
+}
+
+int deepvqe_stream_pre_process_freq(DeepVqeStream *s, const float *mic_re, const float *mic_im,
+                                    const float *far_re, const float *far_im, DeepVqeHopIO *io) {
+    size_t plane, nb;
+    int k;
+
+    if (!s || !mic_re || !mic_im || !far_re || !far_im || !io || s->pending) return STREAM_ERR_CONTRACT;
+    nb = (size_t)s->grid.n_bins;
+    plane = (size_t)s->grid.frames_per_call * nb;
+    if (!stream_planes_within(mic_re, mic_im, far_re, far_im, plane, BIN_LIMIT_BITS)) return STREAM_ERR_RANGE;
+    memcpy(s->mic_re, mic_re, plane * sizeof(float));
+    memcpy(s->mic_im, mic_im, plane * sizeof(float));
+    for (k = 0; k < s->grid.frames_per_call; ++k)
+        if (!pre_frame(s, k, far_re + (size_t)k * nb, far_im + (size_t)k * nb)) return STREAM_ERR_CONTRACT;
+    return open_call(s, io);
+}
+
+int deepvqe_stream_post_process_freq(DeepVqeStream *s, int ai_rc, float *re, float *im) {
+    if (!s || !re || !im || !s->pending) return STREAM_ERR_CONTRACT;
+    close_call(s, ai_rc, re, im);
     return 1;
 }
 
-int deepvqe_stream_post_process_packet(DeepVqeStream *s, int ai_rc, int16_t *pcm_out) {
+int deepvqe_stream_post_process(DeepVqeStream *s, int ai_rc, int16_t *pcm_out) {
     const int n = s ? s->grid.frames_per_call : 0, hop = s ? s->grid.hop : 0;
     const size_t nb = s ? (size_t)s->grid.n_bins : 0u;
-    int i, k;
+    int k;
 
-    if (!s || !pcm_out || !s->istft || !s->pending) return -1;
-    close_packet(s, ai_rc, s->enh_re, s->enh_im);   /* all N frames before the first synthesis */
+    if (!s || !pcm_out || !s->istft || !s->pending) return STREAM_ERR_CONTRACT;
+    close_call(s, ai_rc, s->enh_re, s->enh_im);   /* all N frames before the first synthesis */
     for (k = 0; k < n; ++k) {
         const int written = ac_istft_push_planar(s->istft, s->enh_re + (size_t)k * nb, s->enh_im + (size_t)k * nb, s->hop_out);
 
         if (written != hop) {
             /* Defensive only: AC_OLA_ACCUMULATE always returns hop. */
             memset(pcm_out, 0, (size_t)n * (size_t)hop * sizeof(int16_t));
-            return -1;
+            return STREAM_ERR_CONTRACT;
         }
-        for (i = 0; i < hop; ++i) pcm_out[(size_t)k * (size_t)hop + (size_t)i] = stream_saturate_s16(s->hop_out[i]);
+        sk_clip_scale_to_s16_arr(pcm_out + (size_t)k * (size_t)hop, s->hop_out, hop);
     }
     return 1;
-}
-
-int deepvqe_stream_pre_process(DeepVqeStream *s, const int16_t *mic_in, const int16_t *far_in, DeepVqeHopIO *io) {
-    return s && s->grid.frames_per_call == 1 ? deepvqe_stream_pre_process_packet(s, mic_in, far_in, io) : -1;
-}
-
-int deepvqe_stream_post_process(DeepVqeStream *s, int ai_rc, int16_t *pcm_out) {
-    return s && s->grid.frames_per_call == 1 ? deepvqe_stream_post_process_packet(s, ai_rc, pcm_out) : -1;
-}
-
-int deepvqe_stream_pre_process_freq(DeepVqeStream *s, const float *mic_re, const float *mic_im,
-                                    const float *far_re, const float *far_im, DeepVqeHopIO *io) {
-    return s && s->grid.frames_per_call == 1
-        ? deepvqe_stream_pre_process_packet_freq(s, mic_re, mic_im, far_re, far_im, io) : -1;
-}
-
-int deepvqe_stream_post_process_freq(DeepVqeStream *s, int ai_rc, float *re, float *im) {
-    return s && s->grid.frames_per_call == 1 ? deepvqe_stream_post_process_packet_freq(s, ai_rc, re, im) : -1;
 }

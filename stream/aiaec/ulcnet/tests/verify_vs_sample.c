@@ -1,4 +1,4 @@
-/* Verifies ulcnet_stream_pre_process_f32/post_process against a hand-written per-hop loop (the oracle): alignment-edge
+/* Verifies ulcnet_stream_pre_process/post_process against a hand-written per-hop loop (the oracle): alignment-edge
  * check -> model restart + armed reprime -> int16->float + two STFT pushes -> reprime identity or pre_frame + views /
  * accelerator / validate_run + post_frame or restart -> ac_istft_push_planar -> int16 saturate. The oracle is built directly against lib/aiaec/ulcnet/ulcnet_prepost.h and audiolib, never against
  * ulcnet_stream.c, on the grid of the shipped model (16 kHz, FFT 512, delay_depth 32). Both drivers run the SAME
@@ -31,7 +31,7 @@
 /* ---- shared deterministic fake accelerator: pure function of (global hop, force_fail) ---- */
 enum { FAKE_OK = 0, FAKE_FAILED = 1, FAKE_NOT_STARTED = 2 };
 
-static int shared_fake(long long ghop, int force_fail, UlcnetModelIoOutputs *out) {
+static int shared_fake(long long ghop, int force_fail, UlcnetPrepostOutputs *out) {
     size_t i;
     if (force_fail == FAKE_NOT_STARTED) return STREAM_RUN_NOT_STARTED;
     if (force_fail) return STREAM_RUN_FAILED;   /* writes nothing: mirrors the real accelerator leaving the
@@ -62,9 +62,8 @@ typedef struct BoardDriver {
 static int board_init(BoardDriver *d, const UlcnetGrid *grid) {
     AcStftConfig scfg;
     UlcnetPrepostConfig pcfg;
-    UlcnetPrepostMemReq preq;
     size_t n_bins = (size_t)grid->n_bins, hop = (size_t)grid->hop;
-    size_t seb, sfb, ib;
+    size_t seb, sfb, ib, pb;
 
     memset(d, 0, sizeof(*d));
     d->grid = *grid;
@@ -91,9 +90,9 @@ static int board_init(BoardDriver *d, const UlcnetGrid *grid) {
     if (!d->istft) return -1;
 
     if (ulcnet_prepost_config_defaults(&pcfg, grid) != 0) return -1;
-    if (ulcnet_prepost_get_mem_size(&pcfg, &preq) != 0) return -1;
-    if (posix_memalign(&d->prepost_pool, (size_t)preq.alignment, (size_t)preq.bytes) != 0) return -1;
-    d->prepost = ulcnet_prepost_init(d->prepost_pool, (size_t)preq.bytes, &pcfg);
+    pb = ulcnet_prepost_get_mem_size(&pcfg);
+    if (pb == 0 || posix_memalign(&d->prepost_pool, (size_t)ULCNET_PREPOST_ALIGNMENT, pb) != 0) return -1;
+    d->prepost = ulcnet_prepost_init(&pcfg, d->prepost_pool, pb);
     if (!d->prepost) return -1;
 
     d->err_f = malloc(hop * sizeof(float));
@@ -158,7 +157,7 @@ static int board_always_bypass_pre(BoardDriver *d, const int16_t *err_in, const 
  * ac_stft_push_planar, no int16 step at all). Returns 1 (a real accelerator job is due, in/out
  * filled), 0 (reprime: already bypassed, in/out untouched/meaningless), -1 (contract error). */
 static int board_pre_f32(BoardDriver *d, const float *err_in, const float *far_in,
-                         UlcnetStreamDelay delay, UlcnetModelIoInputs *in, UlcnetModelIoOutputs *out) {
+                         UlcnetStreamEvent delay, UlcnetPrepostInputs *in, UlcnetPrepostOutputs *out) {
     int edge = delay.changed || (d->had_hop && !d->prev_solid && delay.solid);
     if (edge) {
         board_restart_model(d);
@@ -183,7 +182,7 @@ static int board_pre_f32(BoardDriver *d, const float *err_in, const float *far_i
 /* int16 convenience wrapper around board_pre_f32: converts (/32768.0f) into the per-hop float scratch, then runs
  * board_pre_f32's path. */
 static int board_pre(BoardDriver *d, const int16_t *err_in, const int16_t *far_in,
-                     UlcnetStreamDelay delay, UlcnetModelIoInputs *in, UlcnetModelIoOutputs *out) {
+                     UlcnetStreamEvent delay, UlcnetPrepostInputs *in, UlcnetPrepostOutputs *out) {
     int hop = d->grid.hop, k;
     for (k = 0; k < hop; ++k) {
         d->err_f[k] = (float)err_in[k] / 32768.0f;
@@ -194,16 +193,17 @@ static int board_pre(BoardDriver *d, const int16_t *err_in, const int16_t *far_i
 
 /* The stream's f32 entry fed int16 samples converted the same way (/32768.0f). */
 enum { S16_HOP_MAX = 2048 };
-static int stream_pre_s16(UlcnetStream *s, const int16_t *err_in, const int16_t *far_in, UlcnetStreamDelay delay,
+static int stream_pre_s16(UlcnetStream *s, int hop, const int16_t *err_in, const int16_t *far_in, UlcnetStreamEvent delay,
                           UlcnetHopIO *io) {
     static float e[S16_HOP_MAX], f[S16_HOP_MAX];
-    int hop = ulcnet_stream_hop_size(s), k;
+    int k, rc;
     if (hop < 1 || hop > S16_HOP_MAX) return -1;
     for (k = 0; k < hop; ++k) {
         e[k] = (float)err_in[k] / 32768.0f;
         f[k] = (float)far_in[k] / 32768.0f;
     }
-    return ulcnet_stream_pre_process_f32(s, e, f, delay, io);
+    rc = ulcnet_stream_pre_process(s, e, f, &delay, io);
+    return rc == 1 && io->action == STREAM_WORK_BYPASS ? 0 : rc;
 }
 
 /* Stage 5's close + synthesis. `pre_rc` selects whether to validate the run or restart (1: a real frame was opened)
@@ -249,7 +249,8 @@ static UlcnetGrid make_grid(void) {
     spec.sample_rate = ULCNET_SR;
     spec.n_fft = ULCNET_FFT;
     spec.delay_depth = ULCNET_D;
-    if (ulcnet_grid_make(&grid, &spec) != ULCNET_GRID_OK) {
+    spec.frames_per_call = 1;
+    if (ulcnet_grid_make(&spec, &grid) != ULCNET_GRID_OK) {
         fprintf(stderr, "ulcnet_grid_make failed\n");
         exit(1);
     }
@@ -271,7 +272,7 @@ static int run_matrix(int inject_shift) {
                          * at least two CONSECUTIVE hops are bypassed on A (see the fail-open row
                          * below for why one forced-fail hop alone is not a clean comparison). */
     UlcnetStreamConfig cfg;
-    UlcnetStreamMemReq req;
+    StreamPoolDesc req;
     UlcnetStream *B;
     void *pool_b;
     int hop = grid.hop;
@@ -288,8 +289,8 @@ static int run_matrix(int inject_shift) {
     cfg.grid = grid;
     if (ulcnet_stream_get_mem_size(&cfg, &req) != 0) { fprintf(stderr, "get_mem_size failed\n"); return -1; }
     if (posix_memalign(&pool_b, (size_t)req.alignment, (size_t)req.bytes) != 0) return -1;
-    B = ulcnet_stream_init_ex(&cfg, pool_b, (size_t)req.bytes, &req);
-    if (!B) { fprintf(stderr, "ulcnet_stream_init_ex failed\n"); return -1; }
+    B = ulcnet_stream_init(&cfg, pool_b, (size_t)req.bytes, &req);
+    if (!B) { fprintf(stderr, "ulcnet_stream_init failed\n"); return -1; }
 
     err_in = calloc((size_t)hop, sizeof(int16_t));
     far_in = calloc((size_t)hop, sizeof(int16_t));
@@ -312,9 +313,9 @@ static int run_matrix(int inject_shift) {
     const long long total_hops = 20;
     for (; ghop < total_hops; ++ghop) {
         UlcnetHopIO io_b;
-        UlcnetModelIoInputs in_a;
-        UlcnetModelIoOutputs out_a;
-        UlcnetStreamDelay delay;
+        UlcnetPrepostInputs in_a;
+        UlcnetPrepostOutputs out_a;
+        UlcnetStreamEvent delay;
         int pre_rc_a, pre_rc_b, post_rc_a, post_rc_b, ai_rc;
         int written_a = -2, written_b = -2;
         uint32_t gen_before_a, gen_before_b, gen_after_a, gen_after_b;
@@ -344,7 +345,7 @@ static int run_matrix(int inject_shift) {
         }
 
         pre_rc_a = board_pre(&A, err_in, far_in, delay, &in_a, &out_a);
-        pre_rc_b = stream_pre_s16(B, err_in, far_in, delay, &io_b);
+        pre_rc_b = stream_pre_s16(B, hop, err_in, far_in, delay, &io_b);
         if (pre_rc_a != pre_rc_b) {
             fprintf(stderr, "hop %lld: pre_rc mismatch A=%d B=%d\n", ghop, pre_rc_a, pre_rc_b);
             st.mismatches++;
@@ -498,15 +499,15 @@ static int run_explicit_reset_row(void) {
     UlcnetGrid grid = make_grid();
     BoardDriver A;
     UlcnetStreamConfig cfg;
-    UlcnetStreamMemReq req;
+    StreamPoolDesc req;
     UlcnetStream *B;
     void *pool_b;
     int hop = grid.hop;
     int16_t *err_in, *far_in, *pcm_a, *pcm_b;
     int k, violations = 0;
-    UlcnetStreamDelay delay;
-    UlcnetModelIoInputs in_a;
-    UlcnetModelIoOutputs out_a;
+    UlcnetStreamEvent delay;
+    UlcnetPrepostInputs in_a;
+    UlcnetPrepostOutputs out_a;
     UlcnetHopIO io_b;
     int pre_rc_a, pre_rc_b;
 
@@ -515,7 +516,7 @@ static int run_explicit_reset_row(void) {
     cfg.grid = grid;
     if (ulcnet_stream_get_mem_size(&cfg, &req) != 0) return -1;
     if (posix_memalign(&pool_b, (size_t)req.alignment, (size_t)req.bytes) != 0) return -1;
-    B = ulcnet_stream_init_ex(&cfg, pool_b, (size_t)req.bytes, &req);
+    B = ulcnet_stream_init(&cfg, pool_b, (size_t)req.bytes, &req);
     if (!B) return -1;
 
     err_in = calloc((size_t)hop, sizeof(int16_t));
@@ -529,7 +530,7 @@ static int run_explicit_reset_row(void) {
     delay.changed = 0; delay.solid = 0;
     for (k = 0; k < 3; ++k) {
         pre_rc_a = board_pre(&A, err_in, far_in, delay, &in_a, &out_a);
-        pre_rc_b = stream_pre_s16(B, err_in, far_in, delay, &io_b);
+        pre_rc_b = stream_pre_s16(B, hop, err_in, far_in, delay, &io_b);
         (void)board_post(&A, pre_rc_a, 0, pcm_a, NULL);
         (void)ulcnet_stream_post_process(B, 0, pcm_b);
     }
@@ -544,7 +545,7 @@ static int run_explicit_reset_row(void) {
      * pre_rc == 1. */
     delay.changed = 0; delay.solid = 1;
     pre_rc_a = board_pre(&A, err_in, far_in, delay, &in_a, &out_a);
-    pre_rc_b = stream_pre_s16(B, err_in, far_in, delay, &io_b);
+    pre_rc_b = stream_pre_s16(B, hop, err_in, far_in, delay, &io_b);
 
     if (pre_rc_a != 1) {
         fprintf(stderr, "explicit-reset row: A spuriously re-triggered a reprime after an explicit "
@@ -573,14 +574,14 @@ static int run_explicit_reset_row(void) {
     return violations == 0 ? 0 : 1;
 }
 
-/* ---- Row 6 (float entry point): drives ulcnet_stream_pre_process_f32() with REAL float input (a fractional-sine
+/* ---- Row 6 (float entry point): drives ulcnet_stream_pre_process() with REAL float input (a fractional-sine
  * signal, not exactly representable in int16) against board_pre_f32(), a board reference that never quantizes to int16
  * either. Every other row feeds both sides from int16-sourced samples, which are exactly representable. ---- */
 static int run_float_entry_row(void) {
     UlcnetGrid grid = make_grid();
     BoardDriver D;
     UlcnetStreamConfig cfg;
-    UlcnetStreamMemReq req;
+    StreamPoolDesc req;
     UlcnetStream *E;
     void *pool_e;
     int hop = grid.hop;
@@ -594,7 +595,7 @@ static int run_float_entry_row(void) {
     cfg.grid = grid;
     if (ulcnet_stream_get_mem_size(&cfg, &req) != 0) return -1;
     if (posix_memalign(&pool_e, (size_t)req.alignment, (size_t)req.bytes) != 0) return -1;
-    E = ulcnet_stream_init_ex(&cfg, pool_e, (size_t)req.bytes, &req);
+    E = ulcnet_stream_init(&cfg, pool_e, (size_t)req.bytes, &req);
     if (!E) return -1;
 
     err_f = malloc((size_t)hop * sizeof(float));
@@ -603,9 +604,9 @@ static int run_float_entry_row(void) {
     pcm_e = malloc((size_t)hop * sizeof(int16_t));
 
     for (h = 0; h < total_hops; ++h) {
-        UlcnetStreamDelay delay;
-        UlcnetModelIoInputs in_d;
-        UlcnetModelIoOutputs out_d;
+        UlcnetStreamEvent delay;
+        UlcnetPrepostInputs in_d;
+        UlcnetPrepostOutputs out_d;
         UlcnetHopIO io_e;
         int pre_rc_d, pre_rc_e, post_rc_d, post_rc_e, ai_rc;
 
@@ -622,7 +623,8 @@ static int run_float_entry_row(void) {
         }
 
         pre_rc_d = board_pre_f32(&D, err_f, far_f, delay, &in_d, &out_d);
-        pre_rc_e = ulcnet_stream_pre_process_f32(E, err_f, far_f, delay, &io_e);
+        pre_rc_e = ulcnet_stream_pre_process(E, err_f, far_f, &delay, &io_e);
+        if (pre_rc_e == 1 && io_e.action == STREAM_WORK_BYPASS) pre_rc_e = 0;
         if (pre_rc_d != pre_rc_e) {
             fprintf(stderr, "float-entry row: hop %d: pre_rc mismatch D=%d E=%d\n", h, pre_rc_d, pre_rc_e);
             violations++;
@@ -663,7 +665,7 @@ static int run_float_entry_row(void) {
  * generation and is enhanced again. Sub-rows on the stream's _freq entries: a 3.0e30 mask bin at bin 0 of the real
  * plane, then of the imaginary plane (the error's imaginary part is zero there, so exactly one output plane overflows:
  * the real one, then the imaginary one); a 3.0e30 mask bin over a zero error spectrum, which stays finite and must be
- * accepted; a NaN error bin, which the entry refuses with ULCNET_STREAM_ERR_RANGE before anything moves. ---- */
+ * accepted; a NaN error bin, which the entry refuses with STREAM_ERR_RANGE before anything moves. ---- */
 enum { REF_HUGE_RE, REF_HUGE_IM, REF_NAN_ERR, REF_HUGE_SILENT, REF_COUNT };
 enum { REF_BAD_HOP = 3, REF_HOPS = 6 };
 
@@ -706,7 +708,7 @@ static int run_refused_spectrum_row(void) {
     const int bins = grid.n_bins;
     const size_t plane = (size_t)bins * sizeof(float);
     UlcnetStreamConfig cfg;
-    UlcnetStreamMemReq req;
+    StreamPoolDesc req;
     float *er = malloc(plane), *ei = malloc(plane), *fr = malloc(plane), *fi = malloc(plane);
     float *re = malloc(plane), *im = malloc(plane);
     int sub, h, violations = 0;
@@ -718,9 +720,9 @@ static int run_refused_spectrum_row(void) {
     for (sub = 0; sub < REF_COUNT; ++sub) {
         void *pool = NULL;
         UlcnetStream *B;
-        UlcnetStreamDelay delay;
+        UlcnetStreamEvent delay;
         if (posix_memalign(&pool, (size_t)req.alignment, (size_t)req.bytes) != 0) return -1;
-        B = ulcnet_stream_init_ex(&cfg, pool, (size_t)req.bytes, &req);
+        B = ulcnet_stream_init(&cfg, pool, (size_t)req.bytes, &req);
         if (!B) return -1;
         delay.changed = 0; delay.solid = 1;
         for (h = 0; h < REF_HOPS; ++h) {
@@ -732,15 +734,15 @@ static int run_refused_spectrum_row(void) {
 
             refused_row_spectra(sub, h, bins, er, ei, fr, fi);
             if (sub == REF_NAN_ERR && h == REF_BAD_HOP) {   /* out of range: refused, nothing opened, nothing moved */
-                if (ulcnet_stream_pre_process_freq(B, er, ei, fr, fi, delay, &io) != ULCNET_STREAM_ERR_RANGE ||
+                if (ulcnet_stream_pre_process_freq(B, er, ei, fr, fi, &delay, &io) != STREAM_ERR_RANGE ||
                     ulcnet_stream_state_generation(B) != gen_before ||
-                    ulcnet_stream_post_process_freq(B, 0, re, im) != -1) {
+                    ulcnet_stream_post_process_freq(B, 0, re, im) != STREAM_ERR_CONTRACT) {
                     fprintf(stderr, "refused-spectrum row (%s): the entry did not refuse a NaN bin cleanly\n", name[sub]);
                     violations++;
                 }
                 continue;
             }
-            if (ulcnet_stream_pre_process_freq(B, er, ei, fr, fi, delay, &io) != 1 || io.state_generation != gen_before) {
+            if (ulcnet_stream_pre_process_freq(B, er, ei, fr, fi, &delay, &io) != 1 || io.state_generation != gen_before) {
                 fprintf(stderr, "refused-spectrum row (%s): hop %d did not open on generation %u\n", name[sub], h, gen_before);
                 violations++;
                 break;

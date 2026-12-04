@@ -4,7 +4,7 @@
 One new STFT frame is supplied per invocation for causal models; every temporal
 convolution history, attention ring and recurrent hidden tensor is an ordinary
 graph input/output. Align-ULCNet keeps its specialised exporter because its
-full-state ABI is already paired with ``ulcnet_model_io.c``.
+full-state ABI is already paired with ``ulcnet_prepost.c``.
 
 State boundary
 --------------
@@ -213,7 +213,7 @@ _CONTROL_SEMANTICS = {
     'CAGCRN': 'complex_mask_for_microphone_spectrum',
 }
 # The graph's `mic`/`far` inputs are the host-compressed [1,2,1,F] planar
-# spectra (see host_signal_inputs). DEEPVQE_PREPOST_LAYOUT_VERSION in
+# spectra (see host_signal_inputs). DEEPVQE_MODEL_IO_LAYOUT_VERSION in
 # deepvqe_prepost.h carries the same number. Versions 1-3 are RETIRED.
 DEEPVQE_C_LAYOUT_VERSION = 4
 # The host compresses the inputs with this exponent (C:
@@ -222,12 +222,12 @@ DEEPVQE_COMPRESSION_EXPONENT = 0.3
 
 
 def _deepvqe_c_descriptor(built, outputs, frames_per_call=1) -> Dict[str, int]:
-    """DeepVqePrepostDescriptor (DeepVQE_S/deepvqe_prepost.h), MEASURED off
+    """DeepVqeModelIoDescriptor (lib/aiaec/deepvqe_s/deepvqe_model_io.h), MEASURED off
     the graph just built rather than restated by hand: the head's tap axes,
     the conv and score window depths, the GRU shape, the alignment depth and
     the state count all come from the boundary tensors, and the grid from the
     model's own. The descriptor is written into the export metadata, and the
-    host tests run deepvqe_prepost_descriptor_validate() on it, so a topology
+    host tests run deepvqe_model_io_descriptor_validate() on it, so a topology
     change fails there. The board does not read it: the sample checks the
     opened graph's port counts, shapes and formats and binds the ports by
     position."""
@@ -262,7 +262,7 @@ def _deepvqe_c_descriptor(built, outputs, frames_per_call=1) -> Dict[str, int]:
             'DeepVQE_S alignment depth is inconsistent: key ring %d, score '
             'history %d, model %d'
             % (depth, score[3], alignment_depth(wrapper.model)))
-    # frames_per_call is not a field of this descriptor (DEEPVQE_PREPOST_LAYOUT_VERSION's own
+    # frames_per_call is not a field of this descriptor (DEEPVQE_MODEL_IO_LAYOUT_VERSION's own
     # comment: it is tracked by the pool's build_flags_hash instead, same as DFN2's
     # input_frames/frames_per_call split); only the top-level metadata key below carries it.
     return {

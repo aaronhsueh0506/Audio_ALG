@@ -2,7 +2,7 @@
 
 DeepVQE-S and Align-ULCNet each ship one self-contained training config per
 board grid (``AIAEC/<model>/config_16k_256.ini``, ``config_16k_512.ini``,
-``config_48k.ini``); every row of stream/aiaec/graph_io_{deepvqes,alignulcnet}.h
+``config_48k.ini``); every row of stream/aiaec/graph_io_{deepvqe,ulcnet}.h
 follows the config of its grid. Tests that export a model build it from these
 kwargs, read through the trainer's own path, so they follow the config.
 Align_CRUSE and CAGCRN keep a single ``config.ini``.

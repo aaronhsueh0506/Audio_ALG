@@ -10,6 +10,9 @@ extern "C" {
 #define DEEPVQE_TIME_ORDER 3
 #define DEEPVQE_FREQ_TAPS  3
 
+/* Input compression exponent (model.compression_exponent); the exporter refuses others. */
+#define DEEPVQE_COMPRESSION_EXP 0.3f
+
 /* The two rings are borrowed (they must outlive the state), DEEPVQE_TIME_ORDER * n_bins floats
  * each (real, imaginary), newest spectrum first. */
 typedef struct DeepVqeCcmState {
@@ -33,8 +36,15 @@ void deepvqe_ccm_process(DeepVqeCcmState *state,
                          const float *taps,
                          float *output_re, float *output_im);
 
+/* x * |x|^(e-1), |x| = sqrt(re^2 + im^2 + 1e-12), for one frame of n_bins bins: vector sqrt, powf per element, vector
+ * scale. out_im is scratch for |x| and then the scale; the caller places each frame's real and imaginary destinations
+ * itself (planar packing: all N real planes, then all N imaginary planes). Unfused products (-ffp-contract=off).
+ * Python reference: aiaec_common.compressed_ri_feature. */
+void deepvqe_compress_planar(const float *re, const float *im,
+                             float *out_re, float *out_im, int n_bins);
+
 #ifdef __cplusplus
 }
 #endif
 
-#endif
+#endif /* DEEPVQE_PROCESS_H */

@@ -19,7 +19,8 @@ _DRIVER = r'''
 #include <stdio.h>
 #include <string.h>
 
-#include "ulcnet_model_io.h"
+#include "ulcnet_prepost.h"
+#include "ulcnet_process.h"
 
 #define CHECK(x) do { if (!(x)) { \
     fprintf(stderr, "CHECK failed at line %d: %s\n", __LINE__, #x); \
@@ -49,9 +50,10 @@ _Alignas(16) static unsigned char pool[1024 * 1024];
 
 static UlcnetGrid grid_with_depth(int depth) {
     const UlcnetGridSpec spec = { .sample_rate = grid.sample_rate,
-                                  .n_fft = grid.n_fft, .delay_depth = depth };
+                                  .n_fft = grid.n_fft, .delay_depth = depth,
+                                  .frames_per_call = 1 };
     UlcnetGrid made;
-    if (ulcnet_grid_make(&made, &spec) != ULCNET_GRID_OK) made.n_fft = 0;
+    if (ulcnet_grid_make(&spec, &made) != ULCNET_GRID_OK) made.n_fft = 0;
     return made;
 }
 
@@ -62,13 +64,11 @@ typedef struct HostState {
     float value[CHANNELS * DEPTH * TA_MAX];
     float logit[CHANNELS * STATE_SCORE_FRAMES * DEPTH];
     float gru[STATE_GRU_ROWS * STATE_GRU_HIDDEN];
-    UlcnetModelIoStateBuffers buffers;
 } HostState;
 
 static HostState host;
 
 static void host_make(void) {
-    const size_t kv = CHANNELS * DEPTH * FEATURE;
     size_t i;
     for (i = 0; i < sizeof host.key / sizeof host.key[0]; ++i) {
         host.key[i] = NAN;
@@ -76,14 +76,15 @@ static void host_make(void) {
     }
     for (i = 0; i < sizeof host.logit / sizeof host.logit[0]; ++i) host.logit[i] = NAN;
     for (i = 0; i < sizeof host.gru / sizeof host.gru[0]; ++i) host.gru[i] = NAN;
-    host.buffers = (UlcnetModelIoStateBuffers){
-        .key_history = host.key, .key_history_elements = kv,
-        .value_history = host.value, .value_history_elements = kv,
-        .logit_history = host.logit,
-        .logit_history_elements = CHANNELS * SCORE * DEPTH,
-        .h_gru = host.gru,
-        .gru_hidden_elements = STATE_GRU_ROWS * STATE_GRU_HIDDEN,
-    };
+}
+
+/* Register the four buffers in a config. */
+static void host_register(UlcnetPrepostConfig *cfg) {
+    const size_t kv = CHANNELS * DEPTH * FEATURE;
+    cfg->key_history = host.key; cfg->key_history_elements = kv;
+    cfg->value_history = host.value; cfg->value_history_elements = kv;
+    cfg->logit_history = host.logit; cfg->logit_history_elements = CHANNELS * SCORE * DEPTH;
+    cfg->h_gru = host.gru; cfg->h_gru_elements = STATE_GRU_ROWS * STATE_GRU_HIDDEN;
 }
 
 /* Independent formulation of model.py's _signed_power (deliberately NOT
@@ -136,8 +137,8 @@ static float hidden_value(float base, size_t index) {
  *   logit    X = cat(W[:, :, 1:5], new)      oldest frame first
  *   h_gru    replaced
  * The expectation below does not use this shift code; see expected_*(). */
-static void fake_run(const UlcnetModelIoInputs *in,
-                     const UlcnetModelIoOutputs *out, float base) {
+static void fake_run(const UlcnetPrepostInputs *in,
+                     const UlcnetPrepostOutputs *out, float base) {
     static float key_in[CHANNELS * DEPTH * TA_MAX];
     static float value_in[CHANNELS * DEPTH * TA_MAX];
     static float logit_in[CHANNELS * SCORE * DEPTH];
@@ -171,7 +172,7 @@ static void fake_run(const UlcnetModelIoInputs *in,
         for (slot = 0; slot < DEPTH; ++slot)
             logit[(SCORE - 1u) * DEPTH + slot] = logit_now(base, channel, slot);
     }
-    for (index = 0; index < out->gru_hidden_elements; ++index)
+    for (index = 0; index < out->h_gru_elements; ++index)
         out->h_gru_out[index] = hidden_value(base, index);
 }
 
@@ -191,7 +192,7 @@ static float expected_logit(size_t hop, size_t channel, size_t frame,
     return hop > back ? logit_now((float)(hop - back), channel, slot) : 0.0f;
 }
 
-static int windows_match_after(const UlcnetModelIoInputs *in, size_t hop) {
+static int windows_match_after(const UlcnetPrepostInputs *in, size_t hop) {
     size_t channel, slot, bin, frame;
     for (channel = 0; channel < CHANNELS; ++channel) {
         for (slot = 0; slot < DEPTH; ++slot) {
@@ -213,23 +214,23 @@ static int windows_match_after(const UlcnetModelIoInputs *in, size_t hop) {
             }
         }
     }
-    return hop == 0u ? all_zero(in->h_gru, in->gru_hidden_elements)
+    return hop == 0u ? all_zero(in->h_gru, in->h_gru_elements)
                      : in->h_gru[0] == hidden_value((float)hop, 0u);
 }
 
 /* One frame through the per-frame functions, as a caller composes them. */
-static int prepare_one(UlcnetModelIoState *state, const float *error_re, const float *error_im,
-                       const float *far_re, const float *far_im, UlcnetModelIoInputs *inputs,
-                       UlcnetModelIoOutputs *outputs) {
-    if (ulcnet_model_io_pre_frame(state, 0, error_re, error_im, far_re, far_im, 0) != 0) return -1;
-    return ulcnet_model_io_views(state, inputs, outputs);
+static int prepare_one(UlcnetPrepost *state, const float *error_re, const float *error_im,
+                       const float *far_re, const float *far_im, UlcnetPrepostInputs *inputs,
+                       UlcnetPrepostOutputs *outputs) {
+    if (ulcnet_prepost_pre_frame(state, 0, error_re, error_im, far_re, far_im, 0) != 0) return -1;
+    return ulcnet_prepost_views(state, inputs, outputs);
 }
 
 /* After the run: validate_run, then post_frame; a non-finite enhanced bin restarts once, as the stream does. */
-static int enhance_one(UlcnetModelIoState *state, float *enhanced_re, float *enhanced_im) {
-    if (ulcnet_model_io_validate_run(state) != 0) return -1;
-    if (ulcnet_model_io_post_frame(state, 0, enhanced_re, enhanced_im) != 0) {
-        ulcnet_model_io_reset(state);
+static int enhance_one(UlcnetPrepost *state, float *enhanced_re, float *enhanced_im) {
+    if (ulcnet_prepost_validate_run(state) != ULCNET_PREPOST_OK) return -1;
+    if (ulcnet_prepost_post_frame(state, 0, enhanced_re, enhanced_im) != ULCNET_PREPOST_OK) {
+        ulcnet_prepost_zero_state(state);
         return -1;
     }
     return 0;
@@ -237,10 +238,11 @@ static int enhance_one(UlcnetModelIoState *state, float *enhanced_re, float *enh
 
 int main(int argc, char **argv) {
     UlcnetModelIoDescriptor d4, d8, d64, invalid;
-    UlcnetModelIoMemReq r4, r8, r64, r8b;
-    UlcnetModelIoState *state;
-    UlcnetModelIoInputs inputs;
-    UlcnetModelIoOutputs outputs;
+    UlcnetPrepostConfig c4, c8, c64, bad_cfg;
+    size_t r4, r8, r64;
+    UlcnetPrepost *state;
+    UlcnetPrepostInputs inputs;
+    UlcnetPrepostOutputs outputs;
     UlcnetGrid g4, g8, g64, bad_grid;
     float error_re[BINS_MAX], error_im[BINS_MAX];
     float far_re[BINS_MAX], far_im[BINS_MAX];
@@ -249,14 +251,14 @@ int main(int argc, char **argv) {
     const float *key_address, *value_address, *logit_address, *gru_address;
     size_t index;
     size_t hop;
-    uint32_t generation;
+    unsigned int generation;
     int sample_rate = 0, n_fft = 0;
 
     if (argc != 2 || sscanf(argv[1], "grid=%d,%d", &sample_rate, &n_fft) != 2) return 2;
     {
         const UlcnetGridSpec spec = { .sample_rate = sample_rate, .n_fft = n_fft,
-                                      .delay_depth = 8 };
-        CHECK(ulcnet_grid_make(&grid, &spec) == ULCNET_GRID_OK);
+                                      .delay_depth = 8, .frames_per_call = 1 };
+        CHECK(ulcnet_grid_make(&spec, &grid) == ULCNET_GRID_OK);
     }
     CHECK(BINS <= BINS_MAX && FEATURE <= TA_MAX);
     g4 = grid_with_depth(4);
@@ -286,13 +288,16 @@ int main(int argc, char **argv) {
     bad_grid.n_bins += 1;
     CHECK(ulcnet_model_io_descriptor_default(&bad_grid, &invalid) != 0);
     CHECK(ulcnet_model_io_descriptor_default(NULL, &invalid) != 0);
-    CHECK(ulcnet_model_io_get_mem_requirements(&d4, &r4) == 0);
-    CHECK(ulcnet_model_io_get_mem_requirements(&d8, &r8) == 0);
-    CHECK(ulcnet_model_io_get_mem_requirements(&d64, &r64) == 0);
+    CHECK(ulcnet_prepost_config_defaults(&c4, &g4) == 0 && ulcnet_prepost_config_defaults(&c8, &g8) == 0 &&
+          ulcnet_prepost_config_defaults(&c64, &g64) == 0);
+    host_register(&c4); host_register(&c8); host_register(&c64);
+    r4 = ulcnet_prepost_get_mem_size(&c4);
+    r8 = ulcnet_prepost_get_mem_size(&c8);
+    r64 = ulcnet_prepost_get_mem_size(&c64);
     /* The pool holds the feature tensors and the mask staging only: it follows the
      * grid, not D. */
-    CHECK(r4.bytes == r8.bytes && r8.bytes == r64.bytes);
-    CHECK(r8.alignment == ULCNET_MODEL_IO_ALIGNMENT);
+    CHECK(r4 != 0u && r4 == r8 && r8 == r64);
+    CHECK(ULCNET_PREPOST_ALIGNMENT == 16u);
     CHECK(d8.layout_version == 18u);
     CHECK(d8.sample_rate == grid.sample_rate);
     CHECK(d8.fft_size == grid.n_fft);
@@ -322,48 +327,39 @@ int main(int argc, char **argv) {
     invalid.gru_hidden = 128;
     CHECK(ulcnet_model_io_descriptor_validate(&grid, &invalid) == 0);
 
-    /* Production descriptors are fixed to the raw far used for training. */
-    CHECK(d4.far_input_mode == ULCNET_FAR_RAW);
-    CHECK(d8.far_input_mode == ULCNET_FAR_RAW);
-    CHECK(d64.far_input_mode == ULCNET_FAR_RAW);
+    /* A descriptor whose hop is not its FFT size's is refused by the validator, the sizing and the init. */
     invalid = d8;
-    invalid.far_input_mode = ULCNET_FAR_ALIGNED;
+    invalid.hop_size += 1;
     CHECK(ulcnet_model_io_descriptor_validate(&grid, &invalid) != 0);
-    /* The mode does not change the state size -- it selects which far
-     * stream the caller feeds, not how much history is stored. */
-    CHECK(ulcnet_model_io_get_mem_requirements(&d8, &r8b) == 0);
-    CHECK(r8b.bytes == r8.bytes);
-    invalid.far_input_mode = 2;
-    CHECK(ulcnet_model_io_descriptor_validate(&grid, &invalid) != 0);
-    invalid.far_input_mode = -1;
-    CHECK(ulcnet_model_io_descriptor_validate(&grid, &invalid) != 0);
-    CHECK(ulcnet_model_io_get_mem_requirements(&invalid, &r8b) != 0);
+    bad_cfg = c8;
+    bad_cfg.grid.hop += 1;
+    CHECK(ulcnet_prepost_get_mem_size(&bad_cfg) == 0u);
     host_make();
-    CHECK(ulcnet_model_io_init(pool, sizeof(pool), &invalid, &host.buffers) == NULL);
+    CHECK(ulcnet_prepost_init(&bad_cfg, pool, sizeof(pool)) == NULL);
 
     host_make();
-    CHECK(ulcnet_model_io_init(pool + 1, sizeof(pool) - 1, &d8, &host.buffers) == NULL);
-    CHECK(ulcnet_model_io_init(pool, r8.bytes - 1, &d8, &host.buffers) == NULL);
-    state = ulcnet_model_io_init(pool, r8.bytes, &d8, &host.buffers);
+    CHECK(ulcnet_prepost_init(&c8, pool + 1, sizeof(pool) - 1) == NULL);
+    CHECK(ulcnet_prepost_init(&c8, pool, r8 - 1) == NULL);
+    state = ulcnet_prepost_init(&c8, pool, r8);
     CHECK(state != NULL);
-    CHECK(ulcnet_model_io_descriptor(state)->delay_depth == 8);
+    CHECK(ulcnet_prepost_grid(state)->delay_depth == 8);
 
     /* Misuse of the per-frame calls is refused and changes nothing. */
-    CHECK(ulcnet_model_io_pre_frame(NULL, 0, error_re, error_im, far_re, far_im, 0) == -1);
-    CHECK(ulcnet_model_io_pre_frame(state, 1, error_re, error_im, far_re, far_im, 0) == -1);
-    CHECK(ulcnet_model_io_pre_frame(state, -1, error_re, error_im, far_re, far_im, 0) == -1);
-    CHECK(ulcnet_model_io_pre_frame(state, 0, error_re, error_im, far_re, NULL, 0) == -1);
-    CHECK(ulcnet_model_io_pre_frame(state, 0, error_re, error_im, far_re, far_im, 1) == -1);
-    CHECK(ulcnet_model_io_views(NULL, &inputs, &outputs) == -1);
-    CHECK(ulcnet_model_io_views(state, NULL, &outputs) == -1);
-    CHECK(ulcnet_model_io_validate_run(NULL) == -1);
-    CHECK(ulcnet_model_io_post_frame(NULL, 0, enhanced_re, enhanced_im) == -1);
-    CHECK(ulcnet_model_io_post_frame(state, 1, enhanced_re, enhanced_im) == -1);
-    CHECK(ulcnet_model_io_post_frame(state, 0, NULL, enhanced_im) == -1);
+    CHECK(ulcnet_prepost_pre_frame(NULL, 0, error_re, error_im, far_re, far_im, 0) == -1);
+    CHECK(ulcnet_prepost_pre_frame(state, 1, error_re, error_im, far_re, far_im, 0) == -1);
+    CHECK(ulcnet_prepost_pre_frame(state, -1, error_re, error_im, far_re, far_im, 0) == -1);
+    CHECK(ulcnet_prepost_pre_frame(state, 0, error_re, error_im, far_re, NULL, 0) == -1);
+    CHECK(ulcnet_prepost_pre_frame(state, 0, error_re, error_im, far_re, far_im, 1) == -1);
+    CHECK(ulcnet_prepost_views(NULL, &inputs, &outputs) == -1);
+    CHECK(ulcnet_prepost_views(state, NULL, &outputs) == -1);
+    CHECK(ulcnet_prepost_validate_run(NULL) == -1);
+    CHECK(ulcnet_prepost_post_frame(NULL, 0, enhanced_re, enhanced_im) == -1);
+    CHECK(ulcnet_prepost_post_frame(state, 1, enhanced_re, enhanced_im) == -1);
+    CHECK(ulcnet_prepost_post_frame(state, 0, NULL, enhanced_im) == -1);
 
     /* A fresh state has restarted nothing. */
-    CHECK(ulcnet_model_io_state_generation(state) == 0u);
-    CHECK(ulcnet_model_io_state_generation(NULL) == 0u);
+    CHECK(ulcnet_prepost_state_generation(state) == 1u);
+    CHECK(ulcnet_prepost_state_generation(NULL) == 0u);
 
     CHECK(prepare_one(state, error_re, error_im, far_re, far_im,
                                   &inputs, &outputs) == 0);
@@ -373,13 +369,13 @@ int main(int argc, char **argv) {
         /* pre_frame() runs the fixed front end: the same fp32 expressions are
          * evaluated here so the values are pinned exactly. */
         float c_re = signed_power_ref(error_re[17],
-                                      ULCNET_MODEL_IO_COMPRESSION_EXP);
+                                      ULCNET_COMPRESSION_EXP);
         float c_im = signed_power_ref(error_im[17],
-                                      ULCNET_MODEL_IO_COMPRESSION_EXP);
+                                      ULCNET_COMPRESSION_EXP);
         float f_re = signed_power_ref(far_re[31],
-                                      ULCNET_MODEL_IO_COMPRESSION_EXP);
+                                      ULCNET_COMPRESSION_EXP);
         float f_im = signed_power_ref(far_im[31],
-                                      ULCNET_MODEL_IO_COMPRESSION_EXP);
+                                      ULCNET_COMPRESSION_EXP);
         /* cos/sin are checked against the torch-reference formulation
          * (cos/sin of atan2); the implementation uses the mathematically
          * equal normalized direction, so a small tolerance makes this a
@@ -404,11 +400,11 @@ int main(int argc, char **argv) {
     CHECK(inputs.key_history_elements == CHANNELS * DEPTH * FEATURE);
     CHECK(inputs.value_history_elements == CHANNELS * DEPTH * FEATURE);
     CHECK(inputs.logit_history_elements == CHANNELS * SCORE * DEPTH);
-    CHECK(inputs.gru_hidden_elements == 4u * 128u);
+    CHECK(inputs.h_gru_elements == 4u * 128u);
     CHECK(outputs.key_history_elements == inputs.key_history_elements);
     CHECK(outputs.value_history_elements == inputs.value_history_elements);
     CHECK(outputs.logit_history_elements == inputs.logit_history_elements);
-    CHECK(outputs.gru_hidden_elements == inputs.gru_hidden_elements);
+    CHECK(outputs.h_gru_elements == inputs.h_gru_elements);
     /* init zeroed the NaN-filled buffers it was handed. */
     CHECK(windows_match_after(&inputs, 0u));
     CHECK(isnan(outputs.output[0]));
@@ -442,14 +438,14 @@ int main(int argc, char **argv) {
          * bit. */
         for (index = 0; index < BINS; ++index) {
             const float c_re = signed_power_ref(
-                error_re[index], ULCNET_MODEL_IO_COMPRESSION_EXP);
+                error_re[index], ULCNET_COMPRESSION_EXP);
             const float c_im = signed_power_ref(
-                error_im[index], ULCNET_MODEL_IO_COMPRESSION_EXP);
+                error_im[index], ULCNET_COMPRESSION_EXP);
             const float m_re = mask_re(base, index);
             const float m_im = mask_im(base, index);
             const float p_rr = c_re * m_re, p_ii = c_im * m_im;
             const float p_ri = c_re * m_im, p_ir = c_im * m_re;
-            const float inverse = 1.0f / ULCNET_MODEL_IO_COMPRESSION_EXP;
+            const float inverse = 1.0f / ULCNET_COMPRESSION_EXP;
             CHECK(enhanced_re[index] ==
                   signed_power_ref(p_rr - p_ii, inverse));
             CHECK(enhanced_im[index] ==
@@ -470,7 +466,7 @@ int main(int argc, char **argv) {
     CHECK(inputs.logit_history[0] == logit_now(20.0f, 0u, 0u));
     CHECK(inputs.logit_history[(SCORE - 1u) * DEPTH] ==
           logit_now(24.0f, 0u, 0u));
-    CHECK(ulcnet_model_io_state_generation(state) == 0u);
+    CHECK(ulcnet_prepost_state_generation(state) == 1u);
 
     /* A partial mask (one element written, the rest still NaN) is
      * refused: the state was already written in place, so every recurrent
@@ -480,14 +476,14 @@ int main(int argc, char **argv) {
     enhanced_im[0] = -8.0f;
     CHECK(enhance_one(state, enhanced_re, enhanced_im) != 0);
     CHECK(enhanced_re[0] == -7.0f && enhanced_im[0] == -8.0f);
-    CHECK(ulcnet_model_io_state_generation(state) == 1u);
+    CHECK(ulcnet_prepost_state_generation(state) == 2u);
     CHECK(prepare_one(state, error_re, error_im, far_re, far_im,
                                   &inputs, &outputs) == 0);
     CHECK(all_zero(inputs.key_history, inputs.key_history_elements));
     CHECK(all_zero(inputs.value_history, inputs.value_history_elements));
     CHECK(all_zero(inputs.logit_history, inputs.logit_history_elements));
-    CHECK(all_zero(inputs.h_gru, inputs.gru_hidden_elements));
-    CHECK(ulcnet_model_io_state_generation(state) == 1u);
+    CHECK(all_zero(inputs.h_gru, inputs.h_gru_elements));
+    CHECK(ulcnet_prepost_state_generation(state) == 2u);
 
     /* A non-finite value in any ONE tensor the graph just wrote, with every
      * other output healthy, is refused and takes the rest of the state with
@@ -509,7 +505,7 @@ int main(int argc, char **argv) {
             case 2: outputs.logit_history_out[31u * SCORE * DEPTH +
                                               (SCORE - 1u) * DEPTH + 7u] = NAN;
                     break;
-            case 3: outputs.h_gru_out[outputs.gru_hidden_elements - 1u] =
+            case 3: outputs.h_gru_out[outputs.h_gru_elements - 1u] =
                         INFINITY;
                     break;
             default: outputs.output[outputs.spectrum_ri_elements - 1u] = NAN;
@@ -517,10 +513,10 @@ int main(int argc, char **argv) {
             }
             enhanced_re[0] = -7.0f;
             enhanced_im[0] = -8.0f;
-            generation = ulcnet_model_io_state_generation(state);
+            generation = ulcnet_prepost_state_generation(state);
             CHECK(enhance_one(state, enhanced_re, enhanced_im) != 0);
             CHECK(enhanced_re[0] == -7.0f && enhanced_im[0] == -8.0f);
-            CHECK(ulcnet_model_io_state_generation(state) == generation + 1u);
+            CHECK(ulcnet_prepost_state_generation(state) == generation + 1u);
             CHECK(prepare_one(state, error_re, error_im, far_re,
                                           far_im, &inputs, &outputs) == 0);
             CHECK(all_zero(inputs.key_history, inputs.key_history_elements));
@@ -528,12 +524,12 @@ int main(int argc, char **argv) {
                            inputs.value_history_elements));
             CHECK(all_zero(inputs.logit_history,
                            inputs.logit_history_elements));
-            CHECK(all_zero(inputs.h_gru, inputs.gru_hidden_elements));
+            CHECK(all_zero(inputs.h_gru, inputs.h_gru_elements));
             /* The state keeps working after a refusal. */
             fake_run(&inputs, &outputs, 5.0f);
             CHECK(enhance_one(state, enhanced_re,
                                          enhanced_im) == 0);
-            CHECK(ulcnet_model_io_state_generation(state) == generation + 1u);
+            CHECK(ulcnet_prepost_state_generation(state) == generation + 1u);
         }
     }
     CHECK(prepare_one(state, error_re, error_im, far_re, far_im,
@@ -557,32 +553,32 @@ int main(int argc, char **argv) {
             default: outputs.logit_history_out[SCORE * DEPTH - DEPTH - 1u] = NAN;
                      break;
             }
-            generation = ulcnet_model_io_state_generation(state);
+            generation = ulcnet_prepost_state_generation(state);
             CHECK(enhance_one(state, enhanced_re, enhanced_im) != 0);
-            CHECK(ulcnet_model_io_state_generation(state) == generation + 1u);
+            CHECK(ulcnet_prepost_state_generation(state) == generation + 1u);
             CHECK(prepare_one(state, error_re, error_im, far_re,
                                           far_im, &inputs, &outputs) == 0);
             CHECK(all_zero(inputs.key_history, inputs.key_history_elements));
             CHECK(all_zero(inputs.value_history, inputs.value_history_elements));
             CHECK(all_zero(inputs.logit_history, inputs.logit_history_elements));
-            CHECK(all_zero(inputs.h_gru, inputs.gru_hidden_elements));
+            CHECK(all_zero(inputs.h_gru, inputs.h_gru_elements));
         }
     }
     fake_run(&inputs, &outputs, 6.0f);
-    generation = ulcnet_model_io_state_generation(state);
+    generation = ulcnet_prepost_state_generation(state);
     CHECK(enhance_one(state, enhanced_re, enhanced_im) == 0);
-    CHECK(ulcnet_model_io_state_generation(state) == generation);
+    CHECK(ulcnet_prepost_state_generation(state) == generation);
 
     /* reset() zeroes the state and advances the generation, whether or not a
      * frame is open. */
-    generation = ulcnet_model_io_state_generation(state);
-    ulcnet_model_io_reset(state);
-    CHECK(ulcnet_model_io_state_generation(state) == generation + 1u);
-    ulcnet_model_io_reset(NULL);
+    generation = ulcnet_prepost_state_generation(state);
+    ulcnet_prepost_zero_state(state);
+    CHECK(ulcnet_prepost_state_generation(state) == generation + 1u);
+    ulcnet_prepost_zero_state(NULL);
     CHECK(prepare_one(state, error_re, error_im, far_re, far_im,
                                   &inputs, &outputs) == 0);
     CHECK(windows_match_after(&inputs, 0u));
-    CHECK(all_zero(inputs.h_gru, inputs.gru_hidden_elements));
+    CHECK(all_zero(inputs.h_gru, inputs.h_gru_elements));
     CHECK(inputs.key_history == key_address && inputs.h_gru == gru_address);
     return 0;
 }
@@ -619,6 +615,8 @@ def test_ulcnet_model_io_external_state_contract(
         '-Wall', '-Wextra', '-Wpedantic', '-Werror',
         '-I', _ULCNET_DIR, '-I', _AC_INCLUDE, '-I', _AC_DIR,
         str(driver), os.path.join(_ULCNET_DIR, 'ulcnet_model_io.c'),
+        os.path.join(_ULCNET_DIR, 'ulcnet_prepost.c'), os.path.join(_ULCNET_DIR, 'ulcnet_grid.c'),
+        os.path.join(_ULCNET_DIR, 'ulcnet_process.c'),
         audio_common_lib, '-lm', '-o', str(executable),
     ], check=True, capture_output=True)
     done = subprocess.run([str(executable), 'grid=%d,%d' % (sample_rate, n_fft)],

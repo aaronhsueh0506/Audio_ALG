@@ -8,8 +8,8 @@
  *     aec_get_residual / aec_get_linear                 // formed hop, alignment state
  *     ac_stft_push_planar(err_stft, rctx.formed_hop, err_re, err_im);
  *     ac_stft_push_planar(far_stft, ref, far_re, far_im);
- *     pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, delay, &io);
- *     if (pre == 1) ai_rc = run_accelerator(NULL, &io.inputs, &io.outputs);   // STREAM_RUN_* (stream_run.h)
+ *     pre = ulcnet_stream_pre_process_freq(stream, err_re, err_im, far_re, far_im, &delay, &io);
+ *     if (io.action == STREAM_WORK_SUBMIT) ai_rc = run_accelerator(NULL, &io.inputs, &io.outputs);   // STREAM_RUN_* (stream_run.h)
  *     ulcnet_stream_post_process_freq(stream, ai_rc, out_re, out_im);         // accepted frame, else the error
  *     ac_istft_push_planar(istft, out_re, out_im, out);                       // one hop
  *
@@ -43,8 +43,8 @@
 
 /* The shipped grids: one row per sample rate. */
 static const UlcnetGridSpec k_grids[] = {
-    { .sample_rate = 16000, .n_fft = 512,  .delay_depth = ULCNET_EXAMPLE_DELAY_FRAMES },
-    { .sample_rate = 48000, .n_fft = 1024, .delay_depth = ULCNET_EXAMPLE_DELAY_FRAMES },
+    { .sample_rate = 16000, .n_fft = 512,  .delay_depth = ULCNET_EXAMPLE_DELAY_FRAMES, .frames_per_call = 1 },
+    { .sample_rate = 48000, .n_fft = 1024, .delay_depth = ULCNET_EXAMPLE_DELAY_FRAMES, .frames_per_call = 1 },
 };
 enum { K_GRIDS = (int)(sizeof k_grids / sizeof k_grids[0]) };
 
@@ -123,8 +123,8 @@ static int parse_options(int argc, char** argv, ExampleCliDelayOptions* out, int
  * state output. When the accelerator keeps fixed-point state, load quantized zeros at start
  * and whenever UlcnetHopIO.state_generation changes. */
 static int run_accelerator(void *user,
-                           const UlcnetModelIoInputs *inputs,
-                           UlcnetModelIoOutputs *outputs) {
+                           const UlcnetPrepostInputs *inputs,
+                           UlcnetPrepostOutputs *outputs) {
     (void)user;
     (void)inputs;
     (void)outputs;
@@ -197,13 +197,13 @@ static void reset_pipeline(Aec* aec, UlcnetStream* stream, Framing* f) {
 
 /* One hop: linear AEC, then the framing of the lane's formed hop and of the raw reference, the stream
  * with the alignment events (changed = CHANGED, solid = not UNLOCKED), the model run and the synthesis.
- * A hop without a frame (the reprime hop after an alignment boundary) and a failed run pass the error
+ * A BYPASS hop (the reprime hop after an alignment boundary) and a failed run pass the error
  * spectrum through. */
 static int process_hop(Aec* aec, UlcnetStream* stream, Framing* f, const float* mic, const float* ref,
                        float* out) {
     AecResidualView rctx;
     AecLinearView lctx;
-    UlcnetStreamDelay delay;
+    UlcnetStreamEvent delay;
     UlcnetHopIO io;
     int pre, ai_rc = STREAM_RUN_NOT_STARTED;
     if (aec_process_linear(aec, mic, ref) != AEC_OK) return -1;
@@ -217,9 +217,9 @@ static int process_hop(Aec* aec, UlcnetStream* stream, Framing* f, const float* 
     delay.solid = lctx.delay_state != AEC_LINEAR_DELAY_UNLOCKED;
     (void)ac_stft_push_planar(f->err_stft, rctx.formed_hop, f->err_re, f->err_im);
     (void)ac_stft_push_planar(f->far_stft, ref, f->far_re, f->far_im);
-    pre = ulcnet_stream_pre_process_freq(stream, f->err_re, f->err_im, f->far_re, f->far_im, delay, &io);
-    if (pre < 0) return -1;
-    if (pre == 1) ai_rc = run_accelerator(NULL, &io.inputs, &io.outputs);
+    pre = ulcnet_stream_pre_process_freq(stream, f->err_re, f->err_im, f->far_re, f->far_im, &delay, &io);
+    if (pre != 1) return -1;
+    if (io.action == STREAM_WORK_SUBMIT) ai_rc = run_accelerator(NULL, &io.inputs, &io.outputs);
     if (ulcnet_stream_post_process_freq(stream, ai_rc, f->out_re, f->out_im) != 1) return -1;
     return ac_istft_push_planar(f->istft, f->out_re, f->out_im, out) == f->hop ? 0 : -1;
 }
@@ -230,7 +230,7 @@ int main(int argc, char** argv) {
     UlcnetGrid grid;
     UlcnetModelIoDescriptor model_descriptor;
     UlcnetStreamConfig stream_cfg;
-    UlcnetStreamMemReq stream_req;
+    StreamPoolDesc stream_req;
     UlcnetStream *stream = NULL;
     Framing framing;
     Aec *aec = NULL;
@@ -244,11 +244,11 @@ int main(int argc, char** argv) {
     int rc;
     rc = parse_options(argc, argv, &profile, &grid_index);
     if (rc != 0) return rc == 1 ? 0 : rc;
-    rc = ulcnet_grid_make(&grid, &k_grids[grid_index]);
+    rc = ulcnet_grid_make(&k_grids[grid_index], &grid);
     if (rc != ULCNET_GRID_OK) {
         fprintf(stderr, "mono_alignulcnet: grid refused (%d): delay depth %d, accepted range [%d, %d] "
                 "(-DULCNET_EXAMPLE_DELAY_FRAMES)\n", rc, k_grids[grid_index].delay_depth,
-                ULCNET_MODEL_IO_MIN_D, ULCNET_MODEL_IO_MAX_D);
+                ULCNET_GRID_MIN_D, ULCNET_GRID_MAX_D);
         return 1;
     }
 
@@ -281,7 +281,7 @@ int main(int argc, char** argv) {
      * layout, grid or far input, or a packet graph, before any hop runs; here it is the grid's own. */
     if (ulcnet_model_io_descriptor_default(&grid, &model_descriptor) != 0 ||
         ulcnet_model_io_descriptor_validate(&grid, &model_descriptor) != 0 ||
-        ulcnet_model_io_descriptor_frames(&model_descriptor) != 1) {
+        model_descriptor.frames_per_call != 1) {
         return 1;
     }
     printf("%s: model I/O D=%d -> model stream %zu bytes of that pool (align %u)\n",
@@ -296,7 +296,7 @@ int main(int argc, char** argv) {
     }
     aec = aec_init(pool, aec_bytes, &aec_cfg);
     /* The stream holds no recurrent state: a board's accelerator does. */
-    stream = aec ? ulcnet_stream_init_ex(&stream_cfg, (unsigned char*)pool + ALIGN16(aec_bytes), stream_bytes,
+    stream = aec ? ulcnet_stream_init(&stream_cfg, (unsigned char*)pool + ALIGN16(aec_bytes), stream_bytes,
                                          &stream_req)
                  : NULL;
     if (!stream ||

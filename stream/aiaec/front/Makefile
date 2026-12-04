@@ -1,46 +1,26 @@
-CC  ?= cc
-CXX ?= c++
-AR  ?= ar
-RANLIB ?= ranlib
-CFLAGS ?= -O2 -std=gnu99 -Wall -Wextra
-EXTRA_CFLAGS ?=
-LDFLAGS ?=
-SIMD ?= 1
-override SIMD := $(strip $(SIMD))
-BACKEND ?= ne10
-ifneq ($(BACKEND),ne10)
-$(error BACKEND must be ne10 (got '$(BACKEND)'): ne10 is the only FFT backend)
-endif
-include ../../../lib/deps.mk
-$(eval $(call CHECK_01,SIMD))
+# aiaec_front: the linear AEC and delay policy in front of the hybrid model, libaiaec_front.a. It links the AEC library
+# (sibling checkout, lib/deps.mk) and calls aiaec_*, so its tests link the three AIAEC archives too.
+STREAM_ROOT := ../..
+LIB_NAME := libaiaec_front.a
+SOURCES := aiaec_front.c
+HEADERS := aiaec_front.h aiaec_front_internal.h ../aiaec.h ../aiaec_internal.h \
+	$(STREAM_ROOT)/common/stream_mem.h $(STREAM_ROOT)/common/stream_run.h
 PROFILE ?= 1
-TOOLCHAIN_CHECK ?= 1
-DEBUG ?= 0
+STREAM_INCLUDES = -I.. -I$(STREAM_ROOT)/common -I$(STREAM_ROOT)/common/tests -I$(AEC_DIR)/include -DAEC_STAGE_TIMING=$(PROFILE)
 NO_STDIO ?= 0
-WERROR ?= 0
-ifeq ($(WERROR),1)
-override CFLAGS += -Werror
-endif
+DEBUG ?= 0
+TOOLCHAIN_CHECK ?= 1
 
-# The AEC repo is a sibling dependency (lib/deps.mk resolves AEC_DIR / COMMON_DIR); this directory
-# is the only part of stream/aiaec that links it. libaiaec.a has no AEC dependency.
-$(eval $(call RESOLVE_COMMON_LIB))
+include $(STREAM_ROOT)/common/stream.mk
 
-override CFLAGS += -ffp-contract=off -fno-math-errno -I. -I.. -I../../common \
-	-I$(AEC_DIR)/include -I$(COMMON_DIR)/include -I$(COMMON_DIR) $(EXTRA_CFLAGS)
-SIMD_CPPFLAGS :=
-ifeq ($(SIMD),0)
-SIMD_CPPFLAGS += -DSIMD_KERNELS_FORCE_SCALAR
-endif
-SIMD_CPPFLAGS += -DAEC_STAGE_TIMING=$(PROFILE)
+.PHONY: test test-front-events test-front-scene test-front-block test-front-block-48k test-front-oneshot \
+	test-front-refusal audit-libaiaec-no-aec part-libs _aec_lib
 
-# Same forwarding as pipelines/Makefile: COMMON_DIR/COMMON_LIB must reach the AEC sub-make so its
-# keyed archive path equals the one resolved here.
+# The AEC archive, built for the same target and flags (COMMON_DIR / COMMON_LIB reach its sub-make).
 AEC_FWD = BACKEND=$(BACKEND) SIMD=$(SIMD) PROFILE=$(PROFILE) WERROR=$(WERROR) CC='$(CC)' CXX='$(CXX)' \
 	EXTRA_CFLAGS='$(EXTRA_CFLAGS)' NO_STDIO=$(NO_STDIO) TOOLCHAIN_CHECK=$(TOOLCHAIN_CHECK) DEBUG=$(DEBUG) \
 	AEC_TESTING=0 COMMON_DIR=$(abspath $(COMMON_DIR)) COMMON_LIB="$(COMMON_LIB)"
 PARENT_FWD = BACKEND=$(BACKEND) SIMD=$(SIMD) $(TOOLCHAIN_FWD)
-
 ifneq ($(MAKECMDGOALS),clean)
 AEC_LIB := $(shell $(MAKE) -s --no-print-directory -C $(AEC_DIR) $(AEC_FWD) print-lib-path | tail -1)
 ifeq ($(strip $(AEC_LIB)),)
@@ -48,82 +28,43 @@ $(error AEC_LIB resolution failed (AEC_DIR=$(AEC_DIR)))
 endif
 endif
 
-BUILD_DIR := build
-override CC_TARGET_SIG := $(TARGET_ABI_SIGNATURE)
-AEC_PRODUCER_SIG := $(notdir $(patsubst %/,%,$(dir $(AEC_LIB))))
-CFG_SIG_PAYLOAD := CC_TARGET_SIG=$(CC_TARGET_SIG) CC=$(CC) AR=$(AR) CFLAGS=$(CFLAGS) LDFLAGS=$(LDFLAGS) SIMD=$(SIMD) SIMD_CPPFLAGS=$(SIMD_CPPFLAGS) BACKEND=$(BACKEND) WERROR=$(WERROR) COMMON_LIB=$(COMMON_LIB) AEC_PRODUCER_SIG=$(AEC_PRODUCER_SIG)
-CFG_SIG := $(shell printf '%s' "$(CFG_SIG_PAYLOAD)" | cksum | cut -d' ' -f1)
-OBJ_DIR := $(BUILD_DIR)/simd$(SIMD)-$(CFG_SIG)
-
-LIB := $(OBJ_DIR)/libaiaec_front.a
-FRONT_HEADERS := aiaec_front.h aiaec_front_internal.h aiaec_front_test.h ../aiaec.h ../aiaec_internal.h ../../common/stream_mem.h ../../common/stream_run.h
-
-# The front integration tests link the built archives, as a customer does: libaiaec.a and both model streams (aiaec.c
-# references both), after libaiaec_front.a, which calls aiaec_*. Resolved inside the recipes (one sub-make each:
-# build, then the path), never as a top-level shell call.
-AIAEC_CPPFLAGS := -I../deepvqe_s -I../../../lib/aiaec/deepvqe_s -I../ulcnet -I../../../lib/aiaec/ulcnet
-AIAEC_PART_DIRS := .. ../deepvqe_s ../ulcnet
-
-.PHONY: all lib print-lib-path test test-front-events test-front-scene test-front-block test-front-block-48k test-front-oneshot test-front-refusal \
-	audit-libaiaec-no-aec clean _cfg_guard _aec_lib
-
-all: lib
-lib: $(LIB)
-print-lib-path:
-	@echo "$(abspath $(LIB))"
-
 _aec_lib:
 	+$(MAKE) --no-print-directory -C $(AEC_DIR) $(AEC_FWD) lib
 
-_cfg_guard:
-	@test -n "$(CC_TARGET_SIG)" && test "$(CC_TARGET_SIG)" != unavailable || { \
-	  echo "FATAL: cannot determine compiler target." >&2; exit 1; }
-	@mkdir -p "$(OBJ_DIR)"
-	@m="$(OBJ_DIR)/config.manifest"; \
-	if [ -f "$$m" ] && [ "$$(cat "$$m")" != "$(CFG_SIG_PAYLOAD)" ]; then \
-	  echo "FATAL: configuration signature collision in $$m" >&2; exit 1; \
-	fi; \
-	printf '%s\n' "$(CFG_SIG_PAYLOAD)" > "$$m"
+# The AIAEC archives, built before a test links them: libaiaec.a and both model streams (aiaec.c references both).
+PART_DIRS := .. ../deepvqe_s ../ulcnet
+PART_LIBS = $(shell for d in $(PART_DIRS); do $(MAKE) -s --no-print-directory -C $$d $(PARENT_FWD) print-lib-path | tail -1; done)
+TEST_LIBS = "$(LIB)" $(addprefix ",$(addsuffix ",$(PART_LIBS))) "$(AEC_LIB)" "$(COMMON_LIB)"
 
-$(OBJ_DIR)/aiaec_front.o: aiaec_front.c $(FRONT_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -MMD -MP -c -o "$@" "$<"
--include $(OBJ_DIR)/aiaec_front.d
+part-libs:
+	+@for d in $(PART_DIRS); do $(MAKE) --no-print-directory -C $$d $(PARENT_FWD) lib >/dev/null || exit 1; done
 
-$(OBJ_DIR)/aiaec_front_preprocess.o: aiaec_front_preprocess.c $(FRONT_HEADERS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -MMD -MP -c -o "$@" "$<"
--include $(OBJ_DIR)/aiaec_front_preprocess.d
+TEST_DEPS := $(LIB) part-libs _aec_lib $(STREAM_ROOT)/common/tests/stream_test.h $(wildcard tests/*.h)
 
-$(LIB): $(OBJ_DIR)/aiaec_front.o $(OBJ_DIR)/aiaec_front_preprocess.o
-	rm -f "$@" && $(AR) rcs "$@" $^ && $(RANLIB) "$@"
-
-# Tests link the C++ driver: the audiolib archive carries one C++ TU. $(1) test name, $(2) extra compile flags; $(3)
-# non-empty links the AIAEC archives after the front archive.
-define BUILD_TEST
-	@set -e; libs=""; \
-	if [ -n "$(3)" ]; then for d in $(AIAEC_PART_DIRS); do \
-	  a="$$($(MAKE) -s --no-print-directory -C $$d $(PARENT_FWD) lib print-lib-path | tail -1)"; \
-	  test -f "$$a" || { echo "FAIL: $$d built no archive" >&2; exit 1; }; libs="$$libs $$a"; done; fi; \
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(2) tests/$(1).c $(LIB) $$libs "$(AEC_LIB)" "$(COMMON_LIB)" $(LDFLAGS) -lm -o "$(OBJ_DIR)/$(1)"; \
-	"$(OBJ_DIR)/$(1)"
+# $(1) test source name, $(2) extra compile flags, $(3) the binary name (default: the source name).
+define BUILD_RUN
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(2) tests/$(1).c $(TEST_LIBS) $(LDFLAGS) -lm -o "$(OBJ_DIR)/$(or $(3),$(1))"
+	"$(OBJ_DIR)/$(or $(3),$(1))"
 endef
 
-test-front-events: $(LIB) _aec_lib
-	$(call BUILD_TEST,test_front_events,,)
+test-front-events: $(TEST_DEPS) tests/test_front_events.c
+	$(call BUILD_RUN,test_front_events)
 
-test-front-scene: $(LIB) _aec_lib
-	$(call BUILD_TEST,test_front_scene,,)
+test-front-scene: $(TEST_DEPS) tests/test_front_scene.c
+	$(call BUILD_RUN,test_front_scene)
 
-test-front-block: $(LIB) _aec_lib ../aiaec.h
-	$(call BUILD_TEST,test_front_block,$(AIAEC_CPPFLAGS),aiaec)
+test-front-block: $(TEST_DEPS) tests/test_front_block.c
+	$(call BUILD_RUN,test_front_block)
 
-test-front-block-48k: $(LIB) _aec_lib ../aiaec.h
-	$(call BUILD_TEST,test_front_block_48k,$(AIAEC_CPPFLAGS) -Itests,aiaec)
+# test_front_block at 48 kHz / fft 1024 (hop 512), N = 1 and N = 2; the scene delay is the 16 kHz scene's 480 scaled to 48 kHz.
+test-front-block-48k: $(TEST_DEPS) tests/test_front_block.c
+	$(call BUILD_RUN,test_front_block,-DBLK_SR=48000 -DBLK_FFT=1024 -DBLK_PN=2 -DBLK_BLOCKS=240 -DBLK_DELAY=1440,test_front_block_48k)
 
-test-front-oneshot: $(LIB) _aec_lib ../aiaec.h
-	$(call BUILD_TEST,test_front_oneshot,$(AIAEC_CPPFLAGS),aiaec)
+test-front-oneshot: $(TEST_DEPS) tests/test_front_oneshot.c
+	$(call BUILD_RUN,test_front_oneshot)
 
-test-front-refusal: $(LIB) _aec_lib
-	$(call BUILD_TEST,test_front_refusal,,)
+test-front-refusal: $(TEST_DEPS) tests/test_front_refusal.c
+	$(call BUILD_RUN,test_front_refusal)
 
 # libaiaec.a must not contain or reference any symbol the AEC archive defines. The same check run against
 # libaiaec_front.a must find some: otherwise the gate could not fail.
@@ -146,6 +87,3 @@ audit-libaiaec-no-aec: $(LIB) _aec_lib
 	echo "audit-libaiaec-no-aec: PASS ($$lib; control: libaiaec_front.a overlaps the AEC archive on $$(echo "$$front_hits" | wc -l | tr -d ' ') symbols)"
 
 test: test-front-events test-front-scene test-front-block test-front-block-48k test-front-oneshot test-front-refusal audit-libaiaec-no-aec
-
-clean:
-	rm -rf "$(BUILD_DIR)"

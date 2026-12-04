@@ -204,7 +204,7 @@ static void mu_destroy(MonoUlcnet* p) {
 }
 
 static int mu_hop_size(const MonoUlcnet* p) {
-    return p ? ulcnet_stream_hop_size(p->rig.stream) : -1;
+    return p ? g_grid.hop : -1;
 }
 static Aec* mu_get_aec(const MonoUlcnet* p) { return p ? p->aec : NULL; }
 
@@ -242,7 +242,7 @@ static int g_mu_feed_base = 0;
 static int mu_process_begin(MonoUlcnet* p, const float* mic, const float* ref) {
     AecResidualView rv;
     AecLinearView lv;
-    UlcnetStreamDelay delay;
+    UlcnetStreamEvent delay;
     if (!p || !mic || !ref) return -1;
     if (aec_process_linear(p->aec, mic, ref) != AEC_OK) return -1;
     if (aec_process_residual(p->aec, NULL) != AEC_OK) return -1;
@@ -260,7 +260,7 @@ static int mu_process_begin(MonoUlcnet* p, const float* mic, const float* ref) {
 }
 
 /* The stream without an AEC: the error as a time-domain hop and the raw far hop. */
-static int mu_stream_begin_time(MonoUlcnet* p, const float* err_hop, const float* far_hop, UlcnetStreamDelay delay) {
+static int mu_stream_begin_time(MonoUlcnet* p, const float* err_hop, const float* far_hop, UlcnetStreamEvent delay) {
     (void)ac_stft_push_planar(p->far_stft, far_hop, p->far_re, p->far_im);
     (void)ac_stft_push_planar(p->err_stft, err_hop, p->err_re, p->err_im);
     return ulc_rig_begin(&p->rig, p->err_re, p->err_im, p->far_re, p->far_im, delay);
@@ -922,35 +922,27 @@ static void test_fail_open_and_delay_gating(void) {
  * Both construction paths are checked.
  * ========================================================================= */
 static void test_raw_descriptor_gate(void) {
-    UlcnetModelIoDescriptor raw_desc, aligned_desc, other_desc, packet_desc;
+    UlcnetModelIoDescriptor raw_desc, other_desc, packet_desc;
     const UlcnetGrid other = other_grid();
+    UlcnetGrid packet_grid = g_grid;
     MonoUlcnetMemReq req;
     void* pool = NULL;
     MonoUlcnet* p;
 
+    packet_grid.frames_per_call = 8;
     if (ulcnet_model_io_descriptor_default(&g_grid, &raw_desc) != 0 ||
-        ulcnet_model_io_descriptor_default(&g_grid, &aligned_desc) != 0 ||
         ulcnet_model_io_descriptor_default(&other, &other_desc) != 0 ||
-        ulcnet_model_io_descriptor_default_packet(&g_grid, 8, &packet_desc) != 0) {
+        ulcnet_model_io_descriptor_default(&packet_grid, &packet_desc) != 0) {
         fprintf(stderr, "FAIL: setup (descriptor_default) for the descriptor gate test\n");
         g_failures++;
         return;
     }
-    aligned_desc.far_input_mode = ULCNET_FAR_ALIGNED;
-    CHECK(raw_desc.far_input_mode == ULCNET_FAR_RAW,
-          "descriptor_default publishes the fixed raw-far contract");
 
     MonoUlcnetConfig raw_model = mu_default_config(g_grid.sample_rate);
     raw_model.model.infer = unit_mask_infer;
     raw_model.model.io_descriptor = &raw_desc;
     p = mu_create(&raw_model);
     CHECK(p != NULL, "raw descriptor is accepted");
-    mu_destroy(p);
-
-    MonoUlcnetConfig aligned_model = raw_model;
-    aligned_model.model.io_descriptor = &aligned_desc;
-    p = mu_create(&aligned_model);
-    CHECK(p == NULL, "aligned-far descriptor is rejected");
     mu_destroy(p);
 
     MonoUlcnetConfig other_model = raw_model;
@@ -973,8 +965,8 @@ static void test_raw_descriptor_gate(void) {
         g_failures++;
         return;
     }
-    CHECK(mu_init(pool, (size_t)req.bytes, &aligned_model) == NULL,
-          "mu_init rejects aligned descriptor too");
+    CHECK(mu_init(pool, (size_t)req.bytes, &other_model) == NULL,
+          "mu_init rejects another grid's descriptor too");
 
     p = mu_init(pool, (size_t)req.bytes, &raw_model);
     CHECK(p != NULL, "raw descriptor initializes in the same pool");
@@ -1468,7 +1460,7 @@ static void test_nan_guard(void) {
     CHECK(n_equal >= 10 && n_differ >= 10,
           fmt_msg("coverage: %d NaN-identity hops and %d applied hops compared", n_equal, n_differ));
     CHECK(pa->rig.refused == 16 && pa->rig.edges == 0 && pa->rig.broken == 0 &&
-          ulcnet_stream_state_generation(pa->rig.stream) == 16u,
+          ulcnet_stream_state_generation(pa->rig.stream) == 17u,
           fmt_msg("each of the 16 poisoned frames is refused and restarts the state generation once "
                   "(%ld refused, generation %u)", pa->rig.refused,
                   (unsigned)ulcnet_stream_state_generation(pa->rig.stream)));
@@ -1490,7 +1482,7 @@ static void test_nan_guard(void) {
  *    of the mask but returns rc==0. The stream pre-fills the mask staging with NaN before
  *    every run, so the unwritten bins stay non-finite and the frame takes the
  *    identity path (same mixing rule as test 8); the next fully-written frame is
- *    applied again. MUTATION: removing the pre-fill (ulcnet_model_io_views) leaves stale
+ *    applied again. MUTATION: removing the pre-fill (ulcnet_prepost_views) leaves stale
  *    finite values in the unwritten bins and this test goes red.
  * ========================================================================= */
 typedef struct {
@@ -1578,7 +1570,7 @@ static void test_partial_write_guard(void) {
     CHECK(n_equal >= 10 && n_differ >= 10,
           fmt_msg("coverage: %d partial-identity hops and %d applied hops compared", n_equal, n_differ));
     CHECK(pa->rig.refused == 16 && pa->rig.edges == 0 && pa->rig.broken == 0 &&
-          ulcnet_stream_state_generation(pa->rig.stream) == 16u,
+          ulcnet_stream_state_generation(pa->rig.stream) == 17u,
           fmt_msg("each of the 16 partly written frames is refused and restarts the state generation once "
                   "(%ld refused, generation %u)", pa->rig.refused,
                   (unsigned)ulcnet_stream_state_generation(pa->rig.stream)));
@@ -2245,7 +2237,7 @@ static int phased_twin_matches(int mode, int hops) {
     /* A refused frame and a failed run (it started) restart the state generation; an accepted one does not. */
     want_refused = mode == PH_RUN ? 0 : ran;
     ok = ok && ph->rig.refused == want_refused && ph->rig.broken == 0 && cb->rig.broken == 0 &&
-         ulcnet_stream_state_generation(ph->rig.stream) == (uint32_t)(ph->rig.edges + want_refused);
+         ulcnet_stream_state_generation(ph->rig.stream) == 1u + (uint32_t)(ph->rig.edges + want_refused);
     mu_destroy(ph);
     mu_destroy(cb);
     /* Every mode must have run frames (the hops at the boundary are reprime and run none). */
@@ -2645,7 +2637,7 @@ static void test_accumulate_acceptance(void) {
         MonoUlcnet* pp = acc_make(&st1, AEC_DELAY_MATCHED, -1);
         float err[HOP_MAX], far[HOP_MAX], out[HOP_MAX], dftout[HOP_MAX];
         float re[BINS_MAX], im[BINS_MAX], mre[BINS_MAX], mim[BINS_MAX], mask_re[BINS_MAX], mask_im[BINS_MAX];
-        UlcnetStreamDelay ev; ev.changed = 0; ev.solid = 1;
+        UlcnetStreamEvent ev; ev.changed = 0; ev.solid = 1;
         CHECK(pp && accref_init(&ref) == 0, "accumulate: setup (solid-only first hop)");
         if (pp) {
             lcg_state = 0x5EEDu;
@@ -2834,7 +2826,7 @@ static void run_grid(void) {
 
 int main(void) {
     for (size_t g = 0; g < sizeof(k_grids) / sizeof(k_grids[0]); g++) {
-        if (ulcnet_grid_make(&g_grid, &k_grids[g]) != ULCNET_GRID_OK ||
+        if (ulcnet_grid_make(&k_grids[g], &g_grid) != ULCNET_GRID_OK ||
             g_grid.hop > HOP_MAX || g_grid.n_bins > BINS_MAX) {
             fprintf(stderr, "FAIL: grid row %zu does not build or exceeds the test buffers\n", g);
             return 1;

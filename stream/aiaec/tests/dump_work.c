@@ -1,9 +1,9 @@
 /* Prints, for one {sr, fft, hop_in} of the model this binary is built for, the init result and the StreamWork
  * views of the first real pre call, one line per fact, for AIAEC/tests/test_aiaec_bind_info_pin.py to compare
- * with the ONNX export. Built by `make bind-dumpers` with
+ * with the ONNX export. Built by `make work-dumper` with
  * -DAIAEC_TEST_MODEL_ID=<id> (the model id the config carries).
  *
- *   dump_bind_info <sr> <fft> <hop_in> [family [event_hop]]
+ *   dump_work <sr> <fft> <hop_in> [family [event_hop]]
  *       family 0 PCM (default), 1 _freq; event_hop >= 0 (Align-ULCNet) marks that model hop of the block
  *       as an alignment change; all-zero input otherwise.
  *     rc <int>                          first refusal of aiaec_get_mem_size*() / aiaec_init*() / aiaec_preprocess*(),

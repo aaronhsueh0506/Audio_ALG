@@ -1,13 +1,13 @@
 /* Non-finite input to the AIAEC entries, for one model (-DAIAEC_TEST_MODEL_ID, the id its configs carry); compiled once
  * per model.
  *
- *   limit    +-FLT_MAX in every plane of the _freq family (both models), and +-2^112 (AIAEC_PCM_LIMIT_BITS) in the
+ *   limit    +-FLT_MAX in every plane of the _freq family (both models), and +-2^112 (PCM_LIMIT_BITS) in the
  *            Align-ULCNet residual and far of the PCM family, with each sign, an alternating sign, sign patterns that
  *            peak the DC, mid and Nyquist bins, and one plane at a time: the entry accepts it, every tensor handed to
  *            the accelerator is finite, and the block closed with the stand-in head (DeepVQE-S identity taps,
  *            Align-ULCNet a fixed mask) is finite. A spectrum bin therefore needs no bound beyond finite; the float
  *            PCM input of Align-ULCNet does: its own analysis overflows from 2^120 up, so a sample beyond
- *            AIAEC_PCM_LIMIT_BITS (the next float up, FLT_MAX) is refused like a NaN.
+ *            PCM_LIMIT_BITS (the next float up, FLT_MAX) is refused like a NaN.
  *   refusal  NaN, +Inf and -Inf at the first and at the last element of every input plane: the entry returns
  *            AIAEC_ERR_NONFINITE_INPUT before any state change. No block is open (postprocess is a sequence error),
  *            the generation is unchanged, and a run that was offered the bad block in between equals, bit for bit,
@@ -27,19 +27,15 @@
 
 #include "aiaec.h"
 #include "aiaec_test_fixture.h"
+#include "stream_test.h"
 
 #define MODEL_E2E (AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_E2E)
 #define MODEL_HYBRID (AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_HYBRID)
 
-#if !MODEL_E2E
-#include "ulcnet_stream.h"
-#endif
-
-static int g_fail = 0;
-#define FAIL(...) do { fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); g_fail = 1; } while (0)
-#define CHECK(cond, ...) do { if (!(cond)) FAIL(__VA_ARGS__); } while (0)
-
 typedef struct Grid { int sr, fft, n; } Grid;
+/* IEEE bits of 2^112, the largest accepted |sample| of the float PCM residual and far input. */
+#define PCM_LIMIT_BITS 0x77800000u
+
 static const Grid GRIDS[] = { { 16000, 256, 1 }, { 16000, 512, 1 }, { 16000, 512, 4 }, { 48000, 1024, 1 }, { 48000, 1024, 2 } };
 #define N_GRIDS ((int)(sizeof(GRIDS) / sizeof(GRIDS[0])))
 
@@ -68,10 +64,10 @@ static int inst_open(Inst *x, int sr, int fft, int n, int freq) {
     x->freq = freq; x->sr = sr; x->fft = fft; x->n = n; x->hop = fft / 2; x->nb = fft / 2 + 1; x->hop_in = x->hop * n;
     cfg.sr = sr; cfg.fft = fft; cfg.hop_in = x->hop_in; cfg.model_id = AIAEC_TEST_MODEL_ID;
     rc = freq ? aiaec_get_mem_size_freq(&cfg, &req) : aiaec_get_mem_size(&cfg, &req);
-    if (rc != AIAEC_OK) { FAIL("get_mem_size fft=%d n=%d rc=%d", fft, n, rc); return -1; }
+    if (rc != AIAEC_OK) { CHECK(0, "get_mem_size fft=%d n=%d rc=%d", fft, n, rc); return -1; }
     x->pool = alloc_aligned((size_t)req.bytes);
     rc = freq ? aiaec_init_freq(&cfg, x->pool, (size_t)req.bytes, &x->fc) : aiaec_init(&cfg, x->pool, (size_t)req.bytes, &x->pcm);
-    if (rc != AIAEC_OK) { FAIL("init fft=%d n=%d rc=%d", fft, n, rc); return -1; }
+    if (rc != AIAEC_OK) { CHECK(0, "init fft=%d n=%d rc=%d", fft, n, rc); return -1; }
     return 0;
 }
 
@@ -175,7 +171,7 @@ typedef enum { PAT_POS_ALL, PAT_NEG_ALL, PAT_ALT, PAT_ONE_POS, PAT_ONE_NEG, PAT_
 
 /* The largest accepted magnitude of the instance's input: FLT_MAX for spectra, 2^112 for Align-ULCNet float PCM. */
 static float limit_mag(const Inst *x) {
-    uint32_t bits = AIAEC_PCM_LIMIT_BITS;
+    uint32_t bits = PCM_LIMIT_BITS;
     float v;
     if (x->freq) return FLT_MAX;
     memcpy(&v, &bits, sizeof v);
@@ -208,7 +204,7 @@ static void fill_limit(Inst *x, Pattern pat, int only) {
     }
 }
 
-static int section_limit(void) {
+static int test_limit(void) {
     static Out out;
     int g, fam, pat, only, cases = 0, bad = 0;
     for (g = 0; g < N_GRIDS; ++g) {
@@ -227,12 +223,12 @@ static int section_limit(void) {
                     fill_limit(&x, (Pattern)pat, only);
                     rc = inst_pre(&x, &w);
                     if (rc != AIAEC_OK) {
-                        FAIL("limit fft=%d N=%d %s pat=%d plane=%d: input at the limit refused rc=%d (%s)", GRIDS[g].fft, GRIDS[g].n,
+                        CHECK(0, "limit fft=%d N=%d %s pat=%d plane=%d: input at the limit refused rc=%d (%s)", GRIDS[g].fft, GRIDS[g].n,
                              fam ? "freq" : "pcm", pat, only, rc, aiaec_status_text(rc));
                         bad = 1; inst_close(&x); continue;
                     }
                     if (!work_finite(&w)) {
-                        FAIL("limit fft=%d N=%d %s pat=%d plane=%d: a feature tensor handed to the accelerator is not finite",
+                        CHECK(0, "limit fft=%d N=%d %s pat=%d plane=%d: a feature tensor handed to the accelerator is not finite",
                              GRIDS[g].fft, GRIDS[g].n, fam ? "freq" : "pcm", pat, only);
                         bad = 1;
                     }
@@ -246,7 +242,7 @@ static int section_limit(void) {
             }
         }
     }
-    printf("section_limit: %d cases at the largest accepted magnitude (FLT_MAX spectra, 2^112 float PCM) accepted, every feature tensor finite, every block closed with the stand-in head finite\n", cases);
+    printf("test_limit: %d cases at the largest accepted magnitude (FLT_MAX spectra, 2^112 float PCM) accepted, every feature tensor finite, every block closed with the stand-in head finite\n", cases);
     return bad;
 }
 
@@ -254,7 +250,7 @@ static int section_limit(void) {
 /* ---------------------------------------------------------------------------------------------
  * overflow
  * ------------------------------------------------------------------------------------------- */
-static int section_overflow(void) {
+static int test_overflow(void) {
     static Out out, fresh_out;
     int g, bad = 0;
     for (g = 0; g < N_GRIDS; ++g) {
@@ -291,7 +287,7 @@ static int section_overflow(void) {
         inst_close(&x);
         inst_close(&y);
     }
-    printf("section_overflow: a finite mic spectrum near FLT_MAX with finite taps closes with zero spectra, one generation step, cold restart\n");
+    printf("test_overflow: a finite mic spectrum near FLT_MAX with finite taps closes with zero spectra, one generation step, cold restart\n");
     return bad;
 }
 #endif
@@ -340,7 +336,7 @@ static int run_trace(int sr, int fft, int n, int fam, int bad_plane, int idx_las
             memset(&w, 0x5a, sizeof(w));
             rc = inst_pre(&x, &w);
             if (rc != AIAEC_ERR_NONFINITE_INPUT) {
-                FAIL("%s: plane %d %s %g: preprocess rc=%d (%s), want AIAEC_ERR_NONFINITE_INPUT", label, bad_plane, idx_last ? "last" : "first",
+                CHECK(0, "%s: plane %d %s %g: preprocess rc=%d (%s), want AIAEC_ERR_NONFINITE_INPUT", label, bad_plane, idx_last ? "last" : "first",
                      (double)bad_value, rc, aiaec_status_text(rc));
                 ok = 0;
             }
@@ -350,13 +346,13 @@ static int run_trace(int sr, int fft, int n, int fam, int bad_plane, int idx_las
             if (rc != AIAEC_ERR_NONFINITE_INPUT) { inst_close(&x); return 1; }
         }
         rc = inst_pre(&x, &w);
-        if (rc != AIAEC_OK) { FAIL("%s: clean block %d refused rc=%d", label, blk, rc); inst_close(&x); return 1; }
+        if (rc != AIAEC_OK) { CHECK(0, "%s: clean block %d refused rc=%d", label, blk, rc); inst_close(&x); return 1; }
         trace_add(t, &w.action, sizeof(w.action));
         trace_add(t, &w.state_generation, sizeof(w.state_generation));
         for (i = 0; i < w.input_count; ++i) trace_add(t, w.inputs[i].data, w.inputs[i].elements * sizeof(float));
         run_accel(&w, x.n);
         rc = inst_post(&x, STREAM_RUN_OK, &out);
-        if (rc != AIAEC_OK) { FAIL("%s: postprocess block %d rc=%d", label, blk, rc); inst_close(&x); return 1; }
+        if (rc != AIAEC_OK) { CHECK(0, "%s: postprocess block %d rc=%d", label, blk, rc); inst_close(&x); return 1; }
         if (x.freq) { trace_add(t, out.re, plane_len(&x) * sizeof(float)); trace_add(t, out.im, plane_len(&x) * sizeof(float)); }
         else trace_add(t, out.pcm, (size_t)x.hop_in * sizeof(int16_t));
         {
@@ -368,7 +364,7 @@ static int run_trace(int sr, int fft, int n, int fam, int bad_plane, int idx_las
     return ok ? 0 : 1;
 }
 
-static int section_refusal(void) {
+static int test_refusal(void) {
     Trace twin, probe;
     int g, fam, pl, last, v, cases = 0, bad = 0;
 
@@ -398,7 +394,7 @@ static int section_refusal(void) {
                         snprintf(label, sizeof(label), "refusal fft=%d N=%d %s", GRIDS[g].fft, GRIDS[g].n, fam ? "freq" : "pcm");
                         if (run_trace(GRIDS[g].sr, GRIDS[g].fft, GRIDS[g].n, fam, pl, last, BAD[v], &probe, label) != 0) { bad = 1; continue; }
                         if (probe.len != twin.len || memcmp(probe.buf, twin.buf, twin.len) != 0) {
-                            FAIL("%s: plane %d %s %g: the run that was offered the bad block differs from the twin (tensors, generation or output)",
+                            CHECK(0, "%s: plane %d %s %g: the run that was offered the bad block differs from the twin (tensors, generation or output)",
                                  label, pl, last ? "last" : "first", (double)BAD[v]);
                             bad = 1;
                         }
@@ -407,14 +403,14 @@ static int section_refusal(void) {
         }
     }
     free(twin.buf); free(probe.buf);
-    printf("section_refusal: %d injections (NaN, +-Inf; Align-ULCNet PCM also the next float above the limit and FLT_MAX) refused with AIAEC_ERR_NONFINITE_INPUT, state untouched (equal to a twin that never saw them)\n", cases);
+    printf("test_refusal: %d injections (NaN, +-Inf; Align-ULCNet PCM also the next float above the limit and FLT_MAX) refused with AIAEC_ERR_NONFINITE_INPUT, state untouched (equal to a twin that never saw them)\n", cases);
     return bad;
 }
 
 /* ---------------------------------------------------------------------------------------------
  * order and an open block
  * ------------------------------------------------------------------------------------------- */
-static int section_order(void) {
+static int test_order(void) {
     static Out out;
     Inst x;
     StreamWork w;
@@ -482,24 +478,16 @@ static int section_order(void) {
     CHECK(strstr(aiaec_status_text(AIAEC_ERR_NONFINITE_INPUT), "non-finite") != NULL, "status text names the refusal");
     CHECK(AIAEC_ERR_NONFINITE_INPUT == -10, "AIAEC_ERR_NONFINITE_INPUT is %d, want -10", (int)AIAEC_ERR_NONFINITE_INPUT);
     inst_close(&x);
-    printf("section_order: kind, size and NULL gates come first; a bad input while a block is open is a sequence error\n");
+    printf("test_order: kind, size and NULL gates come first; a bad input while a block is open is a sequence error\n");
     return bad;
 }
 
 int main(void) {
-#if !MODEL_E2E
-    if (AIAEC_PCM_LIMIT_BITS != ULCNET_STREAM_PCM_LIMIT_BITS) {
-        printf("FAIL: AIAEC_PCM_LIMIT_BITS %08x != ULCNET_STREAM_PCM_LIMIT_BITS %08x\n",
-               (unsigned)AIAEC_PCM_LIMIT_BITS, (unsigned)ULCNET_STREAM_PCM_LIMIT_BITS);
-        g_fail = 1;
-    }
-#endif
-    g_fail |= section_limit();
+    g_fail += test_limit();
 #if MODEL_E2E
-    g_fail |= section_overflow();
+    g_fail += test_overflow();
 #endif
-    g_fail |= section_refusal();
-    g_fail |= section_order();
-    printf("test_aiaec_nonfinite[%s]: %s\n", MODEL_E2E ? "deepvqe_s" : "align_ulcnet", g_fail ? "FAIL" : "PASS");
-    return g_fail;
+    g_fail += test_refusal();
+    g_fail += test_order();
+    return stream_test_summary("test_aiaec_nonfinite", MODEL_E2E ? "deepvqe_s" : "align_ulcnet", NULL);
 }

@@ -20,11 +20,10 @@ Cases, all in ONE driver selected by argv[1], the grid by argv[2]
 (``grid=<sample rate>,<n_fft>``; audiolib and the model TUs are compiled once
 for the module):
 
-  equiv     the class vs analysis + model-I/O transaction + synthesis,
-            hand-composed from ONLY the model-I/O TU
-  stalepool the stale-pool gate accepts the matching MemReq and refuses every
-            mismatched one; the pool follows the grid, not D
-  lifecycle _create/_destroy against _init on a caller pool
+  equiv     the class vs analysis + front end + stand-in accelerator + back end + synthesis,
+            hand-composed from the signal math alone
+  poolsize  the pool follows the grid, not D
+  lifecycle two pool instances of one config give identical output, and an instance reruns after a reset
   reject    _get_mem_size / _init reject-first validation
   reset     _reset really clears state (re-run reproduces the first run)
   frame     the per-frame functions: pre_frame / post_frame argument refusals
@@ -32,7 +31,7 @@ for the module):
             validate_run refuses a poisoned run with one restart, post_frame
             reports a non-finite enhanced bin without touching state
   board     nothing registered (the accelerator owns the state): empty state
-            views, generation 0 at init, a refused run advances it by one
+            views, generation 1 at init, a refused run advances it by one
             and the next hop recovers, the pool fences stay intact
   registration  all four state pairs or none: every partial registration is
             refused and changes nothing, then the full one is accepted and runs
@@ -56,7 +55,7 @@ _AC_DIR = os.path.abspath(
     os.path.join(_THIS_DIR, '..', '..', '..', 'audiolib', 'common'))
 _AC_INCLUDE = os.path.join(_AC_DIR, 'include')
 
-_SOURCES = ('ulcnet_prepost.c', 'ulcnet_model_io.c')
+_SOURCES = ('ulcnet_prepost.c', 'ulcnet_model_io.c', 'ulcnet_grid.c', 'ulcnet_process.c')
 
 _GRID_16K = 'grid=16000,512'
 _GRID_48K = 'grid=48000,1024'
@@ -70,6 +69,7 @@ _DRIVER = r'''
 #include "audio_stft.h"
 #include "ulcnet_lifecycle_driver.h"
 #include "ulcnet_prepost.h"
+#include "ulcnet_process.h"
 
 #define CHECK(x) do { if (!(x)) { \
     fprintf(stderr, "CHECK failed at line %d: %s\n", __LINE__, #x); \
@@ -101,9 +101,10 @@ static UlcnetGrid grid;
 
 static UlcnetGrid grid_with_depth(int depth) {
     const UlcnetGridSpec spec = { .sample_rate = grid.sample_rate,
-                                  .n_fft = grid.n_fft, .delay_depth = depth };
+                                  .n_fft = grid.n_fft, .delay_depth = depth,
+                                  .frames_per_call = 1 };
     UlcnetGrid made;
-    if (ulcnet_grid_make(&made, &spec) != ULCNET_GRID_OK) made.n_fft = 0;
+    if (ulcnet_grid_make(&spec, &made) != ULCNET_GRID_OK) made.n_fft = 0;
     return made;
 }
 
@@ -135,18 +136,7 @@ static void host_register(Host *host, UlcnetPrepostConfig *cfg) {
     cfg->logit_history = host->logit;
     cfg->logit_history_elements = (size_t)STATE_CHANNELS * STATE_SCORE_FRAMES * D;
     cfg->h_gru = host->gru;
-    cfg->gru_hidden_elements = (size_t)STATE_GRU_ROWS * STATE_GRU_HIDDEN;
-}
-
-static void host_buffers(Host *host, UlcnetModelIoStateBuffers *buffers) {
-    buffers->key_history = host->key;
-    buffers->key_history_elements = (size_t)STATE_CHANNELS * D * FEATURE;
-    buffers->value_history = host->value;
-    buffers->value_history_elements = (size_t)STATE_CHANNELS * D * FEATURE;
-    buffers->logit_history = host->logit;
-    buffers->logit_history_elements = (size_t)STATE_CHANNELS * STATE_SCORE_FRAMES * D;
-    buffers->h_gru = host->gru;
-    buffers->gru_hidden_elements = (size_t)STATE_GRU_ROWS * STATE_GRU_HIDDEN;
+    cfg->h_gru_elements = (size_t)STATE_GRU_ROWS * STATE_GRU_HIDDEN;
 }
 
 /* The graph's window shift, performed by the stand-in accelerator: every
@@ -154,7 +144,7 @@ static void host_buffers(Host *host, UlcnetModelIoStateBuffers *buffers) {
  * output is written, and each *_out is the input's own memory. K/V windows
  * are newest-first (X = cat(new, W[0:D-1])), the logit window oldest-first
  * (X = cat(W[1:5], new)). */
-static void push_history(const UlcnetModelIoOutputs *out,
+static void push_history(const UlcnetPrepostOutputs *out,
                          const float *key_now, const float *value_now,
                          const float *logit_now, size_t ta_bins,
                          size_t depth) {
@@ -185,8 +175,8 @@ static void push_history(const UlcnetModelIoOutputs *out,
  * influence later frames. It reads every input into `acc` before it writes
  * any output, which is what an in-place runtime must do. The state views are
  * the registered buffers: an unregistered one fails the run. */
-static int fake_run(void *user, const UlcnetModelIoInputs *in,
-                    UlcnetModelIoOutputs *out) {
+static int fake_run(void *user, const UlcnetPrepostInputs *in,
+                    UlcnetPrepostOutputs *out) {
     static float key_now[STATE_CHANNELS * TA_MAX];
     static float value_now[STATE_CHANNELS * TA_MAX];
     static float logit_now[STATE_CHANNELS * D];
@@ -195,7 +185,7 @@ static int fake_run(void *user, const UlcnetModelIoInputs *in,
     (void)user;
     if (!in->key_history || !in->value_history || !in->logit_history || !in->h_gru ||
         in->key_history_elements != (size_t)STATE_CHANNELS * D * FEATURE ||
-        in->gru_hidden_elements != (size_t)STATE_GRU_ROWS * STATE_GRU_HIDDEN)
+        in->h_gru_elements != (size_t)STATE_GRU_ROWS * STATE_GRU_HIDDEN)
         return -1;
     for (i = 0; i < in->spectrum_bins_elements; ++i)
         acc += in->error_mag[i] + 0.5 * in->far_mag[i];
@@ -205,7 +195,7 @@ static int fake_run(void *user, const UlcnetModelIoInputs *in,
         acc += 1e-3 * in->value_history[i];
     for (i = 0; i < in->logit_history_elements; ++i)
         acc += 1e-3 * in->logit_history[i];
-    for (i = 0; i < in->gru_hidden_elements; ++i)
+    for (i = 0; i < in->h_gru_elements; ++i)
         acc += 1e-3 * in->h_gru[i];
     /* The graph's output is the planar complex mask: real plane, then
      * imaginary plane. */
@@ -219,7 +209,7 @@ static int fake_run(void *user, const UlcnetModelIoInputs *in,
     }
     for (i = 0; i < (size_t)STATE_CHANNELS * D; ++i)
         logit_now[i] = (float)(0.01 * sin(acc + 3.0 + (double)i));
-    for (i = 0; i < out->gru_hidden_elements; ++i) {
+    for (i = 0; i < out->h_gru_elements; ++i) {
         out->h_gru_out[i] = (float)(0.5 * ((i & 1u) ?
             cos(acc + 5.0 + (double)i) : sin(acc + 4.0 + (double)i)));
     }
@@ -256,6 +246,12 @@ static FftHandle *make_fft(int fft_size, void **mem_out) {
 
 static int identical(const float *a, const float *b, size_t count) {
     return memcmp(a, b, count * sizeof(float)) == 0;
+}
+
+static int all_finite(const float *x, size_t count) {
+    size_t i;
+    for (i = 0; i < count; ++i) if (!isfinite(x[i])) return 0;
+    return 1;
 }
 
 static float pcm_error[HOPS * HOP_MAX];
@@ -351,8 +347,8 @@ static int drive_spec(UlcnetPrepost *p, int first, int count, HopOut *out) {
     int hop, rc = 0;
     if (ul_life_init(&life, p) != 0) return -1;
     for (hop = first; hop < first + count && rc == 0; ++hop) {
-        UlcnetModelIoInputs inputs;
-        UlcnetModelIoOutputs outputs;
+        UlcnetPrepostInputs inputs;
+        UlcnetPrepostOutputs outputs;
         /* THE contract this class exists to guarantee: one spectrum in, exactly
          * one accelerator invocation, from the very first hop. */
         if (ul_life_pre(&life, specs[hop].er, specs[hop].ei, specs[hop].fr, specs[hop].fi, NULL) != 1 ||
@@ -374,20 +370,34 @@ static int outs_identical(const HopOut *a, const HopOut *b, int count) {
     return 1;
 }
 
+/* The pool of a config: its size and the alignment the library asks for (a test-side stand-in for the size query). */
+typedef struct PoolReq {
+    size_t bytes;
+    size_t alignment;
+} PoolReq;
+
+static int pool_req(const UlcnetPrepostConfig *cfg, PoolReq *req) {
+    const size_t bytes = ulcnet_prepost_get_mem_size(cfg);
+    if (bytes == 0u) return -1;
+    req->bytes = bytes;
+    req->alignment = ULCNET_PREPOST_ALIGNMENT;
+    return 0;
+}
+
 /* Class for the grid under test with a registered Host. */
 static UlcnetPrepost *class_make(Host *host, void **pool_out,
-                                 UlcnetPrepostMemReq *req_out) {
+                                 PoolReq *req_out) {
     UlcnetPrepostConfig cfg;
-    UlcnetPrepostMemReq req;
+    PoolReq req;
     void *pool;
     UlcnetPrepost *p;
     if (ulcnet_prepost_config_defaults(&cfg, &grid) != 0) return NULL;
     host_make(host);
     host_register(host, &cfg);
-    if (ulcnet_prepost_get_mem_size(&cfg, &req) != 0) return NULL;
+    if (pool_req(&cfg, &req) != 0) return NULL;
     pool = alloc_aligned(req.alignment, (size_t)req.bytes);
     if (!pool) return NULL;
-    p = ulcnet_prepost_init_ex(pool, (size_t)req.bytes, &cfg, &req);
+    p = ulcnet_prepost_init(&cfg, pool, (size_t)req.bytes);
     if (pool_out) *pool_out = pool;
     if (req_out) *req_out = req;
     return p;
@@ -403,30 +413,21 @@ static int bytes_are(const void *base, size_t count, unsigned char value) {
 /* ---- equiv: the class vs the hand-composed reference path ------------ */
 
 static int case_equiv(FftHandle *fft) {
-    UlcnetModelIoDescriptor descriptor;
-    UlcnetModelIoMemReq io_req;
-    UlcnetModelIoStateBuffers buffers;
-    UlcnetModelIoState *state;
-    void *state_mem, *pool;
+    static float error_mag[BINS_MAX], far_mag[BINS_MAX], error_cos[BINS_MAX], error_sin[BINS_MAX];
+    static float error_ri[2 * BINS_MAX], mask[2 * BINS_MAX];
+    void *pool;
     static Host host_a, host_b;
     static float hist_error[N_FFT_MAX], hist_far[N_FFT_MAX];
     Framing fa, fb;
     AcStft *centered;
-    UlcnetPrepostMemReq req;
+    PoolReq req;
     UlcnetPrepost *p;
     UlLife life;
     int hop;
 
-    /* path A -- the analysis, the model-I/O transaction and the synthesis,
-     * composed by hand from the one TU the class merely orchestrates. */
-    CHECK(ulcnet_model_io_descriptor_default(&grid, &descriptor) == 0);
-    CHECK(ulcnet_model_io_get_mem_requirements(&descriptor, &io_req) == 0);
-    state_mem = alloc_aligned(io_req.alignment, io_req.bytes);
-    CHECK(state_mem != NULL);
-    host_make(&host_a);
-    host_buffers(&host_a, &buffers);
-    state = ulcnet_model_io_init(state_mem, io_req.bytes, &descriptor, &buffers);
-    CHECK(state != NULL);
+    /* path A -- the analysis, the front end, the stand-in accelerator on the tensors it is handed, the back end and the
+     * synthesis, composed by hand from the signal math alone. */
+    memset(&host_a, 0, sizeof host_a);   /* the registered state starts zeroed, as init leaves it */
     memset(hist_error, 0, sizeof hist_error);
     memset(hist_far, 0, sizeof hist_far);
     CHECK(framing_make(&fa) && framing_make(&fb));
@@ -439,8 +440,8 @@ static int case_equiv(FftHandle *fft) {
         static float c_re[2 * BINS_MAX], c_im[2 * BINS_MAX];
         float *slot = out_a + (size_t)hop * HOP;
         int centered_frames;
-        UlcnetModelIoInputs inputs;
-        UlcnetModelIoOutputs outputs;
+        UlcnetPrepostInputs inputs;
+        UlcnetPrepostOutputs outputs;
         int wrote, bin;
         /* One frame per hop, both streams from the SAME hop index. */
         ref_roll(fft, hist_error, pcm_error + (size_t)hop * HOP,
@@ -468,12 +469,30 @@ static int case_equiv(FftHandle *fft) {
             enhanced_re[bin] = NAN;
             enhanced_im[bin] = NAN;
         }
-        CHECK(ulcnet_model_io_pre_frame(state, 0, error_re, error_im,
-                                        far_re, far_im, 0) == 0);
-        CHECK(ulcnet_model_io_views(state, &inputs, &outputs) == 0);
+        ulcnet_front_end(grid.n_bins, error_re, error_im, far_re, far_im, error_mag, far_mag, error_cos,
+                         error_sin, error_ri, mask);
+        memset(&inputs, 0, sizeof inputs);
+        memset(&outputs, 0, sizeof outputs);
+        inputs.error_mag = error_mag; inputs.far_mag = far_mag;
+        inputs.error_cos = error_cos; inputs.error_sin = error_sin;
+        inputs.spectrum_bins_elements = BINS;
+        inputs.key_history = host_a.key;
+        inputs.key_history_elements = (size_t)STATE_CHANNELS * D * FEATURE;
+        inputs.value_history = host_a.value;
+        inputs.value_history_elements = (size_t)STATE_CHANNELS * D * FEATURE;
+        inputs.logit_history = host_a.logit;
+        inputs.logit_history_elements = (size_t)STATE_CHANNELS * STATE_SCORE_FRAMES * D;
+        inputs.h_gru = host_a.gru;
+        inputs.h_gru_elements = (size_t)STATE_GRU_ROWS * STATE_GRU_HIDDEN;
+        outputs.output = mask;
+        outputs.spectrum_ri_elements = 2u * BINS;
+        outputs.key_history_out = host_a.key; outputs.key_history_elements = inputs.key_history_elements;
+        outputs.value_history_out = host_a.value; outputs.value_history_elements = inputs.value_history_elements;
+        outputs.logit_history_out = host_a.logit; outputs.logit_history_elements = inputs.logit_history_elements;
+        outputs.h_gru_out = host_a.gru; outputs.h_gru_elements = inputs.h_gru_elements;
         CHECK(fake_run(NULL, &inputs, &outputs) == 0);
-        if (ulcnet_model_io_validate_run(state) != 0 ||
-            ulcnet_model_io_post_frame(state, 0, enhanced_re, enhanced_im) != 0) {
+        ulcnet_back_end(grid.n_bins, error_ri, mask, mask + BINS, enhanced_re, enhanced_im);
+        if (!all_finite(mask, 2u * BINS) || !all_finite(enhanced_re, BINS) || !all_finite(enhanced_im, BINS)) {
             memcpy(enhanced_re, error_re, sizeof enhanced_re);
             memcpy(enhanced_im, error_im, sizeof enhanced_im);
         }
@@ -488,15 +507,15 @@ static int case_equiv(FftHandle *fft) {
     /* path B -- the class, fed the same analysed spectra */
     p = class_make(&host_b, &pool, &req);
     CHECK(p != NULL);
-    CHECK(ulcnet_prepost_descriptor(p) != NULL);
-    CHECK(ulcnet_prepost_descriptor(p)->delay_depth == D);
+    CHECK(ulcnet_prepost_grid(p) != NULL);
+    CHECK(ulcnet_prepost_grid(p)->delay_depth == D);
     CHECK(ul_life_init(&life, p) == 0);
     for (hop = 0; hop < HOPS; ++hop) {
         static float enhanced_re[BINS_MAX], enhanced_im[BINS_MAX];
         float *slot = out_b + (size_t)hop * HOP;
         int wrote;
-        UlcnetModelIoInputs inputs;
-        UlcnetModelIoOutputs outputs;
+        UlcnetPrepostInputs inputs;
+        UlcnetPrepostOutputs outputs;
         CHECK(ul_life_pre(&life, specs[hop].er, specs[hop].ei,
                           specs[hop].fr, specs[hop].fi, NULL) == 1);
         CHECK(ul_life_views(&life, &inputs, &outputs) == 0);
@@ -508,51 +527,43 @@ static int case_equiv(FftHandle *fft) {
         if (wrote == 0) memset(slot, 0, HOP * sizeof(float));
     }
 
-    printf("pool: model I/O %zu B   class %llu B (D=%d, %d bins)\n",
-           io_req.bytes, (unsigned long long)req.bytes, D, grid.n_bins);
+    printf("pool: class %llu B (D=%d, %d bins)\n", (unsigned long long)req.bytes, D, grid.n_bins);
     /* The reference is not silence -- otherwise byte-identity is vacuous. */
     CHECK(!identical(out_a, out_b + 1, HOPS * HOP - 1));
     CHECK(identical(out_a, out_b, HOPS * HOP));
 
     ul_life_free(&life);
-    ulcnet_prepost_destroy(p);
     free(pool);
-    free(state_mem);
     return 0;
 }
 
-/* ---- stale pool: the stale-pool gate --------------------------------- */
+/* ---- poolsize: the pool follows the grid, not D ----------------------- */
 
-/* A refused _init_ex returns NULL and leaves the pool and the registered buffers byte for byte unchanged. */
-static int stale_refused(void *pool, size_t bytes, const UlcnetPrepostConfig *cfg,
-                         const UlcnetPrepostMemReq *expected, const Host *live,
-                         const Host *snapshot) {
-    return ulcnet_prepost_init_ex(pool, bytes, cfg, expected) == NULL &&
-           bytes_are(pool, bytes, 0xa5u) &&
-           memcmp(live, snapshot, sizeof *live) == 0;
-}
-
-/* The pool request of a registered config on another grid. */
-static int req_for_grid(const UlcnetGridSpec *spec, Host *host,
-                        UlcnetPrepostMemReq *req) {
+/* The pool size of a registered config on another grid. */
+static int bytes_for_grid(const UlcnetGridSpec *spec, Host *host, size_t *bytes) {
     UlcnetPrepostConfig other_cfg;
+    PoolReq req;
     UlcnetGrid other;
-    if (ulcnet_grid_make(&other, spec) != ULCNET_GRID_OK ||
+    if (ulcnet_grid_make(spec, &other) != ULCNET_GRID_OK ||
         ulcnet_prepost_config_defaults(&other_cfg, &other) != 0) return -1;
     host_register(host, &other_cfg);
-    return ulcnet_prepost_get_mem_size(&other_cfg, req);
+    if (pool_req(&other_cfg, &req) != 0) return -1;
+    *bytes = (size_t)req.bytes;
+    return 0;
 }
 
-static int case_stalepool(void) {
+static int case_poolsize(void) {
     UlcnetPrepostConfig cfg, cfg_deep;
-    UlcnetPrepostMemReq req, req_deep, req_rate, req_fft;
+    PoolReq req, req_deep;
     UlcnetGrid grid_deep = grid_with_depth(2 * D);
     const UlcnetGridSpec rate_spec = { .sample_rate = 2 * grid.sample_rate,
-                                       .n_fft = grid.n_fft, .delay_depth = D };
+                                       .n_fft = grid.n_fft, .delay_depth = D, .frames_per_call = 1 };
     const UlcnetGridSpec fft_spec = { .sample_rate = grid.sample_rate,
-                                      .n_fft = 2 * grid.n_fft, .delay_depth = D };
-    static Host host, snapshot;
+                                      .n_fft = 2 * grid.n_fft, .delay_depth = D, .frames_per_call = 1 };
+    static Host host;
+    size_t bytes_rate, bytes_fft;
     void *pool;
+    UlcnetPrepost *p;
 
     CHECK(grid_deep.n_fft != 0);
     CHECK(ulcnet_prepost_config_defaults(&cfg, &grid) == 0);
@@ -560,113 +571,67 @@ static int case_stalepool(void) {
     host_make(&host);
     host_register(&host, &cfg);
     host_register(&host, &cfg_deep);
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, &req) == 0);
-    CHECK(ulcnet_prepost_get_mem_size(&cfg_deep, &req_deep) == 0);
-    CHECK(req_for_grid(&rate_spec, &host, &req_rate) == 0);
-    CHECK(req_for_grid(&fft_spec, &host, &req_fft) == 0);
+    CHECK(pool_req(&cfg, &req) == 0);
+    CHECK(pool_req(&cfg_deep, &req_deep) == 0);
+    CHECK(bytes_for_grid(&rate_spec, &host, &bytes_rate) == 0);
+    CHECK(bytes_for_grid(&fft_spec, &host, &bytes_fft) == 0);
 
-    /* The pool follows the grid, not D; D moves the stale-pool identity. */
+    /* The pool follows the grid, not D. */
     printf("pool = %llu B\n", (unsigned long long)req.bytes);
     CHECK(req_deep.bytes == req.bytes);
-    CHECK(req_deep.build_flags_hash != req.build_flags_hash);
-    /* Another sample rate keeps the size and moves the hash; another n_fft moves both. */
-    CHECK(req_rate.bytes == req.bytes && req_rate.build_flags_hash != req.build_flags_hash);
-    CHECK(req_fft.bytes != req.bytes && req_fft.build_flags_hash != req.build_flags_hash);
-    CHECK(req.descriptor_version == ULCNET_PREPOST_DESCRIPTOR_VERSION);
-    CHECK(req.layout_version == ULCNET_MODEL_IO_LAYOUT_VERSION);
-    CHECK(req.reserved0 == 0u && req.reserved1 == 0u);
+    /* Another sample rate keeps the size; another n_fft moves it. */
+    CHECK(bytes_rate == (size_t)req.bytes);
+    CHECK(bytes_fft != (size_t)req.bytes);
 
+    /* An instance in exactly that pool is zeroed. */
     pool = alloc_aligned(req.alignment, (size_t)req.bytes);
     CHECK(pool != NULL);
-
-    /* The gate must be able to PASS, or every refusal below is vacuous. */
-    CHECK(ulcnet_prepost_init_ex(pool, (size_t)req.bytes, &cfg, &req) != NULL);
-    CHECK(!bytes_are(pool, (size_t)req.bytes, 0xa5u) && host.gru[0] == 0.0f);
-    /* Poison the pool and the registered buffers: a refusal must leave both as they are. */
-    memset(pool, 0xa5, (size_t)req.bytes);
     host_make(&host);
-    snapshot = host;
-    /* ...and refuse a pool sized for another D or another grid. */
-    CHECK(stale_refused(pool, (size_t)req.bytes, &cfg, &req_deep, &host, &snapshot));
-    CHECK(stale_refused(pool, (size_t)req.bytes, &cfg, &req_rate, &host, &snapshot));
-    CHECK(stale_refused(pool, (size_t)req.bytes, &cfg, &req_fft, &host, &snapshot));
-    {
-        UlcnetPrepostMemReq stale = req;
-        ++stale.descriptor_version;
-        CHECK(stale_refused(pool, (size_t)req.bytes, &cfg, &stale, &host, &snapshot));
-        stale = req;
-        ++stale.layout_version;
-        CHECK(stale_refused(pool, (size_t)req.bytes, &cfg, &stale, &host, &snapshot));
-        stale = req;
-        ++stale.build_flags_hash;
-        CHECK(stale_refused(pool, (size_t)req.bytes, &cfg, &stale, &host, &snapshot));
-        stale = req;
-        ++stale.bytes;
-        CHECK(stale_refused(pool, (size_t)req.bytes, &cfg, &stale, &host, &snapshot));
-        stale = req;
-        stale.alignment *= 2u;
-        CHECK(stale_refused(pool, (size_t)req.bytes, &cfg, &stale, &host, &snapshot));
-        /* Unperturbed again, so the refusals above are attributable to the
-         * perturbation and not to the pool going stale on its own. */
-        CHECK(ulcnet_prepost_init_ex(pool, (size_t)req.bytes, &cfg, &req) != NULL);
-        CHECK(!bytes_are(pool, (size_t)req.bytes, 0xa5u) && host.gru[0] == 0.0f);
-    }
+    p = ulcnet_prepost_init(&cfg, pool, (size_t)req.bytes);
+    CHECK(p != NULL && host.gru[0] == 0.0f);
     free(pool);
     return 0;
 }
 
-/* ---- lifecycle: _create/_destroy against _init on a caller pool ------ */
+/* ---- lifecycle: pool instances of one config -------------------------- */
 
 static int case_lifecycle(void) {
-    UlcnetPrepostConfig cfg, bad;
-    UlcnetPrepostMemReq req;
-    UlcnetPrepost *heap, *stack;
-    static Host host_heap, host_stack;
+    UlcnetPrepostConfig cfg;
+    PoolReq req;
+    UlcnetPrepost *first, *second;
+    static Host host_first, host_second;
     void *pool;
 
     CHECK(ulcnet_prepost_config_defaults(&cfg, &grid) == 0);
-    host_make(&host_heap);
-    host_register(&host_heap, &cfg);
-    heap = ulcnet_prepost_create(&cfg);
-    CHECK(heap != NULL);
-    CHECK(ulcnet_prepost_descriptor(heap)->delay_depth == D);
-    CHECK(drive_spec(heap, 0, SHORT_HOPS, outs_a) == 0);
-
-    /* A created instance and a pool instance are the same object. */
-    host_make(&host_stack);
-    host_register(&host_stack, &cfg);
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, &req) == 0);
+    host_make(&host_first);
+    host_register(&host_first, &cfg);
+    CHECK(pool_req(&cfg, &req) == 0);
     pool = alloc_aligned(req.alignment, (size_t)req.bytes);
     CHECK(pool != NULL);
-    stack = ulcnet_prepost_init(pool, (size_t)req.bytes, &cfg);
-    CHECK(stack != NULL);
-    CHECK(drive_spec(stack, 0, SHORT_HOPS, outs_b) == 0);
+    first = ulcnet_prepost_init(&cfg, pool, (size_t)req.bytes);
+    CHECK(first != NULL);
+    CHECK(ulcnet_prepost_grid(first)->delay_depth == D);
+    CHECK(drive_spec(first, 0, SHORT_HOPS, outs_a) == 0);
+
+    /* A second instance of the same config is the same object. */
+    host_make(&host_second);
+    host_register(&host_second, &cfg);
+    second = class_make(&host_second, NULL, NULL);
+    CHECK(second != NULL);
+    CHECK(drive_spec(second, 0, SHORT_HOPS, outs_b) == 0);
     CHECK(outs_identical(outs_a, outs_b, SHORT_HOPS));
     /* ...and the output is not silence or constant. */
     CHECK(!identical(outs_a[SHORT_HOPS - 1].re, outs_a[SHORT_HOPS - 2].re, BINS));
 
-    /* _destroy frees only what _create allocated, so on a pool instance it
-     * is a genuine no-op and therefore idempotent -- the instance still
-     * runs afterwards. (Repeating it on a CREATED instance would be a
-     * use-after-free, exactly as for fft_destroy; see fft_wrapper.h.) */
-    ulcnet_prepost_destroy(stack);
-    ulcnet_prepost_destroy(stack);
-    ulcnet_prepost_reset(stack);
-    CHECK(drive_spec(stack, 0, SHORT_HOPS, outs_b) == 0);
+    /* A reset instance runs again from the start. */
+    ulcnet_prepost_reset(second);
+    CHECK(drive_spec(second, 0, SHORT_HOPS, outs_b) == 0);
     CHECK(outs_identical(outs_a, outs_b, SHORT_HOPS));
 
-    ulcnet_prepost_destroy(heap);
-    ulcnet_prepost_destroy(NULL);
     free(pool);
 
-    /* _create refuses what _get_mem_size refuses, and allocates nothing. */
-    CHECK(ulcnet_prepost_create(NULL) == NULL);
-    CHECK(ulcnet_prepost_config_defaults(&bad, &grid) == 0);
-    bad.grid.delay_depth = 0;
-    CHECK(ulcnet_prepost_create(&bad) == NULL);
-
     /* Accessors on NULL. */
-    CHECK(ulcnet_prepost_descriptor(NULL) == NULL);
+    CHECK(ulcnet_prepost_grid(NULL) == NULL);
     ulcnet_prepost_reset(NULL);
     return 0;
 }
@@ -675,7 +640,7 @@ static int case_lifecycle(void) {
 
 static int case_reject(void) {
     UlcnetPrepostConfig cfg;
-    UlcnetPrepostMemReq req, guard;
+    PoolReq req;
     UlcnetGrid bad_grid, edge;
     static Host host;
     void *pool;
@@ -684,66 +649,61 @@ static int case_reject(void) {
     CHECK(ulcnet_prepost_config_defaults(&cfg, &grid) == 0);
     host_make(&host);
     host_register(&host, &cfg);
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, &req) == 0);
+    CHECK(pool_req(&cfg, &req) == 0);
     CHECK(req.bytes > 0u);
 
-    CHECK(ulcnet_prepost_get_mem_size(NULL, &req) == -1);
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, NULL) == -1);
+    CHECK(ulcnet_prepost_get_mem_size(NULL) == 0u);
     CHECK(ulcnet_prepost_config_defaults(NULL, &grid) == -1);
     CHECK(ulcnet_prepost_config_defaults(&cfg, NULL) == -1);
     host_register(&host, &cfg);
 
-    /* An invalid grid. *req is left untouched on a refusal. */
-    memset(&guard, 0xa5, sizeof guard);
-    req = guard;
+    /* An invalid grid has no pool. */
     bad_grid = grid;
     bad_grid.n_bins += 1;
     CHECK(ulcnet_prepost_config_defaults(&cfg, &bad_grid) == -1);
     CHECK(ulcnet_prepost_config_defaults(&cfg, &grid) == 0);
     host_register(&host, &cfg);
     cfg.grid = bad_grid;
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, &req) == -1);
-    CHECK(memcmp(&req, &guard, sizeof req) == 0);
+    CHECK(ulcnet_prepost_get_mem_size(&cfg) == 0u);
     cfg.grid = grid;
 
     /* D outside [MIN_D, MAX_D]. */
     bad_grid = grid;
-    bad_grid.delay_depth = ULCNET_MODEL_IO_MIN_D - 1;
+    bad_grid.delay_depth = ULCNET_GRID_MIN_D - 1;
     cfg.grid = bad_grid;
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, &req) == -1);
-    CHECK(memcmp(&req, &guard, sizeof req) == 0);
-    bad_grid.delay_depth = ULCNET_MODEL_IO_MAX_D + 1;
+    CHECK(ulcnet_prepost_get_mem_size(&cfg) == 0u);
+    bad_grid.delay_depth = ULCNET_GRID_MAX_D + 1;
     cfg.grid = bad_grid;
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, &req) == -1);
+    CHECK(ulcnet_prepost_get_mem_size(&cfg) == 0u);
     bad_grid.delay_depth = 0;
     cfg.grid = bad_grid;
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, &req) == -1);
+    CHECK(ulcnet_prepost_get_mem_size(&cfg) == 0u);
     CHECK(ulcnet_prepost_config_defaults(&cfg, &bad_grid) == -1);
     /* Both ends of the range are accepted. */
-    edge = grid_with_depth(ULCNET_MODEL_IO_MIN_D);
+    edge = grid_with_depth(ULCNET_GRID_MIN_D);
     CHECK(edge.n_fft != 0 && ulcnet_prepost_config_defaults(&cfg, &edge) == 0);
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, &req) == 0);
-    edge = grid_with_depth(ULCNET_MODEL_IO_MAX_D);
+    CHECK(pool_req(&cfg, &req) == 0);
+    edge = grid_with_depth(ULCNET_GRID_MAX_D);
     CHECK(edge.n_fft != 0 && ulcnet_prepost_config_defaults(&cfg, &edge) == 0);
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, &req) == 0);
+    CHECK(pool_req(&cfg, &req) == 0);
 
     /* _init: NULL pool, undersized pool, misaligned pool. */
     CHECK(ulcnet_prepost_config_defaults(&cfg, &grid) == 0);
     host_register(&host, &cfg);
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, &req) == 0);
+    CHECK(pool_req(&cfg, &req) == 0);
     pool = alloc_aligned(req.alignment, (size_t)req.bytes + req.alignment);
     CHECK(pool != NULL);
-    CHECK(ulcnet_prepost_init(NULL, (size_t)req.bytes, &cfg) == NULL);
-    CHECK(ulcnet_prepost_init(pool, (size_t)req.bytes - 1u, &cfg) == NULL);
-    CHECK(ulcnet_prepost_init((unsigned char *)pool + 1,
-                              (size_t)req.bytes, &cfg) == NULL);
-    CHECK(ulcnet_prepost_init(pool, (size_t)req.bytes, &cfg) != NULL);
+    CHECK(ulcnet_prepost_init(&cfg, NULL, (size_t)req.bytes) == NULL);
+    CHECK(ulcnet_prepost_init(&cfg, pool, (size_t)req.bytes - 1u) == NULL);
+    CHECK(ulcnet_prepost_init(&cfg, (unsigned char *)pool + 1,
+                               (size_t)req.bytes) == NULL);
+    CHECK(ulcnet_prepost_init(&cfg, pool, (size_t)req.bytes) != NULL);
 
     /* The per-frame calls refuse NULL, a bad slot and an event at one frame, and change nothing. */
     {
-        UlcnetPrepost *p = ulcnet_prepost_init(pool, (size_t)req.bytes, &cfg);
-        UlcnetModelIoInputs inputs;
-        UlcnetModelIoOutputs outputs;
+        UlcnetPrepost *p = ulcnet_prepost_init(&cfg, pool, (size_t)req.bytes);
+        UlcnetPrepostInputs inputs;
+        UlcnetPrepostOutputs outputs;
         static float got_re[BINS_MAX], got_im[BINS_MAX];
         const uint32_t generation = p ? ulcnet_prepost_state_generation(p) : 0u;
         CHECK(p != NULL);
@@ -789,21 +749,21 @@ static int case_reset(void) {
     CHECK(drive_spec(p, 0, SHORT_HOPS, outs_b) == 0);
     CHECK(!outs_identical(outs_a, outs_b, SHORT_HOPS));
 
-    CHECK(ulcnet_prepost_state_generation(p) == 0u);
+    CHECK(ulcnet_prepost_state_generation(p) == 1u);
     CHECK(ulcnet_prepost_state_generation(NULL) == 0u);
     ulcnet_prepost_reset(p);
-    CHECK(ulcnet_prepost_state_generation(p) == 1u);
+    CHECK(ulcnet_prepost_state_generation(p) == 2u);
     /* One inference per spectrum, from the very first hop. */
     ulcnet_prepost_reset(p);
-    CHECK(ulcnet_prepost_state_generation(p) == 2u);
+    CHECK(ulcnet_prepost_state_generation(p) == 3u);
     CHECK(drive_spec(p, 0, SHORT_HOPS, outs_b) == 0);
     CHECK(outs_identical(outs_a, outs_b, SHORT_HOPS));
 
     /* A reset between the features and the run of one hop restarts the state; the next full hop is the first one again. */
     {
         UlLife life;
-        UlcnetModelIoInputs inputs;
-        UlcnetModelIoOutputs outputs;
+        UlcnetPrepostInputs inputs;
+        UlcnetPrepostOutputs outputs;
         CHECK(ul_life_init(&life, p) == 0);
         CHECK(ul_life_pre(&life, specs[0].er, specs[0].ei, specs[0].fr, specs[0].fi, NULL) == 1);
         CHECK(ul_life_views(&life, &inputs, &outputs) == 0);
@@ -813,7 +773,6 @@ static int case_reset(void) {
         CHECK(outs_identical(outs_a, outs_b, SHORT_HOPS));
     }
 
-    ulcnet_prepost_destroy(p);
     free(pool);
     return 0;
 }
@@ -837,8 +796,8 @@ static int case_frame(void) {
     UlcnetPrepost *p;
     void *pool;
     UlLife life;
-    UlcnetModelIoInputs inputs;
-    UlcnetModelIoOutputs outputs;
+    UlcnetPrepostInputs inputs;
+    UlcnetPrepostOutputs outputs;
     uint32_t gen;
     size_t i;
 
@@ -853,8 +812,8 @@ static int case_frame(void) {
     CHECK(fake_run(NULL, &inputs, &outputs) == 0);
     CHECK(!isnan(outputs.output[0]));
     {
-        UlcnetModelIoInputs again_in;
-        UlcnetModelIoOutputs again_out;
+        UlcnetPrepostInputs again_in;
+        UlcnetPrepostOutputs again_out;
         CHECK(ulcnet_prepost_views(p, &again_in, &again_out) == 0);
         CHECK(again_out.output == outputs.output && again_in.error_mag == inputs.error_mag &&
               again_in.key_history == inputs.key_history);
@@ -863,7 +822,7 @@ static int case_frame(void) {
 
     /* A run that left the mask unwritten is refused: state zeroed in the registered buffers, generation + 1 once. */
     gen = ulcnet_prepost_state_generation(p);
-    CHECK(ulcnet_prepost_validate_run(p) == -1);
+    CHECK(ulcnet_prepost_validate_run(p) == ULCNET_PREPOST_ERR_NONFINITE);
     CHECK(ulcnet_prepost_state_generation(p) == gen + 1u && STATE_ZERO(host));
 
     /* A finished run is accepted and writes nothing: no restart, state as the accelerator left it. */
@@ -897,94 +856,34 @@ static int case_frame(void) {
         CHECK(drive_spec(p, 6, 1, outs_a) == 0 && drive_spec(fresh, 6, 1, outs_b) == 0);
         CHECK(outs_identical(outs_a, outs_b, 1));
         CHECK(!identical(outs_a[0].re, specs[6].er, BINS));
-        ulcnet_prepost_destroy(fresh);
         free(fresh_pool);
     }
 
     ul_life_free(&life);
-    ulcnet_prepost_destroy(p);
     free(pool);
     return 0;
 }
 
-/* ---- layout: the config's model_layout_version ------------------------ */
-
-/* 0 resolves to this build's layout and an explicit match is the same pool;
- * any other value is refused before a pool is sized. */
-static int case_layout(void) {
-    UlcnetPrepostConfig cfg;
-    UlcnetPrepostMemReq base, explicit_match, other;
-    UlcnetPrepost *p;
-    static Host host;
-    void *pool;
-    uint32_t refused;
-
-    CHECK(ulcnet_prepost_config_defaults(&cfg, &grid) == 0);
-    host_make(&host);
-    host_register(&host, &cfg);
-    CHECK(cfg.model_layout_version == 0u);
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, &base) == 0);
-    CHECK(base.layout_version == ULCNET_MODEL_IO_LAYOUT_VERSION);
-
-    cfg.model_layout_version = ULCNET_MODEL_IO_LAYOUT_VERSION;
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, &explicit_match) == 0);
-    CHECK(memcmp(&base, &explicit_match, sizeof(base)) == 0);
-    pool = alloc_aligned(explicit_match.alignment, (size_t)explicit_match.bytes);
-    CHECK(pool != NULL);
-    p = ulcnet_prepost_init_ex(pool, (size_t)explicit_match.bytes, &cfg,
-                               &explicit_match);
-    CHECK(p != NULL);
-    CHECK(ulcnet_prepost_descriptor(p)->layout_version ==
-          ULCNET_MODEL_IO_LAYOUT_VERSION);
-    ulcnet_prepost_destroy(p);
-
-    /* Every retired layout (3-17) and a number that was never assigned are
-     * refused. */
-    for (refused = 3u; refused <= 19u; ++refused) {
-        if (refused == ULCNET_MODEL_IO_LAYOUT_VERSION) continue;
-        cfg.model_layout_version = refused;
-        CHECK(ulcnet_prepost_get_mem_size(&cfg, &other) != 0);
-        CHECK(ulcnet_prepost_init_ex(pool, (size_t)explicit_match.bytes, &cfg,
-                                     &explicit_match) == NULL);
-    }
-    free(pool);
-    return 0;
-}
-
-/* ---- hash: the stale-pool identity of this build ---------------------- */
-
-static int case_hash(void) {
-    UlcnetPrepostConfig cfg;
-    UlcnetPrepostMemReq req;
-    CHECK(ulcnet_prepost_config_defaults(&cfg, &grid) == 0);
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, &req) == 0);
-    /* The ABI token folded into the hash follows the C target, which a
-     * cross-built driver run under an emulator does not share with the
-     * Python host. */
-    printf("hash=%u layout=%u ptr_bytes=%zu\n", req.build_flags_hash,
-           req.layout_version, sizeof(void *));
-    return 0;
-}
 
 /* ---- board: nothing registered, the accelerator owns the state ------- */
 
 #define FENCE 64u
 
 /* The state views of a board instance are empty on both sides. */
-static int views_empty(const UlcnetModelIoInputs *in, const UlcnetModelIoOutputs *out) {
+static int views_empty(const UlcnetPrepostInputs *in, const UlcnetPrepostOutputs *out) {
     return !in->key_history && !in->value_history && !in->logit_history && !in->h_gru &&
            !in->key_history_elements && !in->value_history_elements &&
-           !in->logit_history_elements && !in->gru_hidden_elements &&
+           !in->logit_history_elements && !in->h_gru_elements &&
            !out->key_history_out && !out->value_history_out && !out->logit_history_out &&
            !out->h_gru_out && !out->key_history_elements && !out->value_history_elements &&
-           !out->logit_history_elements && !out->gru_hidden_elements;
+           !out->logit_history_elements && !out->h_gru_elements;
 }
 
 /* One hop through a head-only stand-in (the mask depends on the hop only): returns finish's
  * status, or 2 when the boundary itself is wrong. `poison` leaves one mask element NaN. */
 static int head_hop(UlLife *life, int hop, int empty, int poison) {
-    UlcnetModelIoInputs in;
-    UlcnetModelIoOutputs out;
+    UlcnetPrepostInputs in;
+    UlcnetPrepostOutputs out;
     size_t i;
     if (ul_life_pre(life, specs[hop].er, specs[hop].ei, specs[hop].fr, specs[hop].fi, NULL) != 1) return 2;
     if (ul_life_views(life, &in, &out) != 0) return 2;
@@ -1005,7 +904,7 @@ static int fences_intact(const unsigned char *raw, size_t bytes) {
 
 static int case_board(void) {
     UlcnetPrepostConfig cfg;
-    UlcnetPrepostMemReq req;
+    PoolReq req;
     UlcnetPrepost *board, *twin;
     UlLife board_life, twin_life;
     static Host host;
@@ -1015,18 +914,18 @@ static int case_board(void) {
     size_t bytes;
 
     CHECK(ulcnet_prepost_config_defaults(&cfg, &grid) == 0);   /* nothing registered */
-    CHECK(ulcnet_prepost_get_mem_size(&cfg, &req) == 0);
+    CHECK(pool_req(&cfg, &req) == 0);
     bytes = (size_t)req.bytes;
     raw = (unsigned char *)alloc_aligned(req.alignment, bytes + 2u * FENCE);
     CHECK(raw != NULL);
     memset(raw, 0xa5, bytes + 2u * FENCE);
-    board = ulcnet_prepost_init_ex(raw + FENCE, bytes, &cfg, &req);
+    board = ulcnet_prepost_init(&cfg, raw + FENCE, bytes);
     CHECK(board != NULL);
     /* The same hops through a float host with registered state: the signal path is the same. */
     twin = class_make(&host, &twin_pool, NULL);
     CHECK(twin != NULL);
-    CHECK(ulcnet_prepost_state_generation(board) == 0u);
-    CHECK(ulcnet_prepost_state_generation(twin) == 0u);
+    CHECK(ulcnet_prepost_state_generation(board) == 1u);
+    CHECK(ulcnet_prepost_state_generation(twin) == 1u);
     CHECK(ul_life_init(&board_life, board) == 0 && ul_life_init(&twin_life, twin) == 0);
 
     /* Two healthy hops. */
@@ -1038,16 +937,16 @@ static int case_board(void) {
     ul_life_out(&twin_life, ref[1].re, ref[1].im);
     CHECK(outs_identical(got, ref, 2));
     CHECK(!identical(got[0].re, got[1].re, BINS) && !identical(got[0].re, specs[0].er, BINS));
-    CHECK(ulcnet_prepost_state_generation(board) == 0u && fences_intact(raw, bytes));
+    CHECK(ulcnet_prepost_state_generation(board) == 1u && fences_intact(raw, bytes));
 
     /* A non-finite mask: refused, the generation moves by exactly one (nothing registered
      * included), the hop is the error spectrum. */
     CHECK(head_hop(&board_life, 2, 1, 1) == -1 && head_hop(&twin_life, 2, 0, 1) == -1);
-    CHECK(ulcnet_prepost_state_generation(board) == 1u);
-    CHECK(ulcnet_prepost_state_generation(twin) == 1u);
+    CHECK(ulcnet_prepost_state_generation(board) == 2u);
+    CHECK(ulcnet_prepost_state_generation(twin) == 2u);
     ul_life_out(&board_life, got[2].re, got[2].im);
     CHECK(identical(got[2].re, specs[2].er, BINS) && identical(got[2].im, specs[2].ei, BINS));
-    CHECK(ulcnet_prepost_state_generation(board) == 1u && fences_intact(raw, bytes));
+    CHECK(ulcnet_prepost_state_generation(board) == 2u && fences_intact(raw, bytes));
 
     /* The next hop recovers and matches the float host again. */
     CHECK(head_hop(&board_life, 3, 1, 0) == 0 && head_hop(&twin_life, 3, 0, 0) == 0);
@@ -1055,7 +954,7 @@ static int case_board(void) {
     ul_life_out(&twin_life, ref[3].re, ref[3].im);
     CHECK(identical(got[3].re, ref[3].re, BINS) && identical(got[3].im, ref[3].im, BINS));
     CHECK(!identical(got[3].re, specs[3].er, BINS));
-    CHECK(ulcnet_prepost_state_generation(board) == 1u && fences_intact(raw, bytes));
+    CHECK(ulcnet_prepost_state_generation(board) == 2u && fences_intact(raw, bytes));
 
     ul_life_free(&board_life);
     ul_life_free(&twin_life);
@@ -1072,17 +971,7 @@ static void pairs_of(UlcnetPrepostConfig *cfg, Pair pairs[4]) {
     pairs[0] = (Pair){ &cfg->key_history, &cfg->key_history_elements };
     pairs[1] = (Pair){ &cfg->value_history, &cfg->value_history_elements };
     pairs[2] = (Pair){ &cfg->logit_history, &cfg->logit_history_elements };
-    pairs[3] = (Pair){ &cfg->h_gru, &cfg->gru_hidden_elements };
-}
-
-static UlcnetModelIoStateBuffers buffers_of(const UlcnetPrepostConfig *cfg) {
-    const UlcnetModelIoStateBuffers buffers = {
-        .key_history = cfg->key_history, .key_history_elements = cfg->key_history_elements,
-        .value_history = cfg->value_history, .value_history_elements = cfg->value_history_elements,
-        .logit_history = cfg->logit_history, .logit_history_elements = cfg->logit_history_elements,
-        .h_gru = cfg->h_gru, .gru_hidden_elements = cfg->gru_hidden_elements,
-    };
-    return buffers;
+    pairs[3] = (Pair){ &cfg->h_gru, &cfg->h_gru_elements };
 }
 
 /* shape 0: only pair k; 1: pair k pointer without count; 2: pair k count without pointer; 3: all but pair k. */
@@ -1103,25 +992,18 @@ static void partial_registration(UlcnetPrepostConfig *cfg, int shape, int k) {
 
 /* Every entry refuses with its documented status and changes nothing. */
 static int registration_refused(const UlcnetPrepostConfig *cfg, void *pool, size_t bytes,
-                                const UlcnetPrepostMemReq *good, const Host *live,
-                                const Host *snapshot) {
-    UlcnetPrepostMemReq req, guard;
-    const UlcnetModelIoStateBuffers buffers = buffers_of(cfg);
-    memset(&guard, 0xa5, sizeof guard);
-    req = guard;
-    return ulcnet_prepost_get_mem_size(cfg, &req) == -1 &&
-           memcmp(&req, &guard, sizeof req) == 0 &&
-           ulcnet_model_io_state_buffers_validate(&buffers) == -1 &&
-           ulcnet_prepost_init(pool, bytes, cfg) == NULL &&
-           ulcnet_prepost_init_ex(pool, bytes, cfg, good) == NULL &&
-           ulcnet_prepost_create(cfg) == NULL &&
+                                const Host *live, const Host *snapshot) {
+    return ulcnet_prepost_get_mem_size(cfg) == 0u &&
+           ulcnet_registration_check(cfg->key_history, cfg->key_history_elements, cfg->value_history,
+                                     cfg->value_history_elements, cfg->logit_history, cfg->logit_history_elements,
+                                     cfg->h_gru, cfg->h_gru_elements) == -1 &&
+           ulcnet_prepost_init(cfg, pool, bytes) == NULL &&
            bytes_are(pool, bytes, 0xa5u) && memcmp(live, snapshot, sizeof *live) == 0;
 }
 
 static int case_registration(void) {
     UlcnetPrepostConfig full, none, cfg;
-    UlcnetPrepostMemReq req, req_none;
-    UlcnetModelIoStateBuffers all, empty;
+    PoolReq req, req_none;
     static Host host, snapshot;
     UlcnetPrepost *p;
     void *pool;
@@ -1132,14 +1014,14 @@ static int case_registration(void) {
     none = full;
     host_make(&host);
     host_register(&host, &full);
-    /* The two accepted extremes first: the registration is in neither the pool size nor the hash. */
-    all = buffers_of(&full);
-    empty = buffers_of(&none);
-    CHECK(ulcnet_model_io_state_buffers_validate(&all) == 0);
-    CHECK(ulcnet_model_io_state_buffers_validate(&empty) == 0);
-    CHECK(ulcnet_model_io_state_buffers_validate(NULL) == 0);
-    CHECK(ulcnet_prepost_get_mem_size(&full, &req) == 0);
-    CHECK(ulcnet_prepost_get_mem_size(&none, &req_none) == 0);
+    /* The two accepted extremes first: the registration is not in the pool size. */
+    CHECK(ulcnet_registration_check(full.key_history, full.key_history_elements, full.value_history,
+                                    full.value_history_elements, full.logit_history, full.logit_history_elements,
+                                    full.h_gru, full.h_gru_elements) == 0);
+    CHECK(ulcnet_registration_check(NULL, 0u, NULL, 0u, NULL, 0u, NULL, 0u) == 0);
+    CHECK(ulcnet_registration_check(host.key, (size_t)-1 / 2u, host.value, 1u, host.logit, 1u, host.gru, 1u) == -1);
+    CHECK(pool_req(&full, &req) == 0);
+    CHECK(pool_req(&none, &req_none) == 0);
     CHECK(memcmp(&req, &req_none, sizeof req) == 0);
     bytes = (size_t)req.bytes;
     pool = alloc_aligned(req.alignment, bytes);
@@ -1151,18 +1033,18 @@ static int case_registration(void) {
         for (k = 0; k < 4; ++k) {
             cfg = full;
             partial_registration(&cfg, shape, k);
-            CHECK(registration_refused(&cfg, pool, bytes, &req, &host, &snapshot));
+            CHECK(registration_refused(&cfg, pool, bytes, &host, &snapshot));
         }
     }
 
-    /* The full registration is accepted afterwards: buffers zeroed, generation 0, a frame runs. */
-    p = ulcnet_prepost_init_ex(pool, bytes, &full, &req);
+    /* The full registration is accepted afterwards: buffers zeroed, generation 1, a frame runs. */
+    p = ulcnet_prepost_init(&full, pool, bytes);
     CHECK(p != NULL);
     CHECK(bytes_are(host.key, full.key_history_elements * sizeof(float), 0u));
-    CHECK(bytes_are(host.gru, full.gru_hidden_elements * sizeof(float), 0u));
-    CHECK(ulcnet_prepost_state_generation(p) == 0u);
+    CHECK(bytes_are(host.gru, full.h_gru_elements * sizeof(float), 0u));
+    CHECK(ulcnet_prepost_state_generation(p) == 1u);
     CHECK(drive_spec(p, 0, 3, outs_a) == 0);
-    CHECK(!bytes_are(host.gru, full.gru_hidden_elements * sizeof(float), 0u));
+    CHECK(!bytes_are(host.gru, full.h_gru_elements * sizeof(float), 0u));
     free(pool);
     return 0;
 }
@@ -1171,11 +1053,11 @@ static int case_registration(void) {
 
 /* A refused _make returns the status and leaves the grid unchanged. */
 #define MAKE_REFUSED(status, ...) do { \
-    const UlcnetGridSpec refused_spec = { __VA_ARGS__ }; \
+    const UlcnetGridSpec refused_spec = { __VA_ARGS__, .frames_per_call = 1 }; \
     UlcnetGrid refused_out, refused_guard; \
     memset(&refused_out, 0xa5, sizeof refused_out); \
     refused_guard = refused_out; \
-    CHECK(ulcnet_grid_make(&refused_out, &refused_spec) == (status)); \
+    CHECK(ulcnet_grid_make(&refused_spec, &refused_out) == (status)); \
     CHECK(memcmp(&refused_out, &refused_guard, sizeof refused_out) == 0); \
 } while (0)
 
@@ -1193,24 +1075,24 @@ static int audiolib_builds(int n_fft) {
 
 static int case_grid(void) {
     static const int bad_fft[] = { 0, -512, 8, 513, 1000, 16384 };
-    UlcnetGridSpec spec = { .sample_rate = 16000, .n_fft = 512, .delay_depth = D };
+    UlcnetGridSpec spec = { .sample_rate = 16000, .n_fft = 512, .delay_depth = D, .frames_per_call = 1 };
     UlcnetGrid made;
     size_t i;
 
     /* Accepted, both ends of the depth range included; the derived fields are the rule. */
     CHECK(audiolib_builds(512) && audiolib_builds(1024));
-    CHECK(ulcnet_grid_make(&made, &spec) == ULCNET_GRID_OK);
+    CHECK(ulcnet_grid_make(&spec, &made) == ULCNET_GRID_OK);
     CHECK(made.sample_rate == 16000 && made.n_fft == 512 && made.hop == 256 &&
           made.n_bins == 257 && made.delay_depth == D);
     spec.n_fft = 1024;
-    spec.delay_depth = ULCNET_MODEL_IO_MIN_D;
-    CHECK(ulcnet_grid_make(&made, &spec) == ULCNET_GRID_OK);
-    CHECK(made.hop == 512 && made.n_bins == 513 && made.delay_depth == ULCNET_MODEL_IO_MIN_D);
-    spec.delay_depth = ULCNET_MODEL_IO_MAX_D;
-    CHECK(ulcnet_grid_make(&made, &spec) == ULCNET_GRID_OK);
-    CHECK(made.delay_depth == ULCNET_MODEL_IO_MAX_D);
+    spec.delay_depth = ULCNET_GRID_MIN_D;
+    CHECK(ulcnet_grid_make(&spec, &made) == ULCNET_GRID_OK);
+    CHECK(made.hop == 512 && made.n_bins == 513 && made.delay_depth == ULCNET_GRID_MIN_D);
+    spec.delay_depth = ULCNET_GRID_MAX_D;
+    CHECK(ulcnet_grid_make(&spec, &made) == ULCNET_GRID_OK);
+    CHECK(made.delay_depth == ULCNET_GRID_MAX_D);
 
-    CHECK(ulcnet_grid_make(NULL, &spec) == ULCNET_GRID_ERR_NULL);
+    CHECK(ulcnet_grid_make(&spec, NULL) == ULCNET_GRID_ERR_NULL);
     MAKE_REFUSED(ULCNET_GRID_ERR_SAMPLE_RATE, .sample_rate = 0, .n_fft = 512, .delay_depth = D);
     MAKE_REFUSED(ULCNET_GRID_ERR_SAMPLE_RATE, .sample_rate = -16000, .n_fft = 512, .delay_depth = D);
     for (i = 0; i < sizeof bad_fft / sizeof bad_fft[0]; ++i) {
@@ -1219,36 +1101,53 @@ static int case_grid(void) {
                      .delay_depth = D);
     }
     MAKE_REFUSED(ULCNET_GRID_ERR_DELAY_DEPTH, .sample_rate = 16000, .n_fft = 512,
-                 .delay_depth = ULCNET_MODEL_IO_MIN_D - 1);
+                 .delay_depth = ULCNET_GRID_MIN_D - 1);
     MAKE_REFUSED(ULCNET_GRID_ERR_DELAY_DEPTH, .sample_rate = 16000, .n_fft = 512,
-                 .delay_depth = ULCNET_MODEL_IO_MAX_D + 1);
+                 .delay_depth = ULCNET_GRID_MAX_D + 1);
     MAKE_REFUSED(ULCNET_GRID_ERR_DELAY_DEPTH, .sample_rate = 16000, .n_fft = 512, .delay_depth = 0);
-    /* The first failing check wins: sample rate, then n_fft, then the depth. */
+    /* frames_per_call: [1, ULCNET_MODEL_MAX_FRAMES_PER_CALL], checked after the depth. */
+    spec.n_fft = 512; spec.delay_depth = D;
+    spec.frames_per_call = 0;
+    CHECK(ulcnet_grid_make(&spec, &made) == ULCNET_GRID_ERR_FRAMES_PER_CALL);
+    spec.frames_per_call = ULCNET_MODEL_MAX_FRAMES_PER_CALL + 1;
+    CHECK(ulcnet_grid_make(&spec, &made) == ULCNET_GRID_ERR_FRAMES_PER_CALL);
+    spec.frames_per_call = ULCNET_MODEL_MAX_FRAMES_PER_CALL;
+    CHECK(ulcnet_grid_make(&spec, &made) == ULCNET_GRID_OK && made.frames_per_call == ULCNET_MODEL_MAX_FRAMES_PER_CALL);
+    spec.frames_per_call = 1;
+        /* The first failing check wins: sample rate, then n_fft, then the depth. */
     MAKE_REFUSED(ULCNET_GRID_ERR_SAMPLE_RATE, .sample_rate = 0, .n_fft = 0, .delay_depth = 0);
     MAKE_REFUSED(ULCNET_GRID_ERR_N_FFT, .sample_rate = 16000, .n_fft = 0, .delay_depth = 0);
     {
         UlcnetGrid untouched;
         memset(&untouched, 0xa5, sizeof untouched);
         made = untouched;
-        CHECK(ulcnet_grid_make(&made, NULL) == ULCNET_GRID_ERR_NULL);
+        CHECK(ulcnet_grid_make(NULL, &made) == ULCNET_GRID_ERR_NULL);
         CHECK(memcmp(&made, &untouched, sizeof made) == 0);
     }
 
     /* _validate: the same checks, then hop and n_bins must be what _make derives. */
     spec.n_fft = 512;
     spec.delay_depth = D;
-    CHECK(ulcnet_grid_make(&made, &spec) == ULCNET_GRID_OK);
+    CHECK(ulcnet_grid_make(&spec, &made) == ULCNET_GRID_OK);
     CHECK(ulcnet_grid_validate(&made) == ULCNET_GRID_OK);
     CHECK(ulcnet_grid_validate(NULL) == ULCNET_GRID_ERR_NULL);
     VALIDATE_AS(ULCNET_GRID_ERR_SAMPLE_RATE, sample_rate, 0);
     VALIDATE_AS(ULCNET_GRID_ERR_N_FFT, n_fft, 0);
     VALIDATE_AS(ULCNET_GRID_ERR_N_FFT, n_fft, 513);
-    VALIDATE_AS(ULCNET_GRID_ERR_DELAY_DEPTH, delay_depth, ULCNET_MODEL_IO_MIN_D - 1);
-    VALIDATE_AS(ULCNET_GRID_ERR_DELAY_DEPTH, delay_depth, ULCNET_MODEL_IO_MAX_D + 1);
+    VALIDATE_AS(ULCNET_GRID_ERR_DELAY_DEPTH, delay_depth, ULCNET_GRID_MIN_D - 1);
+    VALIDATE_AS(ULCNET_GRID_ERR_DELAY_DEPTH, delay_depth, ULCNET_GRID_MAX_D + 1);
+    VALIDATE_AS(ULCNET_GRID_ERR_FRAMES_PER_CALL, frames_per_call, 0);
+    VALIDATE_AS(ULCNET_GRID_ERR_FRAMES_PER_CALL, frames_per_call, ULCNET_MODEL_MAX_FRAMES_PER_CALL + 1);
     VALIDATE_AS(ULCNET_GRID_ERR_INCONSISTENT, hop, made.hop + 1);
     VALIDATE_AS(ULCNET_GRID_ERR_INCONSISTENT, hop, made.n_fft);
     VALIDATE_AS(ULCNET_GRID_ERR_INCONSISTENT, n_bins, made.n_bins + 1);
     VALIDATE_AS(ULCNET_GRID_ERR_INCONSISTENT, n_bins, made.n_bins - 1);
+    /* every status has a text; an unknown one too */
+    for (i = 0; i < 8u; ++i) {
+        const char *text = ulcnet_grid_status_text(-(int)i);
+        CHECK(text != NULL && text[0] != 0 && (i == 7u) == (strcmp(text, "unknown status") == 0));
+    }
+    CHECK(strcmp(ulcnet_grid_status_text(ULCNET_GRID_OK), "ok") == 0 && ulcnet_grid_status_text(5) != NULL);
     return 0;
 }
 
@@ -1264,8 +1163,8 @@ int main(int argc, char **argv) {
     }
     {
         const UlcnetGridSpec spec = { .sample_rate = sample_rate, .n_fft = n_fft,
-                                      .delay_depth = D };
-        CHECK(ulcnet_grid_make(&grid, &spec) == ULCNET_GRID_OK);
+                                      .delay_depth = D, .frames_per_call = 1 };
+        CHECK(ulcnet_grid_make(&spec, &grid) == ULCNET_GRID_OK);
     }
     CHECK(grid.n_bins <= BINS_MAX && grid.hop <= HOP_MAX && FEATURE <= TA_MAX);
     ac_window_build(window, N_FFT);
@@ -1275,13 +1174,11 @@ int main(int argc, char **argv) {
     CHECK(build_specs() == 0);
 
     if (strcmp(argv[1], "equiv") == 0)          status = case_equiv(fft);
-    else if (strcmp(argv[1], "stalepool") == 0) status = case_stalepool();
+    else if (strcmp(argv[1], "poolsize") == 0)  status = case_poolsize();
     else if (strcmp(argv[1], "lifecycle") == 0) status = case_lifecycle();
     else if (strcmp(argv[1], "reject") == 0)    status = case_reject();
     else if (strcmp(argv[1], "reset") == 0)     status = case_reset();
     else if (strcmp(argv[1], "frame") == 0)     status = case_frame();
-    else if (strcmp(argv[1], "layout") == 0)    status = case_layout();
-    else if (strcmp(argv[1], "hash") == 0)      status = case_hash();
     else if (strcmp(argv[1], "board") == 0)     status = case_board();
     else if (strcmp(argv[1], "registration") == 0) status = case_registration();
     else if (strcmp(argv[1], "grid") == 0)      status = case_grid();
@@ -1358,35 +1255,30 @@ def _run(driver, case, grid=_GRID_16K):
 
 @pytest.mark.parametrize('grid', [_GRID_16K, _GRID_48K])
 def test_class_matches_the_hand_composed_path(driver, grid):
-    """The class vs analysis + the model-I/O transaction + synthesis wired up
+    """The class vs analysis + the front end, a stand-in accelerator, the back end and synthesis wired up
     by hand, byte-identical over 400 hops, on the shipped grid and a second
     one. The same case pins the framing claim: audiolib's rolling analysis is
     the hand-written reference bit for bit, and the centered analysis's last
     frame per hop is bit-identical to the rolling frame."""
-    assert 'pool: model I/O' in _run(driver, 'equiv', grid)
+    assert 'pool: class' in _run(driver, 'equiv', grid)
 
 
-def test_stale_pool_gate_holds_and_the_pool_follows_the_grid(driver):
-    """_init_ex must refuse a pool recorded for another D, another sample rate
-    or n_fft, or a perturbed descriptor/layout/hash/size/alignment -- leaving
-    the pool and the registered buffers byte for byte unchanged -- while
-    still accepting the matching one; the pool size depends on the grid, not
-    on D."""
-    stdout = _run(driver, 'stalepool')
+def test_pool_follows_the_grid_not_d(driver):
+    """The pool size depends on the grid, not on D: another sample rate keeps
+    it, another n_fft moves it, and an instance in exactly that pool is zeroed."""
+    stdout = _run(driver, 'poolsize')
     assert 'pool =' in stdout
 
 
-def test_create_destroy_roundtrip_and_pool_init_agree(driver):
-    """Both house lifecycles: _create/_destroy on the heap and _init on a
-    caller pool produce identical output, _destroy is NULL-safe, and on a
-    pool instance it is the no-op the contract promises."""
+def test_pool_instances_agree_and_rerun_after_reset(driver):
+    """Two pool instances of one config produce identical output, an instance
+    reruns identically after a reset, and the accessors are NULL-safe."""
     _run(driver, 'lifecycle')
 
 
 def test_reject_first_validation(driver):
     """_get_mem_size / _init refuse NULLs, an inconsistent grid, a D outside
-    [MIN_D, MAX_D] and an undersized or misaligned pool, leaving *req
-    untouched; the per-frame calls refuse NULL, a bad slot and an event at one frame."""
+    [MIN_D, MAX_D] and an undersized or misaligned pool; the per-frame calls refuse NULL, a bad slot and an event at one frame."""
     _run(driver, 'reject')
 
 
@@ -1400,58 +1292,11 @@ def test_reset_clears_state(driver):
 def test_per_frame_functions_refuse_misuse_and_report_each_failure(driver):
     """pre_frame / post_frame refuse NULL, a slot outside the call and an
     event at one frame without changing anything; views is idempotent and
-    re-NaN-fills the mask; validate_run refuses an unwritten mask with the
+    re-NaN-fills the mask; validate_run refuses an unwritten mask (ERR_NONFINITE) with the
     registered state zeroed and the generation moved once; post_frame reports
     a non-finite enhanced bin (-2) and leaves state and generation alone; the
     hop after a restart equals a fresh instance's."""
     _run(driver, 'frame')
-
-
-def test_model_layout_version_field_accepts_only_the_built_layout(driver):
-    """0 means this build's layout and an explicit match is the identical
-    pool; every other number -- retired layouts, unassigned numbers -- is refused
-    before sizing and by a pool-init that is handed a stale request."""
-    _run(driver, 'layout')
-
-
-def _fnv1a(values):
-    """FNV-1a-32 over the little-endian bytes of each 32-bit value, as the
-    class's pp_build_hash folds them."""
-    h = 2166136261
-    for value in values:
-        for shift in (0, 8, 16, 24):
-            h ^= (value >> shift) & 0xff
-            h = (h * 16777619) & 0xffffffff
-    return h
-
-
-def test_pool_identity_moved_with_the_full_window_carve(driver):
-    """The stale-pool gate keys on (grid, layout, carve version, D).
-
-    The carve sets the size and meaning of the pool, so a pool requested under
-    another carve must hash differently. The hash is recomputed here from the
-    published constants and compared with what the C returns, then with what
-    other carves would have produced."""
-    out = _run(driver, 'hash')
-    c_hash = int(re.search(r'hash=(\d+)', out).group(1))
-    layout = int(re.search(r'layout=(\d+)', out).group(1))
-    assert layout == 18
-    with open(os.path.join(_ULCNET_DIR, 'ulcnet_prepost.h'),
-              encoding='utf-8') as stream:
-        carve = int(re.search(
-            r'^#define\s+ULCNET_PREPOST_CARVE_VERSION\s+(\d+)u',
-            stream.read(), re.MULTILINE).group(1))
-    assert carve == 10
-    # grid 16000 / 512, D == 8 (this driver's grid).
-    expected = _fnv1a([16000, 512, layout, carve, 8])
-    ptr_bytes = int(re.search(r'ptr_bytes=(\d+)', out).group(1))
-    if ptr_bytes == 4:
-        for byte in b'|abi:ilp32':
-            expected = ((expected ^ byte) * 16777619) & 0xffffffff
-    assert c_hash == expected
-    assert c_hash != _fnv1a([16000, 512, layout, carve - 1, 8])
-    assert c_hash != _fnv1a([16000, 512, layout, carve, 5])
-    assert c_hash != _fnv1a([48000, 1024, layout, carve, 8])
 
 
 @pytest.mark.parametrize('build', ['driver', 'driver_scalar'])
@@ -1459,7 +1304,7 @@ def test_pool_identity_moved_with_the_full_window_carve(driver):
 def test_board_form_nothing_registered_runs_and_counts_restarts(
         request, build, grid):
     """The board configuration: no state registered, the accelerator owns it.
-    The state views are empty, the generation starts at 0, a run refused on
+    The state views are empty, the generation starts at 1, a run refused on
     a non-finite mask moves it by exactly one and the hop is the identity, the
     next hop commits again and equals a float host's output, and
     the bytes around the pool are never written. Run on the NEON and the scalar
@@ -1470,7 +1315,7 @@ def test_board_form_nothing_registered_runs_and_counts_restarts(
 def test_state_registration_is_all_or_none(driver):
     """Every partial registration of the four state pairs -- one pair alone,
     all but one, a pointer without a count, a count without a pointer -- is
-    refused by _get_mem_size (req untouched), _init, _init_ex and _create, and
+    refused by _get_mem_size (no pool) and _init, and
     by the model-I/O validator, leaving the pool and the registered buffers
     byte for byte unchanged; the full registration is accepted afterwards
     and runs. Control flow only: no SIMD twin to compare."""

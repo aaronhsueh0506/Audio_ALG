@@ -11,13 +11,10 @@
 #include <string.h>
 
 #include "ulcnet_stream.h"
-#include "stream_mem.h"
-#include "stream_run.h"
 #include "audio_stft.h"
 #include "fft_wrapper.h"
-
-static int g_fail;
-#define CHECK(c, ...) do { if (!(c)) { printf("FAIL (line %d): ", __LINE__); printf(__VA_ARGS__); printf("\n"); ++g_fail; } } while (0)
+#include "s16_oracle.h"
+#include "stream_test.h"
 
 enum { NF = 8, HOPS = 64, HOP_MAX = 512, BINS_MAX = 513 };
 
@@ -58,8 +55,8 @@ static void signal_hop(int h, int hop, float *err, float *far) {
 }
 
 /* Events: changed at 0, 5, 21, 22; unlocked 28..32 so hop 33 is a solid false -> true edge; a last change at 50. */
-static UlcnetStreamDelay event_of(int h) {
-    UlcnetStreamDelay d;
+static UlcnetStreamEvent event_of(int h) {
+    UlcnetStreamEvent d;
     d.changed = (h == 0 || h == 5 || h == 21 || h == 22 || h == 50);
     d.solid = !(h >= 28 && h < 33);
     return d;
@@ -67,7 +64,7 @@ static UlcnetStreamDelay event_of(int h) {
 
 /* The edge rule, written here: hop #0 has no previous solid. */
 static int is_edge_hop(int h) {
-    const UlcnetStreamDelay d = event_of(h);
+    const UlcnetStreamEvent d = event_of(h);
     return d.changed || (h > 0 && !event_of(h - 1).solid && d.solid);
 }
 
@@ -79,13 +76,13 @@ static void *pool_of(size_t bytes) {
 
 static UlcnetStream *stream_make(const UlcnetGrid *g, int frames, int freq_only) {
     UlcnetStreamConfig cfg;
-    UlcnetStreamMemReq req;
+    StreamPoolDesc req;
     memset(&cfg, 0, sizeof cfg);
     cfg.grid = *g;
-    cfg.frames_per_call = frames;
+    cfg.grid.frames_per_call = frames;
     cfg.freq_only = freq_only;
     if (ulcnet_stream_get_mem_size(&cfg, &req) != 0) abort();
-    return ulcnet_stream_init(&cfg, pool_of((size_t)req.bytes), (size_t)req.bytes);
+    return ulcnet_stream_init(&cfg, pool_of((size_t)req.bytes), (size_t)req.bytes, &req);
 }
 
 /* The caller's own framing around the spectrum entries. */
@@ -117,7 +114,7 @@ static long long energy(const int16_t *x, int n) {
 }
 
 static void run_grid(int sample_rate, int n_fft) {
-    const UlcnetGridSpec spec = { sample_rate, n_fft, 8 };
+    const UlcnetGridSpec spec = { sample_rate, n_fft, 8, 1 };
     UlcnetGrid g;
     UlcnetStream *s_f32, *s_ref, *s_pkt;
     Framing fr;
@@ -128,7 +125,7 @@ static void run_grid(int sample_rate, int n_fft) {
     long long edge_energy = 0;
     int h, i, edges = 0, edge_hops_nonzero = 0;
 
-    if (ulcnet_grid_make(&g, &spec) != ULCNET_GRID_OK) abort();
+    if (ulcnet_grid_make(&spec, &g) != ULCNET_GRID_OK) abort();
     s_f32 = stream_make(&g, 1, 0);
     s_ref = stream_make(&g, 1, 1);
     s_pkt = stream_make(&g, NF, 0);
@@ -136,26 +133,28 @@ static void run_grid(int sample_rate, int n_fft) {
 
     for (h = 0; h < HOPS; ++h) {
         UlcnetHopIO io;
-        const UlcnetStreamDelay d = event_of(h);
+        const UlcnetStreamEvent d = event_of(h);
         int pre;
 
         edges += is_edge_hop(h);
         signal_hop(h, g.hop, err, far);
 
-        pre = ulcnet_stream_pre_process_f32(s_f32, err, far, d, &io);
-        if (pre == 1) fake_run(&f_f32, &io, 1);
-        CHECK(ulcnet_stream_post_process(s_f32, pre == 1 ? STREAM_RUN_OK : STREAM_RUN_NOT_STARTED, pcm_f32 + (size_t)h * g.hop) == 1,
+        pre = ulcnet_stream_pre_process(s_f32, err, far, &d, &io);
+        CHECK(pre == 1, "%d: f32 pre", h);
+        if (io.action == STREAM_WORK_SUBMIT) fake_run(&f_f32, &io, 1);
+        CHECK(ulcnet_stream_post_process(s_f32, io.action == STREAM_WORK_SUBMIT ? STREAM_RUN_OK : STREAM_RUN_NOT_STARTED, pcm_f32 + (size_t)h * g.hop) == 1,
               "%d: f32 post", h);
 
         /* the reference: the caller's analysis and synthesis around the spectrum entries, never restarted */
         (void)ac_stft_push_planar(fr.err, err, er, ei);
         (void)ac_stft_push_planar(fr.far, far, fr_, fi);
-        pre = ulcnet_stream_pre_process_freq(s_ref, er, ei, fr_, fi, d, &io);
-        if (pre == 1) fake_run(&f_ref, &io, 1);
-        CHECK(ulcnet_stream_post_process_freq(s_ref, pre == 1 ? STREAM_RUN_OK : STREAM_RUN_NOT_STARTED, out_re, out_im) == 1,
+        pre = ulcnet_stream_pre_process_freq(s_ref, er, ei, fr_, fi, &d, &io);
+        CHECK(pre == 1, "%d: ref pre", h);
+        if (io.action == STREAM_WORK_SUBMIT) fake_run(&f_ref, &io, 1);
+        CHECK(ulcnet_stream_post_process_freq(s_ref, io.action == STREAM_WORK_SUBMIT ? STREAM_RUN_OK : STREAM_RUN_NOT_STARTED, out_re, out_im) == 1,
               "%d: ref post", h);
         CHECK(ac_istft_push_planar(fr.istft, out_re, out_im, hop_out) == g.hop, "%d: ref istft", h);
-        for (i = 0; i < g.hop; ++i) pcm_ref[(size_t)h * g.hop + i] = stream_saturate_s16(hop_out[i]);
+        for (i = 0; i < g.hop; ++i) pcm_ref[(size_t)h * g.hop + i] = s16_oracle(hop_out[i]);
     }
     CHECK(memcmp(pcm_f32, pcm_ref, sizeof(int16_t) * (size_t)HOPS * g.hop) == 0,
           "%d Hz: the f32 entry differs from the spectrum entries around the caller's framing", sample_rate);
@@ -165,12 +164,12 @@ static void run_grid(int sample_rate, int n_fft) {
     /* the packet entry: N = 8 hops per job equal the one-hop stream */
     for (h = 0; h < HOPS; h += NF) {
         UlcnetHopIO io;
-        UlcnetStreamDelay d[NF];
+        UlcnetStreamEvent d[NF];
         for (i = 0; i < NF; ++i) {
             signal_hop(h + i, g.hop, err + (size_t)i * g.hop, far + (size_t)i * g.hop);
             d[i] = event_of(h + i);
         }
-        CHECK(ulcnet_stream_pre_process_packet_f32(s_pkt, err, far, d, &io) == 1, "%d: packet pre", h);
+        CHECK(ulcnet_stream_pre_process(s_pkt, err, far, d, &io) == 1, "%d: packet pre", h);
         fake_run(&f_pkt, &io, NF);
         CHECK(ulcnet_stream_post_process(s_pkt, STREAM_RUN_OK, pcm_pkt + (size_t)h * g.hop) == 1, "%d: packet post", h);
     }
@@ -191,9 +190,9 @@ static void run_grid(int sample_rate, int n_fft) {
     CHECK(i == edges - 1 && edges >= 6, "%d Hz: %d edge hops after hop #0 (want >= 5)", sample_rate, i);
     CHECK(edge_hops_nonzero == i && edge_energy > 1000000LL, "%d Hz: %d of %d event hops carry signal (energy %lld)", sample_rate,
           edge_hops_nonzero, i, edge_energy);
-    CHECK(ulcnet_stream_state_generation(s_f32) == (uint32_t)edges && ulcnet_stream_state_generation(s_pkt) == 0u,
-          "%d Hz: generation f32 %u (want %d, one per event), packet %u (want 0: the graph restarts the model)", sample_rate,
-          ulcnet_stream_state_generation(s_f32), edges, ulcnet_stream_state_generation(s_pkt));
+    CHECK(ulcnet_stream_state_generation(s_f32) == 1u + (unsigned int)edges && ulcnet_stream_state_generation(s_pkt) == 1u,
+          "%d Hz: generation f32 %u (want %d: init + one per event), packet %u (want 1: the graph restarts the model)", sample_rate,
+          ulcnet_stream_state_generation(s_f32), 1 + edges, ulcnet_stream_state_generation(s_pkt));
     printf("  %d Hz / fft %d: %d hops, %d events (every one after hop #0 carries signal, energy %lld), f32 == spectrum entries + framing, N = 8 == N = 1\n",
            sample_rate, n_fft, HOPS, edges, edge_energy);
 }
@@ -201,7 +200,5 @@ static void run_grid(int sample_rate, int n_fft) {
 int main(void) {
     run_grid(16000, 256);
     run_grid(48000, 1024);
-    if (g_fail) { printf("test_ulcnet_pcm_events: %d failure(s)\n", g_fail); return 1; }
-    printf("test_ulcnet_pcm_events: ALL PASS\n");
-    return 0;
+    return stream_test_summary("pcm_events", NULL, NULL);
 }

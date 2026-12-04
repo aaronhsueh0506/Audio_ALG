@@ -171,8 +171,8 @@ static int ul4_last_delay(const Ul4* p, AecDelayState* out) {
     return 0;
 }
 
-static UlcnetStreamDelay delay_events(const AecDelayState* d) {
-    UlcnetStreamDelay e;
+static UlcnetStreamEvent delay_events(const AecDelayState* d) {
+    UlcnetStreamEvent e;
     e.changed = d->changed;
     e.solid = d->solid;
     return e;
@@ -339,8 +339,7 @@ static int test_identity_e2e(void) {
     p = ul4_create(&cfg);
     CHECK(p != NULL, "create ULCNet 4ch pipeline");
     hop = ul4_hop_size(p);
-    CHECK(hop == HOP && ulcnet_stream_hop_size(p->rig.stream) == hop,
-          "hop matches the stream's grid");
+    CHECK(hop == HOP, "hop matches the stream's grid");
     CHECK(ul4_fft_size(p) == g_grid.n_fft &&
           ul4_n_freqs(p) == BINS &&
           ul4_sample_rate(p) == g_grid.sample_rate,
@@ -1542,7 +1541,7 @@ static int test_nan_guard(void) {
           "NaN-guard: reprime frames accounted for in whole generations");
     /* A poisoned hop that is also a reprime hop has no frame to refuse. */
     CHECK(refused_expected >= 10 && pa->rig.refused == refused_expected && pa->rig.broken == 0 &&
-          ulcnet_stream_state_generation(pa->rig.stream) == (uint32_t)(pa->rig.refused + pa->rig.edges),
+          ulcnet_stream_state_generation(pa->rig.stream) == 1u + (uint32_t)(pa->rig.refused + pa->rig.edges),
           "NaN-guard: every poisoned frame is refused and restarts the state generation once");
 
     ul4_destroy(pa);
@@ -1556,10 +1555,10 @@ static int test_nan_guard(void) {
 
 /* 8. Full-write contract: infer() writes only the FIRST 100 bins (0.5x) on scheduled hops
  *    of the mask but returns rc==0. The stream pre-fills the mask staging with NaN before
- *    every run (ulcnet_model_io_views()), so the unwritten bins stay
+ *    every run (ulcnet_prepost_views()), so the unwritten bins stay
  *    NaN and the finite guard discards the frame: bit-identical to the NULL-model pipeline
  *    under the mixing rule of test 7, and the next fully-written frame is applied again.
- *    MUTATION: removing the NaN pre-fill in ulcnet_model_io_views() leaves stale finite
+ *    MUTATION: removing the NaN pre-fill in ulcnet_prepost_views() leaves stale finite
  *    values in bins 100..256 and the bit-identical check goes red. */
 
 typedef struct PartialModel {
@@ -1690,7 +1689,7 @@ static int test_partial_write_guard(void) {
     CHECK(n_reprime % REPRIME_FRAMES == 0,
           "partial-write: reprime frames accounted for in whole generations");
     CHECK(refused_expected >= 10 && pa->rig.refused == refused_expected && pa->rig.broken == 0 &&
-          ulcnet_stream_state_generation(pa->rig.stream) == (uint32_t)(pa->rig.refused + pa->rig.edges),
+          ulcnet_stream_state_generation(pa->rig.stream) == 1u + (uint32_t)(pa->rig.refused + pa->rig.edges),
           "partial-write: every partly written frame is refused and restarts the state generation once");
 
     ul4_destroy(pa);
@@ -2128,26 +2127,23 @@ static int test_reprime_behavior(void) {
 /* ============================================================================
  * 11. Graph descriptor gate: the composition checks the descriptor published beside the
  * graph against its grid before any hop runs, as main.c does with the model's metadata
- * (ulcnet_model_io_descriptor_validate(), one frame per call). The aligned enumerator is
- * used only for negative tests; there is no runtime far-mode setter.
+ * (ulcnet_model_io_descriptor_validate(), one frame per call).
  * ========================================================================== */
 static int test_raw_descriptor_gate(void) {
     ArrayTestUnitConfig cfg = ulcnet_example_unit_config();
     const UlcnetGrid og = other_grid();
     Ul4* p;
     CountingModel m;
-    UlcnetModelIoDescriptor raw_desc, aligned_desc, other_desc, packet_desc;
+    UlcnetGrid packet_grid = g_grid;
+    UlcnetModelIoDescriptor raw_desc, other_desc, packet_desc;
     UlcTestModel raw_model, bad_model;
     float mics[AEC_ARRAY_MICS * HOP_MAX] = {0}, far[HOP_MAX] = {0}, out[HOP_MAX];
 
+    packet_grid.frames_per_call = 8;
     CHECK(ulcnet_model_io_descriptor_default(&g_grid, &raw_desc) == 0 &&
-          ulcnet_model_io_descriptor_default(&g_grid, &aligned_desc) == 0 &&
           ulcnet_model_io_descriptor_default(&og, &other_desc) == 0 &&
-          ulcnet_model_io_descriptor_default_packet(&g_grid, 8, &packet_desc) == 0,
+          ulcnet_model_io_descriptor_default(&packet_grid, &packet_desc) == 0,
           "build model-I/O descriptors");
-    aligned_desc.far_input_mode = ULCNET_FAR_ALIGNED;
-    CHECK(raw_desc.far_input_mode == ULCNET_FAR_RAW,
-          "descriptor_default publishes fixed raw far");
 
     memset(&m, 0, sizeof(m));
     m.scale = 0.5f;
@@ -2167,9 +2163,6 @@ static int test_raw_descriptor_gate(void) {
     bad_model = raw_model;
     bad_model.user = NULL;
     bad_model.infer = unit_mask_infer;
-    bad_model.io_descriptor = &aligned_desc;
-    CHECK(ul4_set_model(p, &bad_model) != 0,
-          "aligned descriptor is rejected");
     bad_model.io_descriptor = &other_desc;
     CHECK(ul4_set_model(p, &bad_model) != 0,
           "a descriptor of the other grid is rejected");
@@ -2177,13 +2170,13 @@ static int test_raw_descriptor_gate(void) {
     CHECK(ul4_set_model(p, &bad_model) != 0,
           "a packet descriptor (N = 8) is rejected by the one-hop composition");
     {   /* one field off the grid's own descriptor at a time */
-        static const int packet_counts[] = { 2, ULCNET_MODEL_IO_MAX_FRAMES_PER_CALL };
+        static const int packet_counts[] = { 2, ULCNET_MODEL_MAX_FRAMES_PER_CALL };
         UlcnetModelIoDescriptor one;
         size_t c;
-        one = raw_desc; one.delay_depth = ULCNET_MODEL_IO_MIN_D - 1;
+        one = raw_desc; one.delay_depth = ULCNET_GRID_MIN_D - 1;
         bad_model.io_descriptor = &one;
         CHECK(ul4_set_model(p, &bad_model) != 0, "a descriptor with D below the range is rejected");
-        one = raw_desc; one.delay_depth = ULCNET_MODEL_IO_MAX_D + 1;
+        one = raw_desc; one.delay_depth = ULCNET_GRID_MAX_D + 1;
         CHECK(ul4_set_model(p, &bad_model) != 0, "a descriptor with D above the range is rejected");
         one = raw_desc; one.sample_rate = og.sample_rate;
         CHECK(ul4_set_model(p, &bad_model) != 0, "a descriptor with another sample rate is rejected");
@@ -2194,10 +2187,11 @@ static int test_raw_descriptor_gate(void) {
         one = raw_desc; one.spectrum_bins += 1;
         CHECK(ul4_set_model(p, &bad_model) != 0, "a descriptor with another bin count is rejected");
         for (c = 0; c < sizeof packet_counts / sizeof packet_counts[0]; ++c) {
-            CHECK(ulcnet_model_io_descriptor_default_packet(&g_grid, packet_counts[c], &one) == 0 &&
+            packet_grid.frames_per_call = packet_counts[c];
+            CHECK(ulcnet_model_io_descriptor_default(&packet_grid, &one) == 0 &&
                   one.layout_version == ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION &&
-                  ulcnet_model_io_descriptor_validate(&g_grid, &one) == 0 &&
-                  ulcnet_model_io_descriptor_frames(&one) == packet_counts[c],
+                  ulcnet_model_io_descriptor_validate(&packet_grid, &one) == 0 &&
+                  one.frames_per_call == packet_counts[c],
                   "a packet descriptor of the grid builds and validates with its frame count");
             CHECK(ul4_set_model(p, &bad_model) != 0,
                   "a packet descriptor (N = 2, the maximum) is rejected by the one-hop composition");
@@ -2302,7 +2296,7 @@ static int phased_twin_matches(int mode, int frames) {
     /* A refused frame and a failed run (it started) restart the state generation; an accepted one does not. */
     want_refused = mode == PH_RUN ? 0 : ran;
     ok = ok && ph->rig.refused == want_refused && ph->rig.broken == 0 &&
-         ulcnet_stream_state_generation(ph->rig.stream) == (uint32_t)(ph->rig.edges + want_refused);
+         ulcnet_stream_state_generation(ph->rig.stream) == 1u + (uint32_t)(ph->rig.edges + want_refused);
     free(mics); free(far); free(far_hist); free(a); free(b);
     ul4_destroy(ph);
     ul4_destroy(cb);
@@ -2673,8 +2667,8 @@ typedef struct CxScn {
     int fail_from, fail_to;    /* model reports failure on [from, to) */
 } CxScn;
 
-static UlcnetStreamDelay cx_event(const CxScn* sc, int h) {
-    UlcnetStreamDelay d;
+static UlcnetStreamEvent cx_event(const CxScn* sc, int h) {
+    UlcnetStreamEvent d;
     d.changed = h == sc->changed_at;
     d.solid = !(sc->solid_off_at >= 0 && h >= sc->solid_off_at && h < sc->solid_back_at);
     return d;
@@ -2993,7 +2987,7 @@ static int run_all_tests(void) {
 
 int main(void) {
     for (size_t g = 0; g < sizeof(k_grids) / sizeof(k_grids[0]); ++g) {
-        if (ulcnet_grid_make(&g_grid, &k_grids[g]) != ULCNET_GRID_OK ||
+        if (ulcnet_grid_make(&k_grids[g], &g_grid) != ULCNET_GRID_OK ||
             g_grid.hop > HOP_MAX || g_grid.n_bins > BINS_MAX) {
             fprintf(stderr, "FAIL: grid row %zu does not build or exceeds the test buffers\n", g);
             return 1;

@@ -5,10 +5,10 @@ the recurrent state belongs to the accelerator and is not part of them (the grap
 compares those views with a fresh export of the same configuration. Every converted graph follows one order: inputs
 are the signal inputs, then the state inputs; outputs are the head outputs, then the state outputs; state k is input
 signal_in + k <-> output head_out + k. The ONNX names are read on the exporter side only, to prove the exporter
-follows that order (Align-ULCNet at N > 1 has frame_reset as the last signal input). The graph rows (stream/aiaec/graph_io_{deepvqes,alignulcnet}.h) are pinned below by the same exports.
+follows that order (Align-ULCNet at N > 1 has frame_reset as the last signal input). The graph rows (stream/aiaec/graph_io_{deepvqe,ulcnet}.h) are pinned below by the same exports.
 
-A tiny C dumper (stream/aiaec/tests/dump_bind_info.c, built once per product by
-``make -C stream/aiaec bind-dumpers``) prints the init status and the StreamWork of the first real pre call for each family
+A tiny C dumper (stream/aiaec/tests/dump_work.c, built once per product by
+``make -C stream/aiaec work-dumper``) prints the init status and the StreamWork of the first real pre call for each family
 (PCM, spectrum -> spectrum). Random-weight graphs are exported at DeepVQE-S 16k/256 N=1, 16k/512 N=1 and N=4
 and 48k/1024 N=1 and N=2, and Align-ULCNet 16k/256 N=1, 16k/512 N=1 and N=4 (packet graph, layout 19) and
 48k/1024 N=1 and N=2. Every model is built with the [model] values of the model's config for its grid (config_16k_256.ini,
@@ -91,7 +91,7 @@ def dumpers():
         return {'deepvqe_s': deepvqe_s, 'align_ulcnet': align_ulcnet}
     if shutil.which('make') is None or shutil.which('cc') is None:
         pytest.skip('no make / C compiler available')
-    out = subprocess.run(['make', '-s', '-C', str(STREAM_AIAEC), 'bind-dumpers'],
+    out = subprocess.run(['make', '-s', '-C', str(STREAM_AIAEC), 'work-dumper'],
                          check=True, capture_output=True, text=True)
     paths = out.stdout.strip().splitlines()[-2:]
     assert all(os.path.isfile(p) for p in paths), paths
@@ -292,7 +292,7 @@ def test_a_spectrum_family_refuses_what_the_pcm_family_refuses(dumpers):
             assert run_dumper(dumpers[model_name], 16000, 256, 1024, family)['rc'] == -11     # N=8: no graph
 
 
-# ---- the graph rows (graph_io_deepvqes.h, graph_io_alignulcnet.h) against the same exports ----
+# ---- the graph rows (graph_io_deepvqe.h, graph_io_ulcnet.h) against the same exports ----
 
 # State inputs in graph order, spelled out here from the exporters, never from the headers
 DEEPVQE_S_STATES = ['state_align_key_ring', 'state_align_value_ring', 'state_align_score_history',
