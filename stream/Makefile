@@ -74,13 +74,13 @@ lib: | _cfg_guard
 # Every member force-loaded into one program with audiolib (a duplicate symbol fails the link), and the same set as a
 # shared object (SHARED_PROBE: always on Darwin, with PIC=1 on an ELF host).
 test-link: lib
-	$(CC) $(CFLAGS) $(TEST_ROOTS) tests/test_ai_audio.c $(WHOLE_ARCHIVE) "$(COMMON_LIB)" -lm -o "$(OBJ_DIR)/test_ai_audio"
+	$(CC) $(CFLAGS) $(TEST_CPPFLAGS) $(TEST_ROOTS) tests/test_ai_audio.c $(WHOLE_ARCHIVE) "$(COMMON_LIB)" -lm -o "$(OBJ_DIR)/test_ai_audio"
 	@if [ "$(SHARED_PROBE)" = 1 ]; then \
 	  $(CC) -shared $(WHOLE_ARCHIVE) "$(COMMON_LIB)" -lm -o "$(SHARED_OUT)" && echo "test-link: PASS (whole archive and shared object link)"; \
 	else echo "test-link: PASS (whole archive links; the shared-object probe needs PIC=1 on this host)"; fi
 
 # Every model id of both headers through get_mem_size, get_graph_info, init, one block and postprocess in both
-# families; NONE and an unknown id refused; the shared status codes equal.
+# families; id 0 and an unknown id refused; the shared status codes equal.
 test-models: test-link
 	"$(OBJ_DIR)/test_ai_audio"
 

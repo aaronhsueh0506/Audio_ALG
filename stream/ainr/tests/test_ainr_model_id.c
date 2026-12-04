@@ -140,7 +140,7 @@ static void test_status_table(void)
 {
     static const struct { int code; const char *text; } T[] = {
         { AINR_OK, "ok" }, { AINR_ERR_NULL, "NULL argument" },
-        { AINR_ERR_MODEL_ID, "model id is NONE or not a model of this library" },
+        { AINR_ERR_MODEL_ID, "model id is 0 or not a model of this library" },
         { AINR_ERR_GRID, "no grid of the model at (sr, fft)" },
         { AINR_ERR_IN_HOP, "hop_in is not a positive multiple of the model hop" },
         { AINR_ERR_FRAMES_PER_CALL, "frames per call beyond the model's maximum" },

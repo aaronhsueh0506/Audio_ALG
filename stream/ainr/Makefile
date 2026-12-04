@@ -92,7 +92,7 @@ work-dumper: tests/dump_work.c $(TEST_DEPS) | _cfg_guard
 # graph-io-dumper: tests/dump_graph_io.c prints the rows of graph_io_dfn2.h and the tables' layout constants; the Python
 # pin AINR/tests/test_dfn2_port_order.py compares them with a fresh export. Prints the binary path.
 $(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_dfn2.h $(STREAM_COMMON)/graph_io.h $(STREAM_COMMON)/stream_run.h | _cfg_guard
-	$(CC) $(CFLAGS) tests/dump_graph_io.c -lm -o "$@"
+	$(CC) $(CFLAGS) $(TEST_CPPFLAGS) tests/dump_graph_io.c -lm -o "$@"
 
 graph-io-dumper: $(OBJ_DIR)/dump_graph_io
 	@echo "$(abspath $(OBJ_DIR))/dump_graph_io"

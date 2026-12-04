@@ -214,7 +214,7 @@ _CONTROL_SEMANTICS = {
 }
 # The graph's `mic`/`far` inputs are the host-compressed [1,2,1,F] planar
 # spectra (see host_signal_inputs). DEEPVQE_MODEL_IO_LAYOUT_VERSION in
-# deepvqe_prepost.h carries the same number. Versions 1-3 are RETIRED.
+# lib/aiaec/deepvqe_s/deepvqe_model_io.h carries the same number. Versions 1-3 are RETIRED.
 DEEPVQE_C_LAYOUT_VERSION = 4
 # The host compresses the inputs with this exponent (C:
 # DEEPVQE_COMPRESSION_EXP); a checkpoint trained with another is refused.

@@ -12,8 +12,8 @@
 # its own name.
 # Provides: the configuration of stream_config.mk (CC CXX AR CFLAGS LDFLAGS, SIMD BACKEND WERROR EXTRA_CFLAGS handling,
 # COMMON_LIB, SIMD_CPPFLAGS, BUILD_DIR OBJ_DIR), STREAM_COMMON and STREAM_COMMON_HEADERS, COMMON_HEADERS, LIB LIB_OBJECTS,
-# the object rule, the test recipes RUN_PER_MODEL, PRINT_PER_MODEL and BUILD_RUN, SUB_LIB, and the targets all lib
-# print-lib-path print-sources audit-no-stdio clean (clean:: also takes extra recipes) _cfg_guard.
+# the object rule, the test recipes RUN_PER_MODEL, PRINT_PER_MODEL and BUILD_RUN (each adds TEST_CPPFLAGS), SUB_LIB, and the
+# targets all lib print-lib-path print-sources audit-no-stdio clean (clean:: also takes extra recipes) _cfg_guard.
 
 ifeq ($(strip $(STREAM_ROOT)),)
 $(error STREAM_ROOT must be set before including stream.mk)
@@ -86,7 +86,7 @@ endef
 define RUN_PER_MODEL
 	@set -e; for spec in $(MODELS); do \
 	  tag=$${spec%%=*}; id=$${spec#*=}; \
-	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(2) -D$(MODEL_DEFINE)=$$id tests/$(1).c $(3) $(TEST_LIBS) $(LDFLAGS) -lm \
+	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(TEST_CPPFLAGS) $(2) -D$(MODEL_DEFINE)=$$id tests/$(1).c $(3) $(TEST_LIBS) $(LDFLAGS) -lm \
 	    -o "$(OBJ_DIR)/$(1)_$$tag"; \
 	  $(call RUN_BINARY,$(OBJ_DIR)/$(1)_$$tag,$(4)) \
 	done
@@ -97,7 +97,7 @@ endef
 define PRINT_PER_MODEL
 	@set -e; for spec in $(MODELS); do \
 	  tag=$${spec%%=*}; id=$${spec#*=}; \
-	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) -D$(MODEL_DEFINE)=$$id tests/$(1).c $(TEST_LIBS) $(LDFLAGS) -lm \
+	  $(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(TEST_CPPFLAGS) -D$(MODEL_DEFINE)=$$id tests/$(1).c $(TEST_LIBS) $(LDFLAGS) -lm \
 	    -o "$(OBJ_DIR)/$(1)_$$tag"; \
 	  echo "$(abspath $(OBJ_DIR))/$(1)_$$tag"; \
 	done
@@ -107,7 +107,7 @@ endef
 #   $(call BUILD_RUN,<tests/NAME.c without .c>,<extra cflags>,<binary name, default NAME>,<extra run arguments>)
 # The binary runs bare, then once more per word of the extra run arguments.
 define BUILD_RUN
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(2) tests/$(1).c $(TEST_LIBS) $(LDFLAGS) -lm -o "$(OBJ_DIR)/$(or $(3),$(1))"
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(TEST_CPPFLAGS) $(2) tests/$(1).c $(TEST_LIBS) $(LDFLAGS) -lm -o "$(OBJ_DIR)/$(or $(3),$(1))"
 	@set -e; $(call RUN_BINARY,$(OBJ_DIR)/$(or $(3),$(1)),$(4))
 endef
 

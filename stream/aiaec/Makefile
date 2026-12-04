@@ -76,7 +76,7 @@ test: test-model-id test-graph-io test-block test-batching test-freq test-nonfin
 # graph-io-dumper: tests/dump_graph_io.c prints the rows of both graph tables with the libraries' layout versions;
 # AIAEC/tests/test_aiaec_bind_info_pin.py compares them with a fresh export. Prints the binary path.
 $(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_deepvqe.h graph_io_ulcnet.h $(STREAM_COMMON)/graph_io.h | _cfg_guard
-	$(CC) $(CFLAGS) tests/dump_graph_io.c -lm -o "$@"
+	$(CC) $(CFLAGS) $(TEST_CPPFLAGS) tests/dump_graph_io.c -lm -o "$@"
 
 graph-io-dumper: $(OBJ_DIR)/dump_graph_io
 	@echo "$(abspath $(OBJ_DIR))/dump_graph_io"
@@ -89,7 +89,7 @@ work-dumper: $(TEST_DEPS) tests/dump_work.c | _cfg_guard
 # packet-driver: tests/packet_driver.c (the hybrid model's _freq family behind a binary stdin/stdout protocol, N chosen
 # per request); prints the binary path for AIAEC/tests/test_aiaec_packet_ort.py.
 packet-driver: $(TEST_DEPS) tests/packet_driver.c | _cfg_guard
-	@$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) tests/packet_driver.c $(TEST_LIBS) $(LDFLAGS) -lm -o "$(OBJ_DIR)/packet_driver"
+	@$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(TEST_CPPFLAGS) tests/packet_driver.c $(TEST_LIBS) $(LDFLAGS) -lm -o "$(OBJ_DIR)/packet_driver"
 	@echo "$(abspath $(OBJ_DIR))/packet_driver"
 
 clean::

@@ -1,8 +1,6 @@
 /* stream_run.h: constants, struct layout and constness of the run contract (no model tables, no SDK). Built as C99
  * -Wpedantic; stream_run.h comes first and twice, so it includes what it needs and its guard holds. */
 
-#define _POSIX_C_SOURCE 200112L   /* posix_memalign of stream_test.h under -std=c99 */
-
 #include "stream_run.h"
 #include "stream_run.h"
 

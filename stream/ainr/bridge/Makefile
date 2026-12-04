@@ -11,7 +11,7 @@ TEST_BIN := $(OBJ_DIR)/test_ainr_bridge
 .PHONY: test
 
 $(TEST_BIN): tests/test_ainr_bridge.c $(TEST_DEPS) | _cfg_guard
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) tests/test_ainr_bridge.c $(TEST_LIBS) $(LDFLAGS) -lm -o "$@"
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(TEST_CPPFLAGS) tests/test_ainr_bridge.c $(TEST_LIBS) $(LDFLAGS) -lm -o "$@"
 
 test: $(TEST_BIN)
 	"$(TEST_BIN)"

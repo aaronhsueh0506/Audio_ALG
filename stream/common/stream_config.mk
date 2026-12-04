@@ -5,7 +5,8 @@
 # and may set CFLAGS ?= (a default of its own), EXTRA_CFLAGS, SIMD, BACKEND, WERROR and BUILD_DIR before the include. This
 # file defines no target and includes only lib/deps.mk.
 # Provides: CC CXX AR CFLAGS LDFLAGS EXTRA_CFLAGS defaults, the SIMD / BACKEND / WERROR checks, COMMON_DIR and COMMON_LIB,
-# SIMD_CPPFLAGS, CC_TARGET_SIG, CFG_SIG_PAYLOAD, CFG_SIG, BUILD_DIR and OBJ_DIR (BUILD_DIR/simd<SIMD>-<CFG_SIG>).
+# SIMD_CPPFLAGS, TEST_CPPFLAGS, CC_TARGET_SIG, CFG_SIG_PAYLOAD, CFG_SIG, BUILD_DIR and OBJ_DIR
+# (BUILD_DIR/simd<SIMD>-<CFG_SIG>).
 
 CC ?= cc
 CXX ?= c++
@@ -29,6 +30,9 @@ SIMD_CPPFLAGS :=
 ifeq ($(SIMD),0)
 SIMD_CPPFLAGS += -DSIMD_KERNELS_FORCE_SCALAR
 endif
+
+# Test and tool programs only, never a library object: the test helpers call posix_memalign, which -std=c11 hides on glibc.
+TEST_CPPFLAGS := -D_POSIX_C_SOURCE=200112L
 
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
 ifeq ($(WERROR),1)

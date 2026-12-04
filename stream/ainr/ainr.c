@@ -366,7 +366,7 @@ const char *ainr_status_text(int code)
     switch (code) {
     case AINR_OK: return "ok";
     case AINR_ERR_NULL: return "NULL argument";
-    case AINR_ERR_MODEL_ID: return "model id is NONE or not a model of this library";
+    case AINR_ERR_MODEL_ID: return "model id is 0 or not a model of this library";
     case AINR_ERR_GRID: return "no grid of the model at (sr, fft)";
     case AINR_ERR_IN_HOP: return "hop_in is not a positive multiple of the model hop";
     case AINR_ERR_FRAMES_PER_CALL: return "frames per call beyond the model's maximum";

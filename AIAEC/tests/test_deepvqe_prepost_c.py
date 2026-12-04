@@ -1046,7 +1046,7 @@ static int case_skip(void) {
     CHECK(dvl_post_process_freq(inst.p, got_re, got_im) == 0);
     /* FAIL CLOSED: silence, NOT the microphone passed through. Passing the
      * raw microphone would emit the full uncancelled echo -- see
-     * dvl_frame_bypass() in deepvqe_prepost.h. */
+     * dvl_frame_bypass() in deepvqe_lifecycle_driver.h. */
     CHECK(all_zero(got_re, BINS));
     CHECK(all_zero(got_im, BINS));
     CHECK(!identical(got_re, f2_re, BINS));

@@ -1,8 +1,7 @@
 /* The one archive serves every model, built with the two customer headers only. Each model id of both products runs
  * get_mem_size -> get_graph_info -> init -> blocks until the first job -> postprocess, in the PCM and the _freq family;
- * NONE and an unknown id are refused; the shared status codes have one value and one text. */
+ * id 0 and an unknown id are refused; the shared status codes have one value and one text. */
 
-#define _POSIX_C_SOURCE 200112L   /* posix_memalign under -std=c99 */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

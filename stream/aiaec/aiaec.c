@@ -519,7 +519,7 @@ const char *aiaec_status_text(int code)
     switch (code) {
     case AIAEC_OK: return "ok";
     case AIAEC_ERR_NULL: return "NULL argument";
-    case AIAEC_ERR_MODEL_ID: return "model id is NONE or not a model of this library";
+    case AIAEC_ERR_MODEL_ID: return "model id is 0 or not a model of this library";
     case AIAEC_ERR_GRID: return "no grid of the model at (sr, fft)";
     case AIAEC_ERR_IN_HOP: return "hop_in is not a positive multiple of the model hop";
     case AIAEC_ERR_FRAMES_PER_CALL: return "frames per call beyond the model's maximum";

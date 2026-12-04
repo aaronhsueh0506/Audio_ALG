@@ -422,12 +422,11 @@ def test_gtcrn_host_boundary_matches_python(c_prepost):
                                rtol=3e-5, atol=3e-6)
 
 
-def test_dfn2_process_compiles_alone_without_the_class_symbols(tmp_path):
-    """dfn2_process.c is the parity unit and must stay linkable on its own:
-    the accelerator callback boundary (DFN2Model) lives
-    in dfn2_prepost, and a future move of it into dfn2_process.h would drag
-    dfn2_model_io/dfn2_prepost into this build. The object's undefined
-    symbols must not name either sibling."""
+def test_dfn2_process_depends_only_on_the_grid_among_the_dfn2_units(tmp_path):
+    """dfn2_process.c is the parity unit. The accelerator callback boundary
+    (DFN2Model) lives in dfn2_prepost, so the object's undefined symbols that
+    belong to DFN2 are dfn2_grid_* alone (dfn2_grid_validate): no dfn2_prepost,
+    no dfn2_model_io. libc, libm and audiolib symbols are not checked."""
     cc = shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')
     if cc is None or shutil.which('nm') is None:
         pytest.skip('C build tools are unavailable')
@@ -437,11 +436,12 @@ def test_dfn2_process_compiles_alone_without_the_class_symbols(tmp_path):
          '-I', str(DFN2_C_DIR), '-I', str(AC / 'include'), '-I', str(AC), str(DFN2_C_DIR / 'dfn2_process.c'),
          '-o', str(obj)],
         check=True, capture_output=True)
-    undefined = subprocess.run(['nm', '-u', str(obj)], check=True,
-                               capture_output=True, text=True).stdout
-    assert 'dfn2_prepost' not in undefined
-    assert 'dfn2_model_io' not in undefined
-    assert 'DFN2Model' not in undefined
+    nm = subprocess.run(['nm', '-u', str(obj)], check=True,
+                        capture_output=True, text=True).stdout
+    names = [line.split()[-1].lstrip('_') for line in nm.splitlines() if line.strip()]
+    dfn2 = sorted(n for n in names if n.lower().startswith('dfn2'))
+    assert dfn2, nm
+    assert all(n.startswith('dfn2_grid_') for n in dfn2), dfn2
 
 
 # ---- PCM start: the framing scale is the application's ----------------------
