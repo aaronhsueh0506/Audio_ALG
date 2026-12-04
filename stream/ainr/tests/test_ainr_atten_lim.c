@@ -11,8 +11,6 @@
 #include "ainr.h"
 #include "ainr_test_fixture.h"
 
-#define FAIL(...) do { fprintf(stderr, "%s: ", label); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); return 1; } while (0)
-
 /* Energy of `blocks` PCM blocks through a fully suppressing mask (every head zero). */
 static double run_energy(AinrCtx *ctx, int hop_in, int blocks) {
     int16_t *in = (int16_t *)calloc((size_t)hop_in, sizeof(int16_t));
@@ -42,7 +40,7 @@ static AinrCtx *make_pcm(const AinrConfig *cfg, const ErbTables *erb) {
     return ctx;
 }
 
-static int run_case(int sr, int fft, int n_erb, int n, const char *label) {
+static int test_atten_lim(int sr, int fft, int n_erb, int n, const char *label) {
     AinrConfig cfg = {0};
     StreamMemReq req;
     AinrCtx *ctx;
@@ -58,45 +56,45 @@ static int run_case(int sr, int fft, int n_erb, int n, const char *label) {
     memset(&cfg, 0, sizeof(cfg));
     cfg.sr = sr; cfg.fft = fft; cfg.hop_in = n * (fft / 2); cfg.model_id = AINR_TEST_MODEL_ID;
 
-    /* Behaviour: default (catalog, disabled) vs 20 dB, same input; the value survives a reset. */
+    /* Behaviour: default (disabled) vs 20 dB, same input; the value survives a reset. */
     ctx = make_pcm(&cfg, &erb);
-    if (!ctx) FAIL("init failed");
+    REQUIRE(ctx, "%s: init failed", label);
     e_off = run_energy(ctx, cfg.hop_in, blocks);
     ainr_reset(ctx);
-    if (ainr_set_atten_lim(ctx, 20.0f) != AINR_OK) FAIL("set 20 dB refused");
+    REQUIRE(ainr_set_atten_lim(ctx, 20.0f) == AINR_OK, "%s: set 20 dB refused", label);
     e_lim = run_energy(ctx, cfg.hop_in, blocks);
     ainr_reset(ctx);
     e_lim2 = run_energy(ctx, cfg.hop_in, blocks);
-    if (!(e_lim > 4.0 * e_off + 1.0)) FAIL("20 dB limit left %.3g vs %.3g with it disabled", e_lim, e_off);
-    if (e_lim2 != e_lim) FAIL("value lost across reset: %.6g vs %.6g", e_lim2, e_lim);
+    REQUIRE(e_lim > 4.0 * e_off + 1.0, "%s: 20 dB limit left %.3g vs %.3g with it disabled", label, e_lim, e_off);
+    REQUIRE(e_lim2 == e_lim, "%s: value lost across reset: %.6g vs %.6g", label, e_lim2, e_lim);
     ainr_reset(ctx);
-    if (ainr_set_atten_lim(ctx, 0.0f) != AINR_OK) FAIL("set 0 dB refused");
-    if (run_energy(ctx, cfg.hop_in, blocks) != e_off) FAIL("0 dB does not restore the disabled output");
+    REQUIRE(ainr_set_atten_lim(ctx, 0.0f) == AINR_OK, "%s: set 0 dB refused", label);
+    REQUIRE(run_energy(ctx, cfg.hop_in, blocks) == e_off, "%s: 0 dB does not restore the disabled output", label);
 
     /* Refusals: NaN/Inf, a block open, NULL. A refused call changes nothing. */
-    if (ainr_set_atten_lim(ctx, NAN) != AINR_ERR_NONFINITE_INPUT) FAIL("NaN not refused");
-    if (ainr_set_atten_lim(ctx, INFINITY) != AINR_ERR_NONFINITE_INPUT) FAIL("Inf not refused");
-    if (ainr_set_atten_lim(NULL, 6.0f) != AINR_ERR_NULL) FAIL("NULL ctx not refused");
+    REQUIRE(ainr_set_atten_lim(ctx, NAN) == AINR_ERR_NONFINITE_INPUT, "%s: NaN not refused", label);
+    REQUIRE(ainr_set_atten_lim(ctx, INFINITY) == AINR_ERR_NONFINITE_INPUT, "%s: Inf not refused", label);
+    REQUIRE(ainr_set_atten_lim(NULL, 6.0f) == AINR_ERR_NULL, "%s: NULL ctx not refused", label);
     buf = (int16_t *)calloc((size_t)cfg.hop_in, sizeof(int16_t));
-    if (ainr_preprocess(ctx, buf, &io) != AINR_OK) FAIL("pre failed");
-    if (ainr_set_atten_lim(ctx, 6.0f) != AINR_ERR_SEQUENCE) FAIL("open block not refused");
-    if (ainr_postprocess(ctx, -1, buf) != AINR_OK) FAIL("post failed");
-    if (ainr_set_atten_lim(ctx, 6.0f) != AINR_OK) FAIL("set after post refused");
+    REQUIRE(ainr_preprocess(ctx, buf, &io) == AINR_OK, "%s: pre failed", label);
+    REQUIRE(ainr_set_atten_lim(ctx, 6.0f) == AINR_ERR_SEQUENCE, "%s: open block not refused", label);
+    REQUIRE(ainr_postprocess(ctx, -1, buf) == AINR_OK, "%s: post failed", label);
+    REQUIRE(ainr_set_atten_lim(ctx, 6.0f) == AINR_OK, "%s: set after post refused", label);
     free(buf);
 
     /* Same refusals on the _freq family. */
-    if (ainr_get_mem_size_freq(&cfg, &req) != AINR_OK) FAIL("freq size");
+    REQUIRE(ainr_get_mem_size_freq(&cfg, &req) == AINR_OK, "%s: freq size", label);
     fq = NULL;
     if (ainr_init_freq_t(&cfg, &erb, alloc_aligned((size_t)req.bytes, req.alignment), (size_t)req.bytes, &fq) != AINR_OK) fq = NULL;
-    if (!fq) FAIL("freq init failed");
+    REQUIRE(fq, "%s: freq init failed", label);
     z = (float *)calloc((size_t)n * (size_t)n_bins * 4u, sizeof(float));
     buf = (int16_t *)calloc((size_t)cfg.hop_in, sizeof(int16_t));
-    if (ainr_set_atten_lim_freq(fq, 12.0f) != AINR_OK) FAIL("freq set refused");
-    if (ainr_set_atten_lim_freq(fq, NAN) != AINR_ERR_NONFINITE_INPUT) FAIL("freq NaN not refused");
-    if (ainr_set_atten_lim_freq(NULL, 1.0f) != AINR_ERR_NULL) FAIL("freq NULL not refused");
-    if (ainr_preprocess_freq(fq, z, z + (size_t)n * (size_t)n_bins, z, z + (size_t)n * (size_t)n_bins, &io) != AINR_OK) FAIL("freq pre failed");
-    if (ainr_set_atten_lim_freq(fq, 6.0f) != AINR_ERR_SEQUENCE) FAIL("freq open block not refused");
-    if (ainr_postprocess_freq(fq, -1, z + (size_t)n * (size_t)n_bins * 2u, z + (size_t)n * (size_t)n_bins * 3u) != AINR_OK) FAIL("freq post failed");
+    REQUIRE(ainr_set_atten_lim_freq(fq, 12.0f) == AINR_OK, "%s: freq set refused", label);
+    REQUIRE(ainr_set_atten_lim_freq(fq, NAN) == AINR_ERR_NONFINITE_INPUT, "%s: freq NaN not refused", label);
+    REQUIRE(ainr_set_atten_lim_freq(NULL, 1.0f) == AINR_ERR_NULL, "%s: freq NULL not refused", label);
+    REQUIRE(ainr_preprocess_freq(fq, z, z + (size_t)n * (size_t)n_bins, z, z + (size_t)n * (size_t)n_bins, &io) == AINR_OK, "%s: freq pre failed", label);
+    REQUIRE(ainr_set_atten_lim_freq(fq, 6.0f) == AINR_ERR_SEQUENCE, "%s: freq open block not refused", label);
+    REQUIRE(ainr_postprocess_freq(fq, -1, z + (size_t)n * (size_t)n_bins * 2u, z + (size_t)n * (size_t)n_bins * 3u) == AINR_OK, "%s: freq post failed", label);
     free(z); free(buf);
     erb_tables_free(&erb);
     printf("%s: atten-lim setter OK (limit energy %.3g vs %.3g disabled)\n", label, e_lim, e_off);
@@ -104,15 +102,12 @@ static int run_case(int sr, int fft, int n_erb, int n, const char *label) {
 }
 
 int main(void) {
-    int rc = 0;
 #if AINR_TEST_MODEL_ID == AINR_MODEL_ID_LITE
-    rc |= run_case(48000, 1024, 32, 1, "attenlim[lite 48k/1024 N=1]");
+    g_fail += test_atten_lim(48000, 1024, 32, 1, "attenlim[lite 48k/1024 N=1]");
 #else
-    rc |= run_case(16000, 256, 24, 1, "attenlim[full 16k/256 N=1]");
-    rc |= run_case(16000, 256, 24, 8, "attenlim[full 16k/256 N=8]");
-    rc |= run_case(48000, 1024, 32, 1, "attenlim[full 48k/1024 N=1]");
+    g_fail += test_atten_lim(16000, 256, 24, 1, "attenlim[full 16k/256 N=1]");
+    g_fail += test_atten_lim(16000, 256, 24, 8, "attenlim[full 16k/256 N=8]");
+    g_fail += test_atten_lim(48000, 1024, 32, 1, "attenlim[full 48k/1024 N=1]");
 #endif
-    if (rc) { printf("test_ainr_atten_lim: FAIL\n"); return 1; }
-    printf("test_ainr_atten_lim: PASS\n");
-    return 0;
+    return stream_test_summary("test_ainr_atten_lim", AINR_TEST_MODEL_TAG, NULL);
 }

@@ -182,7 +182,7 @@ def test_c_grid_accepts_every_exporter_grid(
 # test pins every copy to the exporter.
 _TESTS_DIR = Path(__file__).resolve().parent
 _STATE_TABLE_SOURCES = (
-    'test_ulcnet_model_io_c.py',
+    'test_ulcnet_prepost_state_c.py',
     'test_ulcnet_prepost_c.py',
     'test_prepost_chains.c',
     'test_prepost_kernels.c',

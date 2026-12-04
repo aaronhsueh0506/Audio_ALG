@@ -370,36 +370,22 @@ static int outs_identical(const HopOut *a, const HopOut *b, int count) {
     return 1;
 }
 
-/* The pool of a config: its size and the alignment the library asks for (a test-side stand-in for the size query). */
-typedef struct PoolReq {
-    size_t bytes;
-    size_t alignment;
-} PoolReq;
-
-static int pool_req(const UlcnetPrepostConfig *cfg, PoolReq *req) {
-    const size_t bytes = ulcnet_prepost_get_mem_size(cfg);
-    if (bytes == 0u) return -1;
-    req->bytes = bytes;
-    req->alignment = ULCNET_PREPOST_ALIGNMENT;
-    return 0;
-}
-
 /* Class for the grid under test with a registered Host. */
 static UlcnetPrepost *class_make(Host *host, void **pool_out,
-                                 PoolReq *req_out) {
+                                 size_t *pool_bytes_out) {
     UlcnetPrepostConfig cfg;
-    PoolReq req;
+    size_t pool_bytes;
     void *pool;
     UlcnetPrepost *p;
     if (ulcnet_prepost_config_defaults(&cfg, &grid) != 0) return NULL;
     host_make(host);
     host_register(host, &cfg);
-    if (pool_req(&cfg, &req) != 0) return NULL;
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes);
+    if ((pool_bytes = ulcnet_prepost_get_mem_size(&cfg)) == 0) return NULL;
+    pool = alloc_aligned(ULCNET_PREPOST_ALIGNMENT, pool_bytes);
     if (!pool) return NULL;
-    p = ulcnet_prepost_init(&cfg, pool, (size_t)req.bytes);
+    p = ulcnet_prepost_init(&cfg, pool, pool_bytes);
     if (pool_out) *pool_out = pool;
-    if (req_out) *req_out = req;
+    if (pool_bytes_out) *pool_bytes_out = pool_bytes;
     return p;
 }
 
@@ -420,7 +406,7 @@ static int case_equiv(FftHandle *fft) {
     static float hist_error[N_FFT_MAX], hist_far[N_FFT_MAX];
     Framing fa, fb;
     AcStft *centered;
-    PoolReq req;
+    size_t pool_bytes;
     UlcnetPrepost *p;
     UlLife life;
     int hop;
@@ -505,7 +491,7 @@ static int case_equiv(FftHandle *fft) {
     }
 
     /* path B -- the class, fed the same analysed spectra */
-    p = class_make(&host_b, &pool, &req);
+    p = class_make(&host_b, &pool, &pool_bytes);
     CHECK(p != NULL);
     CHECK(ulcnet_prepost_grid(p) != NULL);
     CHECK(ulcnet_prepost_grid(p)->delay_depth == D);
@@ -527,7 +513,7 @@ static int case_equiv(FftHandle *fft) {
         if (wrote == 0) memset(slot, 0, HOP * sizeof(float));
     }
 
-    printf("pool: class %llu B (D=%d, %d bins)\n", (unsigned long long)req.bytes, D, grid.n_bins);
+    printf("pool: class %llu B (D=%d, %d bins)\n", (unsigned long long)pool_bytes, D, grid.n_bins);
     /* The reference is not silence -- otherwise byte-identity is vacuous. */
     CHECK(!identical(out_a, out_b + 1, HOPS * HOP - 1));
     CHECK(identical(out_a, out_b, HOPS * HOP));
@@ -542,19 +528,19 @@ static int case_equiv(FftHandle *fft) {
 /* The pool size of a registered config on another grid. */
 static int bytes_for_grid(const UlcnetGridSpec *spec, Host *host, size_t *bytes) {
     UlcnetPrepostConfig other_cfg;
-    PoolReq req;
+    size_t pool_bytes;
     UlcnetGrid other;
     if (ulcnet_grid_make(spec, &other) != ULCNET_GRID_OK ||
         ulcnet_prepost_config_defaults(&other_cfg, &other) != 0) return -1;
     host_register(host, &other_cfg);
-    if (pool_req(&other_cfg, &req) != 0) return -1;
-    *bytes = (size_t)req.bytes;
+    if ((pool_bytes = ulcnet_prepost_get_mem_size(&other_cfg)) == 0) return -1;
+    *bytes = pool_bytes;
     return 0;
 }
 
 static int case_poolsize(void) {
     UlcnetPrepostConfig cfg, cfg_deep;
-    PoolReq req, req_deep;
+    size_t pool_bytes, pool_bytes_deep;
     UlcnetGrid grid_deep = grid_with_depth(2 * D);
     const UlcnetGridSpec rate_spec = { .sample_rate = 2 * grid.sample_rate,
                                        .n_fft = grid.n_fft, .delay_depth = D, .frames_per_call = 1 };
@@ -571,23 +557,23 @@ static int case_poolsize(void) {
     host_make(&host);
     host_register(&host, &cfg);
     host_register(&host, &cfg_deep);
-    CHECK(pool_req(&cfg, &req) == 0);
-    CHECK(pool_req(&cfg_deep, &req_deep) == 0);
+    CHECK((pool_bytes = ulcnet_prepost_get_mem_size(&cfg)) != 0);
+    CHECK((pool_bytes_deep = ulcnet_prepost_get_mem_size(&cfg_deep)) != 0);
     CHECK(bytes_for_grid(&rate_spec, &host, &bytes_rate) == 0);
     CHECK(bytes_for_grid(&fft_spec, &host, &bytes_fft) == 0);
 
     /* The pool follows the grid, not D. */
-    printf("pool = %llu B\n", (unsigned long long)req.bytes);
-    CHECK(req_deep.bytes == req.bytes);
+    printf("pool = %llu B\n", (unsigned long long)pool_bytes);
+    CHECK(pool_bytes_deep == pool_bytes);
     /* Another sample rate keeps the size; another n_fft moves it. */
-    CHECK(bytes_rate == (size_t)req.bytes);
-    CHECK(bytes_fft != (size_t)req.bytes);
+    CHECK(bytes_rate == pool_bytes);
+    CHECK(bytes_fft != pool_bytes);
 
     /* An instance in exactly that pool is zeroed. */
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes);
+    pool = alloc_aligned(ULCNET_PREPOST_ALIGNMENT, pool_bytes);
     CHECK(pool != NULL);
     host_make(&host);
-    p = ulcnet_prepost_init(&cfg, pool, (size_t)req.bytes);
+    p = ulcnet_prepost_init(&cfg, pool, pool_bytes);
     CHECK(p != NULL && host.gru[0] == 0.0f);
     free(pool);
     return 0;
@@ -597,7 +583,7 @@ static int case_poolsize(void) {
 
 static int case_lifecycle(void) {
     UlcnetPrepostConfig cfg;
-    PoolReq req;
+    size_t pool_bytes;
     UlcnetPrepost *first, *second;
     static Host host_first, host_second;
     void *pool;
@@ -605,10 +591,10 @@ static int case_lifecycle(void) {
     CHECK(ulcnet_prepost_config_defaults(&cfg, &grid) == 0);
     host_make(&host_first);
     host_register(&host_first, &cfg);
-    CHECK(pool_req(&cfg, &req) == 0);
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes);
+    CHECK((pool_bytes = ulcnet_prepost_get_mem_size(&cfg)) != 0);
+    pool = alloc_aligned(ULCNET_PREPOST_ALIGNMENT, pool_bytes);
     CHECK(pool != NULL);
-    first = ulcnet_prepost_init(&cfg, pool, (size_t)req.bytes);
+    first = ulcnet_prepost_init(&cfg, pool, pool_bytes);
     CHECK(first != NULL);
     CHECK(ulcnet_prepost_grid(first)->delay_depth == D);
     CHECK(drive_spec(first, 0, SHORT_HOPS, outs_a) == 0);
@@ -640,7 +626,7 @@ static int case_lifecycle(void) {
 
 static int case_reject(void) {
     UlcnetPrepostConfig cfg;
-    PoolReq req;
+    size_t pool_bytes;
     UlcnetGrid bad_grid, edge;
     static Host host;
     void *pool;
@@ -649,8 +635,8 @@ static int case_reject(void) {
     CHECK(ulcnet_prepost_config_defaults(&cfg, &grid) == 0);
     host_make(&host);
     host_register(&host, &cfg);
-    CHECK(pool_req(&cfg, &req) == 0);
-    CHECK(req.bytes > 0u);
+    CHECK((pool_bytes = ulcnet_prepost_get_mem_size(&cfg)) != 0);
+    CHECK(pool_bytes > 0u);
 
     CHECK(ulcnet_prepost_get_mem_size(NULL) == 0u);
     CHECK(ulcnet_prepost_config_defaults(NULL, &grid) == -1);
@@ -682,26 +668,26 @@ static int case_reject(void) {
     /* Both ends of the range are accepted. */
     edge = grid_with_depth(ULCNET_GRID_MIN_D);
     CHECK(edge.n_fft != 0 && ulcnet_prepost_config_defaults(&cfg, &edge) == 0);
-    CHECK(pool_req(&cfg, &req) == 0);
+    CHECK((pool_bytes = ulcnet_prepost_get_mem_size(&cfg)) != 0);
     edge = grid_with_depth(ULCNET_GRID_MAX_D);
     CHECK(edge.n_fft != 0 && ulcnet_prepost_config_defaults(&cfg, &edge) == 0);
-    CHECK(pool_req(&cfg, &req) == 0);
+    CHECK((pool_bytes = ulcnet_prepost_get_mem_size(&cfg)) != 0);
 
     /* _init: NULL pool, undersized pool, misaligned pool. */
     CHECK(ulcnet_prepost_config_defaults(&cfg, &grid) == 0);
     host_register(&host, &cfg);
-    CHECK(pool_req(&cfg, &req) == 0);
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes + req.alignment);
+    CHECK((pool_bytes = ulcnet_prepost_get_mem_size(&cfg)) != 0);
+    pool = alloc_aligned(ULCNET_PREPOST_ALIGNMENT, pool_bytes + ULCNET_PREPOST_ALIGNMENT);
     CHECK(pool != NULL);
-    CHECK(ulcnet_prepost_init(&cfg, NULL, (size_t)req.bytes) == NULL);
-    CHECK(ulcnet_prepost_init(&cfg, pool, (size_t)req.bytes - 1u) == NULL);
+    CHECK(ulcnet_prepost_init(&cfg, NULL, pool_bytes) == NULL);
+    CHECK(ulcnet_prepost_init(&cfg, pool, pool_bytes - 1u) == NULL);
     CHECK(ulcnet_prepost_init(&cfg, (unsigned char *)pool + 1,
-                               (size_t)req.bytes) == NULL);
-    CHECK(ulcnet_prepost_init(&cfg, pool, (size_t)req.bytes) != NULL);
+                               pool_bytes) == NULL);
+    CHECK(ulcnet_prepost_init(&cfg, pool, pool_bytes) != NULL);
 
     /* The per-frame calls refuse NULL, a bad slot and an event at one frame, and change nothing. */
     {
-        UlcnetPrepost *p = ulcnet_prepost_init(&cfg, pool, (size_t)req.bytes);
+        UlcnetPrepost *p = ulcnet_prepost_init(&cfg, pool, pool_bytes);
         UlcnetPrepostInputs inputs;
         UlcnetPrepostOutputs outputs;
         static float got_re[BINS_MAX], got_im[BINS_MAX];
@@ -904,7 +890,7 @@ static int fences_intact(const unsigned char *raw, size_t bytes) {
 
 static int case_board(void) {
     UlcnetPrepostConfig cfg;
-    PoolReq req;
+    size_t pool_bytes;
     UlcnetPrepost *board, *twin;
     UlLife board_life, twin_life;
     static Host host;
@@ -914,9 +900,9 @@ static int case_board(void) {
     size_t bytes;
 
     CHECK(ulcnet_prepost_config_defaults(&cfg, &grid) == 0);   /* nothing registered */
-    CHECK(pool_req(&cfg, &req) == 0);
-    bytes = (size_t)req.bytes;
-    raw = (unsigned char *)alloc_aligned(req.alignment, bytes + 2u * FENCE);
+    CHECK((pool_bytes = ulcnet_prepost_get_mem_size(&cfg)) != 0);
+    bytes = pool_bytes;
+    raw = (unsigned char *)alloc_aligned(ULCNET_PREPOST_ALIGNMENT, bytes + 2u * FENCE);
     CHECK(raw != NULL);
     memset(raw, 0xa5, bytes + 2u * FENCE);
     board = ulcnet_prepost_init(&cfg, raw + FENCE, bytes);
@@ -1003,7 +989,7 @@ static int registration_refused(const UlcnetPrepostConfig *cfg, void *pool, size
 
 static int case_registration(void) {
     UlcnetPrepostConfig full, none, cfg;
-    PoolReq req, req_none;
+    size_t pool_bytes, pool_bytes_none;
     static Host host, snapshot;
     UlcnetPrepost *p;
     void *pool;
@@ -1020,11 +1006,11 @@ static int case_registration(void) {
                                     full.h_gru, full.h_gru_elements) == 0);
     CHECK(ulcnet_registration_check(NULL, 0u, NULL, 0u, NULL, 0u, NULL, 0u) == 0);
     CHECK(ulcnet_registration_check(host.key, (size_t)-1 / 2u, host.value, 1u, host.logit, 1u, host.gru, 1u) == -1);
-    CHECK(pool_req(&full, &req) == 0);
-    CHECK(pool_req(&none, &req_none) == 0);
-    CHECK(memcmp(&req, &req_none, sizeof req) == 0);
-    bytes = (size_t)req.bytes;
-    pool = alloc_aligned(req.alignment, bytes);
+    CHECK((pool_bytes = ulcnet_prepost_get_mem_size(&full)) != 0);
+    CHECK((pool_bytes_none = ulcnet_prepost_get_mem_size(&none)) != 0);
+    CHECK(pool_bytes == pool_bytes_none);
+    bytes = pool_bytes;
+    pool = alloc_aligned(ULCNET_PREPOST_ALIGNMENT, bytes);
     CHECK(pool != NULL);
     memset(pool, 0xa5, bytes);
     snapshot = host;

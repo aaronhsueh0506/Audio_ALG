@@ -10,9 +10,7 @@
 #include "aec.h"
 #include "aiaec_front_internal.h"
 #include "scene.h"
-
-static int g_fail;
-#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); ++g_fail; } } while (0)
+#include "stream_test.h"
 
 typedef struct Case {
     const char *name;
@@ -130,7 +128,7 @@ static void run_case(const Case *c, const Scene *sc, Counts *cnt, float *keep_bu
     free(mic_f); free(far_f); free(fpool); free(rpool);
 }
 
-int main(void) {
+static void test_scene(void) {
     static const Case cases[] = {
         { "16k/256 N=1",  16000, 256, 1, 480 },
         { "16k/256 N=2",  16000, 256, 2, 480 },
@@ -153,7 +151,9 @@ int main(void) {
         free(keep);
         scene_free(&sc);
     }
-    if (g_fail) { fprintf(stderr, "test_front_scene: %d failure(s)\n", g_fail); return 1; }
-    printf("test_front_scene: PASS\n");
-    return 0;
+}
+
+int main(void) {
+    test_scene();
+    return stream_test_summary("test_front_scene", NULL, NULL);
 }

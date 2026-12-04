@@ -46,12 +46,6 @@ static int try_init(Fam f, const AinrConfig *cfg, const ErbTables *erb, void *po
     return rc;
 }
 
-#define EXPECT(got, want, what) do { if ((got) != (want)) { \
-    fprintf(stderr, "%s/%s: %s: got %d (%s), want %d (%s)\n", label, fam_name(f), what, (got), \
-            ainr_status_text(got), (want), ainr_status_text(want)); return 1; } } while (0)
-
-#define REQUIRE(c, what) do { if (!(c)) { fprintf(stderr, "%s/%s: %s\n", label, fam_name(f), what); return 1; } } while (0)
-
 /* A refused init: the code, ctx NULL, the pool's bytes as they were. */
 static int refused(Fam f, const AinrConfig *cfg, const ErbTables *erb, unsigned char *pool, size_t pool_off,
                    size_t bytes, size_t span, int want, const char *what, const char *label) {
@@ -62,9 +56,10 @@ static int refused(Fam f, const AinrConfig *cfg, const ErbTables *erb, unsigned 
     memset(pool, 0xC3, span);
     memcpy(snap, pool, span);
     rc = try_init(f, cfg, erb, pool + pool_off, bytes, &ctx);
-    EXPECT(rc, want, what);
-    REQUIRE(ctx == NULL, "ctx not NULL after a refusal");
-    REQUIRE(memcmp(snap, pool, span) == 0, "pool written by a refusal");
+    REQUIRE(rc == want, "%s/%s: %s: got %d (%s), want %d (%s)", label, fam_name(f), what, rc, ainr_status_text(rc), want,
+            ainr_status_text(want));
+    REQUIRE(ctx == NULL, "%s/%s: ctx not NULL after a refusal", label, fam_name(f));
+    REQUIRE(memcmp(snap, pool, span) == 0, "%s/%s: pool written by a refusal", label, fam_name(f));
     free(snap);
     return 0;
 }
@@ -95,36 +90,34 @@ static int run_blocks(Fam f, void *ctx, const AinrConfig *cfg) {
     return rc;
 }
 
-static int run_family(Fam f, const AinrConfig *cfg, const ErbTables *erb, int n_erb, uint64_t want_bytes, const char *label) {
+static int test_family(Fam f, const AinrConfig *cfg, const ErbTables *erb, int n_erb, uint64_t want_bytes, const char *label) {
     StreamMemReq req;
     unsigned char *buf;
     size_t bytes;
     void *ctx = NULL;
     int rc;
 
-    if (get_size(f, cfg, &req) != AINR_OK) { fprintf(stderr, "%s/%s: size fail\n", label, fam_name(f)); return 1; }
-    REQUIRE(req.alignment == 16u, "reported alignment is not 16");
-    if (req.bytes != want_bytes) {
-        fprintf(stderr, "%s/%s: pool is %llu bytes, want %llu\n", label, fam_name(f),
-                (unsigned long long)req.bytes, (unsigned long long)want_bytes);
-        return 1;
-    }
+    REQUIRE(get_size(f, cfg, &req) == AINR_OK, "%s/%s: size fail", label, fam_name(f));
+    REQUIRE(req.alignment == 16u, "%s/%s: reported alignment is not 16", label, fam_name(f));
+    REQUIRE(req.bytes == want_bytes, "%s/%s: pool is %llu bytes, want %llu", label, fam_name(f),
+            (unsigned long long)req.bytes, (unsigned long long)want_bytes);
     bytes = (size_t)req.bytes;
     if (posix_memalign((void **)&buf, 64, bytes + 128) != 0) exit(1);
 
     /* exact pool (blocks run on it stay inside it), then a larger one */
     memset(buf + bytes, 0xC3, 128);
     rc = try_init(f, cfg, erb, buf, bytes, &ctx);
-    EXPECT(rc, AINR_OK, "exact pool");
-    REQUIRE(ctx != NULL, "exact pool: ctx not set");
-    EXPECT(run_blocks(f, ctx, cfg), AINR_OK, "blocks on the exact pool");
+    REQUIRE(rc == AINR_OK, "%s/%s: exact pool: rc %d (%s)", label, fam_name(f), rc, ainr_status_text(rc));
+    REQUIRE(ctx != NULL, "%s/%s: exact pool: ctx not set", label, fam_name(f));
+    rc = run_blocks(f, ctx, cfg);
+    REQUIRE(rc == AINR_OK, "%s/%s: blocks on the exact pool: rc %d (%s)", label, fam_name(f), rc, ainr_status_text(rc));
     {
         size_t k;
-        for (k = 0; k < 128; ++k) REQUIRE(buf[bytes + k] == 0xC3, "a write past the exact pool");
+        for (k = 0; k < 128; ++k) REQUIRE(buf[bytes + k] == 0xC3, "%s/%s: a write past the exact pool", label, fam_name(f));
     }
     rc = try_init(f, cfg, erb, buf, bytes + 64, &ctx);
-    EXPECT(rc, AINR_OK, "larger pool");
-    REQUIRE(ctx != NULL, "larger pool: ctx NULL");
+    REQUIRE(rc == AINR_OK, "%s/%s: larger pool: rc %d (%s)", label, fam_name(f), rc, ainr_status_text(rc));
+    REQUIRE(ctx != NULL, "%s/%s: larger pool: ctx NULL", label, fam_name(f));
 
     /* too small, misaligned: refused before any write */
     if (refused(f, cfg, erb, buf, 0, bytes - 1, bytes + 128, AINR_ERR_POOL, "pool one byte short", label)) return 1;
@@ -135,10 +128,12 @@ static int run_family(Fam f, const AinrConfig *cfg, const ErbTables *erb, int n_
     /* NULL arguments */
     {
         void *c2 = NULL;
-        EXPECT(try_init(f, cfg, erb, NULL, bytes, &c2), AINR_ERR_NULL, "NULL pool");
-        REQUIRE(c2 == NULL, "NULL pool: ctx set");
-        EXPECT(try_init(f, NULL, erb, buf, bytes, &c2), AINR_ERR_NULL, "NULL cfg");
-        REQUIRE(c2 == NULL, "NULL cfg: ctx set");
+        rc = try_init(f, cfg, erb, NULL, bytes, &c2);
+        REQUIRE(rc == AINR_ERR_NULL, "%s/%s: NULL pool: rc %d (%s)", label, fam_name(f), rc, ainr_status_text(rc));
+        REQUIRE(c2 == NULL, "%s/%s: NULL pool: ctx set", label, fam_name(f));
+        rc = try_init(f, NULL, erb, buf, bytes, &c2);
+        REQUIRE(rc == AINR_ERR_NULL, "%s/%s: NULL cfg: rc %d (%s)", label, fam_name(f), rc, ainr_status_text(rc));
+        REQUIRE(c2 == NULL, "%s/%s: NULL cfg: ctx set", label, fam_name(f));
     }
 
     /* NULL tables, either or both: AINR_ERR_ERB_TABLES, ctx NULL, and the pool not written */
@@ -177,43 +172,41 @@ static int run_family(Fam f, const AinrConfig *cfg, const ErbTables *erb, int n_
             if (d == 1) bad.fwd[0] = (float)NAN;
             if (d == 2) bad.fwd[elems - 1u] = (float)INFINITY;
             if (d == 3) bad.fwd[elems / 2u] = -0.5f;
-            EXPECT(try_init(f, cfg, &bad, buf, bytes, &c5), AINR_ERR_ERB_TABLES, WHAT[d]);
-            REQUIRE(c5 == NULL, "refused tables: ctx set");
+            rc = try_init(f, cfg, &bad, buf, bytes, &c5);
+            REQUIRE(rc == AINR_ERR_ERB_TABLES, "%s/%s: %s: rc %d (%s)", label, fam_name(f), WHAT[d], rc, ainr_status_text(rc));
+            REQUIRE(c5 == NULL, "%s/%s: refused tables: ctx set", label, fam_name(f));
             erb_tables_free(&bad);
         }
     }
 
     /* the refusals left nothing behind: the same pool initialises again */
     rc = try_init(f, cfg, erb, buf, bytes, &ctx);
-    EXPECT(rc, AINR_OK, "init after refusals");
-    REQUIRE(ctx != NULL, "init after refusals: ctx NULL");
+    REQUIRE(rc == AINR_OK, "%s/%s: init after refusals: rc %d (%s)", label, fam_name(f), rc, ainr_status_text(rc));
+    REQUIRE(ctx != NULL, "%s/%s: init after refusals: ctx NULL", label, fam_name(f));
     free(buf);
     printf("%s/%s: pool gates OK\n", label, fam_name(f));
     return 0;
 }
 
-static int run_case(int sr, int fft, int n_erb, int n, uint64_t pcm_bytes, uint64_t freq_bytes, const char *label) {
+static int test_pool_gates(int sr, int fft, int n_erb, int n, uint64_t pcm_bytes, uint64_t freq_bytes, const char *label) {
     AinrConfig cfg = {0};
     cfg.model_id = AINR_TEST_MODEL_ID;
     ErbTables erb = erb_tables_synthetic(fft / 2 + 1, n_erb);
     int f, rc = 0;
     cfg.sr = sr; cfg.fft = fft; cfg.hop_in = n * (fft / 2);
     for (f = FAM_PCM; f <= FAM_FREQ; ++f)
-        rc |= run_family((Fam)f, &cfg, &erb, n_erb, f == FAM_PCM ? pcm_bytes : freq_bytes, label);
+        rc |= test_family((Fam)f, &cfg, &erb, n_erb, f == FAM_PCM ? pcm_bytes : freq_bytes, label);
     erb_tables_free(&erb);
     return rc;
 }
 
 int main(void) {
-    int rc = 0;
 #if AINR_TEST_MODEL_ID == AINR_MODEL_ID_LITE
-    rc |= run_case(48000, 1024, 32, 1, 91632, 28224, "poolgates[lite 48k/1024 N=1]");
+    g_fail += test_pool_gates(48000, 1024, 32, 1, 91632, 28224, "poolgates[lite 48k/1024 N=1]");
 #else
-    rc |= run_case(16000, 256, 24, 1, 63264, 46704, "poolgates[full 16k/256 N=1]");
-    rc |= run_case(16000, 256, 24, 8, 111280, 94720, "poolgates[full 16k/256 N=8]");
-    rc |= run_case(48000, 1024, 32, 1, 151904, 88496, "poolgates[full 48k/1024 N=1]");
+    g_fail += test_pool_gates(16000, 256, 24, 1, 63264, 46704, "poolgates[full 16k/256 N=1]");
+    g_fail += test_pool_gates(16000, 256, 24, 8, 111280, 94720, "poolgates[full 16k/256 N=8]");
+    g_fail += test_pool_gates(48000, 1024, 32, 1, 151904, 88496, "poolgates[full 48k/1024 N=1]");
 #endif
-    if (rc) { printf("test_ainr_pool_gates: FAIL\n"); return 1; }
-    printf("test_ainr_pool_gates: PASS\n");
-    return 0;
+    return stream_test_summary("test_ainr_pool_gates", AINR_TEST_MODEL_TAG, NULL);
 }

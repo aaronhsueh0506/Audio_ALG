@@ -184,5 +184,5 @@ int main(void) {
     expect_refused(&c, AINR_ERR_GRID, "lite: a grid of another model");
     test_status_table();
 
-    return stream_test_summary("test_ainr_model_id", NULL, "0/unknown refused first; full, full_l0 and lite resolve their grids from one archive");
+    return stream_test_summary("test_ainr_model_id", AINR_TEST_MODEL_TAG, "0/unknown refused first; full, full_l0 and lite resolve their grids from one archive");
 }

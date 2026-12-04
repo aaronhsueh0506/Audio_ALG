@@ -137,7 +137,7 @@ def _pad(shape):
 
 
 def delay_depth(sr, fft):
-    """The C catalog's rule (AIAEC_MAX_DELAY_SECONDS = 0.5): ceil(0.5 s / hop). Align-ULCNet's own
+    """The C grid table's rule (AIAEC_MAX_DELAY_SECONDS = 0.5): ceil(0.5 s / hop). Align-ULCNet's own
     default at 16 kHz / FFT 512 is 64 (the paper's value); its config_16k_512.ini sets
     max_delay_frames = 32, the deployed depth."""
     return int(np.ceil(0.5 * sr / (fft // 2)))
@@ -154,7 +154,7 @@ def model_kwargs(model_name, sr, fft):
 
 @pytest.fixture(scope='module')
 def exports(tmp_path_factory):
-    """case -> (ONNX graph, metadata dict), random weights, the catalog's alignment depth."""
+    """case -> (ONNX graph, metadata dict), random weights, the grid table's alignment depth."""
     onnx = pytest.importorskip('onnx')
     work = tmp_path_factory.mktemp('aiaec_pin')
     result = {}

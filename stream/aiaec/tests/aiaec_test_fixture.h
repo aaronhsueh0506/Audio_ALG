@@ -30,10 +30,7 @@
 /* 16-byte aligned block filled with 0xA5, so a pool the library fails to initialise shows up; exits on failure. */
 static inline void *alloc_aligned(size_t bytes)
 {
-    void *p = NULL;
-    if (posix_memalign(&p, 16, bytes) != 0) { fprintf(stderr, "alloc fail\n"); exit(1); }
-    memset(p, 0xA5, bytes);
-    return p;
+    return stream_test_alloc(bytes, 16u, 0xA5);
 }
 
 static inline AiaecConfig make_cfg_sr(int sr, int fft, int n) {

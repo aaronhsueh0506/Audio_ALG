@@ -17,7 +17,7 @@ include $(STREAM_ROOT)/common/stream.mk
 
 .PHONY: test test-stream-check test-stream-mem test-graph-io test-stream-run check-stream-run check-public-headers
 
-TEST_WIRINGS = tests/stream_test_work.h stream_check.h stream_run.h
+TEST_WIRINGS = tests/stream_test.h tests/stream_test_work.h stream_check.h stream_run.h
 
 $(BUILD_DIR):
 	@mkdir -p "$(BUILD_DIR)"
@@ -36,7 +36,7 @@ $(BUILD_DIR)/test_stream_mem: tests/test_stream_mem.c stream_mem.h stream_run.h 
 test-stream-mem: $(BUILD_DIR)/test_stream_mem
 	"$(BUILD_DIR)/test_stream_mem"
 
-$(BUILD_DIR)/test_graph_io: tests/test_graph_io.c tests/stream_test_work.h graph_io.h stream_run.h stream_check.c stream_check.h | $(BUILD_DIR)
+$(BUILD_DIR)/test_graph_io: tests/test_graph_io.c tests/stream_test.h tests/stream_test_work.h graph_io.h stream_run.h stream_check.c stream_check.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_graph_io.c stream_check.c -o "$@"
 
 test-graph-io: $(BUILD_DIR)/test_graph_io
@@ -44,7 +44,7 @@ test-graph-io: $(BUILD_DIR)/test_graph_io
 
 # stream_run.h: constants and layout of the run contract, built as C99 -Wpedantic (-Werror under WERROR=1): the
 # test includes stream_run.h first and twice, so the header stands alone and its guard holds.
-$(BUILD_DIR)/test_stream_run: tests/test_stream_run.c stream_run.h graph_io.h | $(BUILD_DIR)
+$(BUILD_DIR)/test_stream_run: tests/test_stream_run.c tests/stream_test.h stream_run.h graph_io.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -std=c99 -Wpedantic tests/test_stream_run.c -o "$@"
 
 test-stream-run: $(BUILD_DIR)/test_stream_run

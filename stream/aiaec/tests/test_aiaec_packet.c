@@ -45,7 +45,7 @@
 #define BINS 257
 #define NF 4
 #define HOP_IN (NF * HOP)
-#define DEPTH 32   /* the catalog's D: ceil(0.5 s / hop) */
+#define DEPTH 32   /* the grid's D: ceil(0.5 s / hop) */
 #define MAX_PACKETS 14
 #define MAX_HOPS (MAX_PACKETS * NF)
 

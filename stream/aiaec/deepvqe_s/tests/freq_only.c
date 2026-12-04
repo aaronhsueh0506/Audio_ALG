@@ -262,7 +262,9 @@ static void run_row(const Row *r) {
 }
 
 int main(void) {
+    char detail[64];
     size_t i;
     for (i = 0; i < sizeof ROWS / sizeof ROWS[0]; ++i) run_row(&ROWS[i]);
-    return stream_test_summary("freq_only", NULL, NULL);
+    snprintf(detail, sizeof detail, "%d grid(s), %d checks", (int)(sizeof ROWS / sizeof ROWS[0]), g_checks);
+    return stream_test_summary("freq_only", NULL, detail);
 }

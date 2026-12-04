@@ -1,4 +1,4 @@
-/* The per-call lifecycle of dfn2_stream, N = 1 and N > 1, L = 0..2, D = 0..4. Sections: gates (pre twice, post without pre,
+/* The per-call lifecycle of dfn2_stream, N = 1 and N > 1, L = 0..2, D = 0..4. Sections: guards (pre twice, post without pre,
  * setters while pending, reset with a call open), refusals (a refused run per tensor: every frame of the call becomes the
  * identity, the generation moves once, the next call equals a stream that never saw the fault), range_refusal (a bin beyond
  * the limit or non-finite in any plane), the generation table (commit, NOT_STARTED, FAILED, an odd status, a BYPASS hop,
@@ -113,7 +113,7 @@ static int hop(Rig *c, int h, int kind, int status, DFN2HopIO *io_out) {
     return dfn2_stream_valid_frames(c->s);
 }
 
-static void gates(const Row *r, const float *fwd, const float *inv) {
+static void guards(const Row *r, const float *fwd, const float *inv) {
     Rig c;
     DFN2HopIO io;
     unsigned gen;
@@ -404,7 +404,7 @@ static int variant_cfg(DFN2StreamConfig *cfg, const Row *r, int which, float *fw
         const int nb = cfg->grid.n_bins, ne = cfg->grid.n_erb;
         size_t k;
         for (k = 0; k < (size_t)nb * (size_t)ne; ++k) fwd[k] = (float)(k % 17) * 0.01f;
-        erb_fixture_split_inv_band_major(inv, nb, ne);
+        erb_fixture_split_inv(inv, nb, ne, 1);
     }
     cfg->freq_only = 1; cfg->erb_fwd = fwd; cfg->erb_inv = inv;
     return 0;
@@ -458,8 +458,8 @@ int main(void) {
         float *inv = (float *)malloc((size_t)nb * (size_t)r->n_erb * sizeof(float));
         size_t k;
         for (k = 0; k < (size_t)nb * (size_t)r->n_erb; ++k) fwd[k] = (float)(k % 17) * 0.01f;
-        erb_fixture_split_inv_band_major(inv, nb, r->n_erb);
-        gates(r, fwd, inv);
+        erb_fixture_split_inv(inv, nb, r->n_erb, 1);
+        guards(r, fwd, inv);
         refusals(r, fwd, inv);
         range_refusal(r, fwd, inv);
         generations(r, fwd, inv);
@@ -468,6 +468,6 @@ int main(void) {
         grid_identity(r);
         free(fwd); free(inv);
     }
-    snprintf(detail, sizeof detail, "%d grids", (int)(sizeof ROWS / sizeof ROWS[0]));
+    snprintf(detail, sizeof detail, "%d grid(s), %d checks", (int)(sizeof ROWS / sizeof ROWS[0]), g_checks);
     return stream_test_summary("lifecycle", DFN2_TEST_MASK_ONLY ? "mask_only" : "full", detail);
 }

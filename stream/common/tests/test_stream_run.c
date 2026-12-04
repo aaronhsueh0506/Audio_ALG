@@ -2,6 +2,8 @@
  * counts one assertion; the exit status is non-zero on any failure. Built as C99 -Wpedantic; stream_run.h comes first
  * and twice, so it includes what it needs and its guard holds. */
 
+#define _POSIX_C_SOURCE 200112L   /* posix_memalign of stream_test.h under -std=c99 */
+
 #include "stream_run.h"
 #include "stream_run.h"
 
@@ -10,10 +12,7 @@
 #include <string.h>
 
 #include "graph_io.h"
-
-static int g_fail, g_checks;
-#define CHECK(c, ...) do { ++g_checks; if (!(c)) { ++g_fail; printf("FAIL (line %d): ", __LINE__); \
-    printf(__VA_ARGS__); printf("\n"); } } while (0)
+#include "stream_test.h"
 
 static void test_constants(void)
 {
@@ -110,10 +109,11 @@ static void test_member_use(void)
 
 int main(void)
 {
+    char detail[32];
+
     test_constants();
     test_layout();
     test_member_use();
-    if (g_fail) { printf("test_stream_run: %d of %d checks FAILED\n", g_fail, g_checks); return 1; }
-    printf("test_stream_run: PASS (%d checks)\n", g_checks);
-    return 0;
+    snprintf(detail, sizeof detail, "%d checks", g_checks);
+    return stream_test_summary("test_stream_run", NULL, detail);
 }

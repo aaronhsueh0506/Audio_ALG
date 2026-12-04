@@ -575,6 +575,7 @@ int main(void) {
         { .sample_rate = 16000, .n_fft = 512, .delay_depth = 32, .frames_per_call = 1 },
         { .sample_rate = 48000, .n_fft = 1024, .delay_depth = 8, .frames_per_call = 1 },
     };
+    char detail[64];
     size_t g;
     for (g = 0; g < sizeof rows / sizeof rows[0]; ++g) {
         if (ulcnet_grid_make(&rows[g], &g_grid) != ULCNET_GRID_OK || g_grid.n_bins > BINS_MAX) {
@@ -588,5 +589,6 @@ int main(void) {
         row_reset();
         row_pools();
     }
-    return stream_test_summary("freq_entries", NULL, NULL);
+    snprintf(detail, sizeof detail, "%d grid(s), %d checks", (int)(sizeof rows / sizeof rows[0]), g_checks);
+    return stream_test_summary("freq_entries", NULL, detail);
 }

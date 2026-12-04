@@ -1,4 +1,4 @@
-/* aiaec_front feeding the real Align-ULCNet block entry (test catalog): the events the front derives
+/* aiaec_front feeding the real Align-ULCNet block entry (graph table): the events the front derives
  * from the AEC drive exactly the block's own restart edges. One delay change is one CHANGED hop and
  * must cost exactly one event: one BYPASS block at N = 1, one frame_reset bit at N = PN -- the LOCKED
  * hop after the CHANGED hop is an ordinary hop. The accelerator is an identity mask, so the PCM the
@@ -15,9 +15,7 @@
 #include "aiaec.h"
 #include "aiaec_front_internal.h"
 #include "scene.h"
-
-static int g_fail;
-#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); ++g_fail; } } while (0)
+#include "stream_test.h"
 
 #ifndef BLK_SR
 #define BLK_SR 16000
@@ -122,14 +120,15 @@ static void run_pass(const Scene *sc, int n, Pass *p) {
     free(fpool);
 }
 
-int main(void) {
+/* The one section: both passes over the scene, then the comparisons; `detail` is the summary text of a pass. */
+static void test_block(char *detail, size_t cap) {
     static Pass p1, pp;
     Scene sc = scene_make(BLOCKS * HOP, BLK_DELAY);
     int b, i, compared = 0, discriminating = 0, edges1 = 0, edgesp = 0;
 
     run_pass(&sc, 1, &p1);
     run_pass(&sc, BLK_PN, &pp);
-    if (g_fail) return 1;
+    if (g_fail) return;
 
     for (b = 0; b < BLOCKS; ++b) { edges1 += p1.edge[b]; edgesp += pp.edge[b]; }
     CHECK(p1.changed >= 1 && p1.changed == pp.changed && edges1 == edgesp, "N=1 changed %d edges %d, N=%d changed %d edges %d",
@@ -178,8 +177,14 @@ int main(void) {
     }
 
     scene_free(&sc);
-    if (g_fail) { fprintf(stderr, "test_front_block: %d failure(s)\n", g_fail); return 1; }
-    printf("test_front_block[%d Hz / %d]: PASS (CHANGED hops %d: N=1 bypass=%d, N=%d frame_reset=%d; %d hops compared, %d discriminating samples)\n",
-           BLK_SR, BLK_FFT, p1.changed, p1.bypass_blocks, BLK_PN, pp.reset_ones, compared, discriminating);
-    return 0;
+    snprintf(detail, cap, "CHANGED hops %d: N=1 bypass=%d, N=%d frame_reset=%d; %d hops compared, %d discriminating samples",
+             p1.changed, p1.bypass_blocks, BLK_PN, pp.reset_ones, compared, discriminating);
+}
+
+int main(void) {
+    char tag[32], detail[160];
+    snprintf(tag, sizeof tag, "%d Hz / %d", BLK_SR, BLK_FFT);
+    detail[0] = '\0';
+    test_block(detail, sizeof detail);
+    return stream_test_summary("test_front_block", tag, detail);
 }

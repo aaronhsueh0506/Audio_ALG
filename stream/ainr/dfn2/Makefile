@@ -14,17 +14,17 @@ include $(STREAM_ROOT)/common/stream.mk
 
 TEST_DEPS := $(LIB) $(wildcard tests/*.h) ../ainr_erb_file.h ../../common/tests/stream_test.h $(COMMON_LIB) $(COMMON_HEADERS)
 
-.PHONY: test test-check-erb-file verify-vs-sample test-lifecycle test-freq-only test-freq-entries test-pool-size \
+.PHONY: test test-check-erb-file verify-vs-oracle test-lifecycle test-freq-only test-freq-entries test-pool-size \
 	test-packet-equiv test-lookahead-blocks test-erb-partition check-header-cxx
 
 # The sample-side ERB file reader (../ainr_erb_file.h) against dfn2_stream_init.
 test-check-erb-file: tests/check_erb_file.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,check_erb_file,,,)
-# dfn2_stream against an independent re-implementation of the board sample's own loop, built directly against
+# dfn2_stream against an independent re-implementation of its per-hop loop (the oracle), built directly against
 # lib/ainr/dfn2 + audiolib (never against dfn2_stream.c's internals); --inject-shift proves the comparison can fail.
-verify-vs-sample: tests/verify_vs_sample.c $(TEST_DEPS) | _cfg_guard
-	$(call RUN_PER_MODEL,verify_vs_sample,,,)
-	$(call RUN_PER_MODEL,verify_vs_sample,,,--inject-shift)
+verify-vs-oracle: tests/verify_vs_oracle.c $(TEST_DEPS) | _cfg_guard
+	$(call RUN_PER_MODEL,verify_vs_oracle,,,)
+	$(call RUN_PER_MODEL,verify_vs_oracle,,,--inject-shift)
 # The call lifecycle: gates, refused runs per tensor, range refusals, generation table, warm-up, run-status table, grid identity.
 test-lifecycle: tests/lifecycle.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,lifecycle,,,)
@@ -46,7 +46,7 @@ test-lookahead-blocks: tests/lookahead_blocks.c $(TEST_DEPS) | _cfg_guard
 test-erb-partition: tests/erb_partition.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,erb_partition,,,)
 
-test: test-check-erb-file verify-vs-sample test-lifecycle test-freq-only test-freq-entries test-pool-size test-packet-equiv \
+test: test-check-erb-file verify-vs-oracle test-freq-entries test-freq-only test-lifecycle test-pool-size test-packet-equiv \
 	test-lookahead-blocks test-erb-partition check-header-cxx
 
 # check-header-cxx: a C++ consumer of the DFN2 headers (tests/cxx_consumer.cpp) must reference no mangled symbol;

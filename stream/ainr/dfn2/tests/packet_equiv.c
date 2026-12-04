@@ -239,7 +239,7 @@ static void run_row(const Row *r) {
         size_t i;
         for (i = 0; i < (size_t)nb * (size_t)g.n_erb; ++i) fwd[i] = (float)(i % 17) * 0.01f;
     }
-    erb_fixture_split_inv_band_major(inv, nb, g.n_erb);
+    erb_fixture_split_inv(inv, nb, g.n_erb, 1);
     CHECK(dfn2_prepost_latency_frames(&g) == r->df_lookahead, "%s: latency %d", label, dfn2_prepost_latency_frames(&g));
 
     for (kind = 0; kind < 3; ++kind) {   /* PCM, spectrum, PCM with the input high-pass */

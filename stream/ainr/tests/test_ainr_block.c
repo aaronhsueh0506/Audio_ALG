@@ -32,7 +32,7 @@ static void ainr_fill_accel(StreamWork *io) {
     for (i = 0; i < io->outputs[2].elements; ++i) io->outputs[2].data[i] = 0.0f;    /* alpha */
 }
 
-/* ---- the 16 kHz catalog grid of the full model (this suite runs the full model only) spelled out independently of
+/* ---- the 16 kHz grid-table row of the full model (this suite runs the full model only) spelled out independently of
  * dfn2_grids.h, so the reference path is driven through dfn2_stream_* with numbers the library did not supply. ---- */
 
 static DFN2Grid make_grid_16k_256(int frames_per_call) {
@@ -73,15 +73,17 @@ static int run_ainr_blocks(AinrCtx *ctx, const int16_t *pcm_in, int blocks, int 
     for (i = 0; i < blocks; ++i) {
         StreamWork io;
         int rc = ainr_preprocess(ctx, pcm_in + (size_t)i * (size_t)hop_in, &io);
-        if (rc != AINR_OK) { fprintf(stderr, "ainr_preprocess rc=%d at block %d\n", rc, i); return -1; }
+        CHECK(rc == AINR_OK, "ainr_preprocess rc=%d at block %d", rc, i);
+        if (rc != AINR_OK) return -1;
         ainr_fill_accel(&io);
         rc = ainr_postprocess(ctx, 0, pcm_out + (size_t)i * (size_t)hop_in);
-        if (rc != AINR_OK) { fprintf(stderr, "ainr_postprocess rc=%d at block %d\n", rc, i); return -1; }
+        CHECK(rc == AINR_OK, "ainr_postprocess rc=%d at block %d", rc, i);
+        if (rc != AINR_OK) return -1;
     }
     return 0;
 }
 
-/* 1. N=1 catalog entry: ainr_* must be byte-identical to driving dfn2_stream_* directly. */
+/* 1. N=1 grid-table row: ainr_* must be byte-identical to driving dfn2_stream_* directly. */
 static int test_n1_matches_reference(const ErbTables *erb) {
     AinrConfig cfg = {0};
     cfg.model_id = AINR_TEST_MODEL_ID;
@@ -99,19 +101,19 @@ static int test_n1_matches_reference(const ErbTables *erb) {
     cfg.fft = 256;
     cfg.hop_in = hop;   /* N = 1 */
 
-    if (ainr_get_mem_size(&cfg, &req) != AINR_OK) { fprintf(stderr, "ainr_get_mem_size fail\n"); return 1; }
+    REQUIRE(ainr_get_mem_size(&cfg, &req) == AINR_OK, "ainr_get_mem_size fail");
     ainr_pool = alloc_aligned((size_t)req.bytes, req.alignment);
     ainr_init_t(&cfg, erb, ainr_pool, (size_t)req.bytes, &ctx);
-    if (!ctx) { fprintf(stderr, "ainr_init fail\n"); return 1; }
+    REQUIRE(ctx, "ainr_init fail");
 
     memset(&scfg, 0, sizeof(scfg));
     scfg.grid = grid;
     scfg.erb_fwd = erb->fwd;
     scfg.erb_inv = erb->inv;
-    if (dfn2_stream_get_mem_size(&scfg, &sreq) != 0) { fprintf(stderr, "dfn2_stream_get_mem_size fail\n"); return 1; }
+    REQUIRE(dfn2_stream_get_mem_size(&scfg, &sreq) == 0, "dfn2_stream_get_mem_size fail");
     ref_pool = alloc_aligned((size_t)sreq.bytes, sreq.alignment);
     ref = dfn2_stream_init(&scfg, ref_pool, (size_t)sreq.bytes, &sreq);
-    if (!ref) { fprintf(stderr, "dfn2_stream_init fail\n"); return 1; }
+    REQUIRE(ref, "dfn2_stream_init fail");
 
     pcm_in = (int16_t *)malloc((size_t)hops * (size_t)hop * sizeof(int16_t));
     ainr_out = (int16_t *)malloc((size_t)hops * (size_t)hop * sizeof(int16_t));
@@ -121,10 +123,8 @@ static int test_n1_matches_reference(const ErbTables *erb) {
     if (run_ainr_blocks(ctx, pcm_in, hops, hop, ainr_out) != 0) return 1;
     run_reference_hops(ref, pcm_in, hops, hop, ref_out);
 
-    if (memcmp(ainr_out, ref_out, (size_t)hops * (size_t)hop * sizeof(int16_t)) != 0) {
-        fprintf(stderr, "test_n1_matches_reference: PCM mismatch\n");
-        return 1;
-    }
+    REQUIRE(memcmp(ainr_out, ref_out, (size_t)hops * (size_t)hop * sizeof(int16_t)) == 0,
+            "test_n1_matches_reference: PCM mismatch");
     printf("test_n1_matches_reference: PASS\n");
     free(pcm_in); free(ainr_out); free(ref_out); free(ainr_pool); free(ref_pool);
     return 0;
@@ -153,19 +153,19 @@ static int test_n8_two_blocks_matches_reference(const ErbTables *erb) {
     cfg.fft = 256;
     cfg.hop_in = hop_in;   /* N = 8 */
 
-    if (ainr_get_mem_size(&cfg, &req) != AINR_OK) { fprintf(stderr, "ainr_get_mem_size fail\n"); return 1; }
+    REQUIRE(ainr_get_mem_size(&cfg, &req) == AINR_OK, "ainr_get_mem_size fail");
     ainr_pool = alloc_aligned((size_t)req.bytes, req.alignment);
     ainr_init_t(&cfg, erb, ainr_pool, (size_t)req.bytes, &ctx);
-    if (!ctx) { fprintf(stderr, "ainr_init fail\n"); return 1; }
+    REQUIRE(ctx, "ainr_init fail");
 
     memset(&scfg, 0, sizeof(scfg));
     scfg.grid = grid;
     scfg.erb_fwd = erb->fwd;
     scfg.erb_inv = erb->inv;
-    if (dfn2_stream_get_mem_size(&scfg, &sreq) != 0) { fprintf(stderr, "dfn2_stream_get_mem_size fail\n"); return 1; }
+    REQUIRE(dfn2_stream_get_mem_size(&scfg, &sreq) == 0, "dfn2_stream_get_mem_size fail");
     ref_pool = alloc_aligned((size_t)sreq.bytes, sreq.alignment);
     ref = dfn2_stream_init(&scfg, ref_pool, (size_t)sreq.bytes, &sreq);
-    if (!ref) { fprintf(stderr, "dfn2_stream_init fail\n"); return 1; }
+    REQUIRE(ref, "dfn2_stream_init fail");
 
     pcm_in = (int16_t *)malloc((size_t)hops * (size_t)hop * sizeof(int16_t));
     ainr_out = (int16_t *)malloc((size_t)hops * (size_t)hop * sizeof(int16_t));
@@ -176,20 +176,15 @@ static int test_n8_two_blocks_matches_reference(const ErbTables *erb) {
     if (run_ainr_blocks(ctx, pcm_in, blocks, hop_in, ainr_out) != 0) return 1;
     run_reference_hops(ref, pcm_in, hops, hop, ref_out);
 
-    if (memcmp(ainr_out, ref_out, (size_t)hops * (size_t)hop * sizeof(int16_t)) != 0) {
-        fprintf(stderr, "test_n8_two_blocks_matches_reference: PCM differs from the N=1 stream\n");
-        return 1;
-    }
+    REQUIRE(memcmp(ainr_out, ref_out, (size_t)hops * (size_t)hop * sizeof(int16_t)) == 0,
+            "test_n8_two_blocks_matches_reference: PCM differs from the N=1 stream");
     {
         int16_t *block1 = ainr_out, *block2 = ainr_out + (size_t)hop_in;
         int silent1 = 1, silent2_head = 1, i;
         for (i = hop; i < hop_in; ++i) if (block1[i] != 0) { silent1 = 0; break; }
         for (i = 0; i < hop; ++i) if (block2[i] != 0) { silent2_head = 0; break; }
-        if (silent1 || silent2_head) {
-            fprintf(stderr, "test_n8_two_blocks_matches_reference: block 1 %s, the first hop of block 2 %s\n",
-                    silent1 ? "is silent" : "carries signal", silent2_head ? "is silent" : "carries signal");
-            return 1;
-        }
+        REQUIRE(!silent1 && !silent2_head, "test_n8_two_blocks_matches_reference: block 1 %s, the first hop of block 2 %s",
+                silent1 ? "is silent" : "carries signal", silent2_head ? "is silent" : "carries signal");
     }
     printf("test_n8_two_blocks_matches_reference: PASS\n");
     free(pcm_in); free(ainr_out); free(ref_out); free(ainr_pool); free(ref_pool);
@@ -216,10 +211,10 @@ static int test_postprocess_failure_recovery(const ErbTables *erb) {
     cfg.fft = 256;
     cfg.hop_in = hop;
 
-    if (ainr_get_mem_size(&cfg, &req) != AINR_OK) { fprintf(stderr, "ainr_get_mem_size fail\n"); return 1; }
+    REQUIRE(ainr_get_mem_size(&cfg, &req) == AINR_OK, "ainr_get_mem_size fail");
     pool = alloc_aligned((size_t)req.bytes, req.alignment);
     ainr_init_t(&cfg, erb, pool, (size_t)req.bytes, &ctx);
-    if (!ctx) { fprintf(stderr, "ainr_init fail\n"); return 1; }
+    REQUIRE(ctx, "ainr_init fail");
 
     pcm_in = (int16_t *)malloc((size_t)hop * sizeof(int16_t));
     pcm_out = (int16_t *)malloc((size_t)hop * sizeof(int16_t));
@@ -234,48 +229,38 @@ static int test_postprocess_failure_recovery(const ErbTables *erb) {
          * first one's samples. */
         for (pass = 0; pass < 2; ++pass) {
             rc = ainr_preprocess(ctx, pcm_in, &io);
-            if (rc != AINR_OK) { fprintf(stderr, "test_postprocess_failure_recovery: preprocess rc=%d\n", rc); return 1; }
+            REQUIRE(rc == AINR_OK, "test_postprocess_failure_recovery: preprocess rc=%d", rc);
             ainr_fill_accel(&io);   /* the accelerator "ran" successfully, but report failure anyway */
             rc = ainr_postprocess(ctx, -1 /* simulated bind/infer/readback failure */, pcm_out);
-            if (rc != AINR_OK) {
-                fprintf(stderr, "test_postprocess_failure_recovery: postprocess after failure rc=%d, "
-                                "expected AINR_OK (PCM still written)\n", rc);
-                return 1;
-            }
+            REQUIRE(rc == AINR_OK, "test_postprocess_failure_recovery: postprocess after failure rc=%d, "
+                    "expected AINR_OK (PCM still written)", rc);
         }
         /* Bypass is a pass-through, not silence -- a nonzero input must come back nonzero, not a
          * zeroed block (this is what ainr.h's doc comment claims). */
         for (i = 0; i < hop; ++i) { if (pcm_out[i] != 0) { all_zero = 0; break; } }
-        if (all_zero) {
-            fprintf(stderr, "test_postprocess_failure_recovery: bypassed block came back all-zero "
-                            "(expected pass-through, not silence)\n");
-            return 1;
-        }
+        REQUIRE(!all_zero, "test_postprocess_failure_recovery: bypassed block came back all-zero "
+                "(expected pass-through, not silence)");
         /* Each failed run (status -1) advanced the generation by one; the library zeroes its side and tells the
          * sample to reload the device state. */
-        if (ainr_state_generation(ctx) != gen_before + 2u) {
-            fprintf(stderr, "test_postprocess_failure_recovery: two failed runs moved state_generation "
-                            "%u -> %u, want +2\n", gen_before, ainr_state_generation(ctx));
-            return 1;
-        }
+        REQUIRE(ainr_state_generation(ctx) == gen_before + 2u,
+                "test_postprocess_failure_recovery: two failed runs moved state_generation %u -> %u, want +2",
+                gen_before, ainr_state_generation(ctx));
         /* A run that never started touches nothing. */
         gen_before = ainr_state_generation(ctx);
         rc = ainr_preprocess(ctx, pcm_in, &io);
-        if (rc != AINR_OK) { fprintf(stderr, "test_postprocess_failure_recovery: preprocess rc=%d\n", rc); return 1; }
+        REQUIRE(rc == AINR_OK, "test_postprocess_failure_recovery: preprocess rc=%d", rc);
         rc = ainr_postprocess(ctx, STREAM_RUN_NOT_STARTED, pcm_out);
-        if (rc != AINR_OK || ainr_state_generation(ctx) != gen_before) {
-            fprintf(stderr, "test_postprocess_failure_recovery: STREAM_RUN_NOT_STARTED rc=%d, generation %u -> %u\n",
-                    rc, gen_before, ainr_state_generation(ctx));
-            return 1;
-        }
+        REQUIRE(rc == AINR_OK && ainr_state_generation(ctx) == gen_before,
+                "test_postprocess_failure_recovery: STREAM_RUN_NOT_STARTED rc=%d, generation %u -> %u", rc, gen_before,
+                ainr_state_generation(ctx));
     }
 
     /* Next block must proceed normally -- nothing left stuck open. */
     rc = ainr_preprocess(ctx, pcm_in, &io);
-    if (rc != AINR_OK) { fprintf(stderr, "test_postprocess_failure_recovery: next block preprocess rc=%d\n", rc); return 1; }
+    REQUIRE(rc == AINR_OK, "test_postprocess_failure_recovery: next block preprocess rc=%d", rc);
     ainr_fill_accel(&io);
     rc = ainr_postprocess(ctx, 0, pcm_out);
-    if (rc != AINR_OK) { fprintf(stderr, "test_postprocess_failure_recovery: next block postprocess rc=%d\n", rc); return 1; }
+    REQUIRE(rc == AINR_OK, "test_postprocess_failure_recovery: next block postprocess rc=%d", rc);
 
     printf("test_postprocess_failure_recovery: PASS\n");
     free(pcm_in); free(pcm_out); free(pool);
@@ -300,29 +285,27 @@ static int test_sequence_misuse_and_reset(const ErbTables *erb) {
     cfg.fft = 256;
     cfg.hop_in = hop;
 
-    if (ainr_get_mem_size(&cfg, &req) != AINR_OK) { fprintf(stderr, "ainr_get_mem_size fail\n"); return 1; }
+    REQUIRE(ainr_get_mem_size(&cfg, &req) == AINR_OK, "ainr_get_mem_size fail");
     pool = alloc_aligned((size_t)req.bytes, req.alignment);
     ainr_init_t(&cfg, erb, pool, (size_t)req.bytes, &ctx);
-    if (!ctx) { fprintf(stderr, "ainr_init fail\n"); return 1; }
+    REQUIRE(ctx, "ainr_init fail");
 
     pcm_in = (int16_t *)malloc((size_t)hop * sizeof(int16_t));
     pcm_out = (int16_t *)malloc((size_t)hop * sizeof(int16_t));
     fill_pcm(pcm_in, hop, 4);
 
     rc = ainr_preprocess(ctx, pcm_in, &io);
-    if (rc != AINR_OK) { fprintf(stderr, "test_sequence_misuse_and_reset: first preprocess rc=%d\n", rc); return 1; }
+    REQUIRE(rc == AINR_OK, "test_sequence_misuse_and_reset: first preprocess rc=%d", rc);
     rc = ainr_preprocess(ctx, pcm_in, &io);   /* no matching postprocess yet -- must be refused */
-    if (rc != AINR_ERR_SEQUENCE) {
-        fprintf(stderr, "test_sequence_misuse_and_reset: second preprocess rc=%d, expected AINR_ERR_SEQUENCE\n", rc);
-        return 1;
-    }
+    REQUIRE(rc == AINR_ERR_SEQUENCE,
+            "test_sequence_misuse_and_reset: second preprocess rc=%d, expected AINR_ERR_SEQUENCE", rc);
 
     ainr_reset(ctx);   /* must clear the stuck "block_open" state */
     rc = ainr_preprocess(ctx, pcm_in, &io);
-    if (rc != AINR_OK) { fprintf(stderr, "test_sequence_misuse_and_reset: preprocess after reset rc=%d\n", rc); return 1; }
+    REQUIRE(rc == AINR_OK, "test_sequence_misuse_and_reset: preprocess after reset rc=%d", rc);
     ainr_fill_accel(&io);
     rc = ainr_postprocess(ctx, 0, pcm_out);
-    if (rc != AINR_OK) { fprintf(stderr, "test_sequence_misuse_and_reset: postprocess after reset rc=%d\n", rc); return 1; }
+    REQUIRE(rc == AINR_OK, "test_sequence_misuse_and_reset: postprocess after reset rc=%d", rc);
 
     printf("test_sequence_misuse_and_reset: PASS\n");
     free(pcm_in); free(pcm_out); free(pool);
@@ -333,12 +316,11 @@ int main(void) {
     DFN2Grid grid16 = make_grid_16k_256(1);
     ErbTables erb = erb_tables_synthetic(grid16.n_bins, grid16.n_erb);
 
-    if (test_n1_matches_reference(&erb) != 0) return 1;
-    if (test_n8_two_blocks_matches_reference(&erb) != 0) return 1;
-    if (test_postprocess_failure_recovery(&erb) != 0) return 1;
-    if (test_sequence_misuse_and_reset(&erb) != 0) return 1;
+    g_fail += test_n1_matches_reference(&erb);
+    g_fail += test_n8_two_blocks_matches_reference(&erb);
+    g_fail += test_postprocess_failure_recovery(&erb);
+    g_fail += test_sequence_misuse_and_reset(&erb);
 
     erb_tables_free(&erb);
-    printf("test_ainr_block: PASS\n");
-    return 0;
+    return stream_test_summary("test_ainr_block", AINR_TEST_MODEL_TAG, NULL);
 }

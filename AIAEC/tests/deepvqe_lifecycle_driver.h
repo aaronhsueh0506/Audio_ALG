@@ -10,7 +10,7 @@
  *     dvl_frame_fail         bypass, after zero_state when the run started
  *     dvl_post_process_freq  the call's frames, one per call, oldest first
  *
- * Not a second implementation under test: stream/aiaec/deepvqe_s/tests/verify_vs_sample.c keeps its own. */
+ * Not a second implementation under test: stream/aiaec/deepvqe_s/tests/verify_vs_oracle.c keeps its own. */
 #ifndef DEEPVQE_LIFECYCLE_DRIVER_H
 #define DEEPVQE_LIFECYCLE_DRIVER_H
 

@@ -1,6 +1,6 @@
 /* Host coverage for aiaec_preprocess() / aiaec_postprocess() through the real public API,
  * end to end, for one model. The Makefile compiles this file once per model (-DAIAEC_TEST_MODEL_ID=..., the id the
-   configs carry); the catalog is test_aiaec_model_id.c, batching, latency, pool gates and the state generation
+   configs carry); the model and graph tables are test_aiaec_model_id.c, batching, latency, pool gates and the state generation
  * have their own files.
  *
  *   DeepVQE-S (N=1 at 16k/256, N=1 and N=4 at 16k/512, N=1 and N=2 at 48k/1024): the block path against the

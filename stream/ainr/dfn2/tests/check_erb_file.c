@@ -162,7 +162,7 @@ int main(void) {
     erb_fixture_scratch_path(path, sizeof(path), "dfn2_stream_scratch_erb");
 
     for (i = 0; i < elems; ++i) { fwd[i] = (float)(i % 17) * 0.01f; }
-    erb_fixture_split_inv_bin_major(inv_bin_major, (int)n_bins, (int)n_erb);
+    erb_fixture_split_inv(inv_bin_major, (int)n_bins, (int)n_erb, 0);
     for (bin = 0; bin < n_bins; ++bin)
         for (band = 0; band < n_erb; ++band)
             inv_band_major[band * n_bins + bin] = inv_bin_major[bin * n_erb + band];

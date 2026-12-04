@@ -41,12 +41,6 @@ part-libs:
 
 TEST_DEPS := $(LIB) part-libs _aec_lib $(STREAM_ROOT)/common/tests/stream_test.h $(wildcard tests/*.h)
 
-# $(1) test source name, $(2) extra compile flags, $(3) the binary name (default: the source name).
-define BUILD_RUN
-	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(2) tests/$(1).c $(TEST_LIBS) $(LDFLAGS) -lm -o "$(OBJ_DIR)/$(or $(3),$(1))"
-	"$(OBJ_DIR)/$(or $(3),$(1))"
-endef
-
 test-front-events: $(TEST_DEPS) tests/test_front_events.c
 	$(call BUILD_RUN,test_front_events)
 

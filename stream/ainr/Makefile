@@ -22,8 +22,8 @@ include $(STREAM_ROOT)/common/stream.mk
 FWD = BACKEND=$(BACKEND) SIMD=$(SIMD) $(TOOLCHAIN_FWD)
 
 .PHONY: test dfn2-lib work-dumper graph-io-dumper \
-	test-ainr-model-id test-ainr-graph-io test-ainr-block test-ainr-batching test-ainr-freq test-ainr-nonfinite \
-	test-ainr-pool-gates test-ainr-state-generation test-ainr-latency test-ainr-atten-lim
+	test-model-id test-graph-io test-block test-batching test-freq test-nonfinite \
+	test-pool-gates test-state-generation test-latency test-atten-lim
 
 dfn2-lib:
 	+$(MAKE) --no-print-directory -C dfn2 $(FWD) lib
@@ -38,47 +38,53 @@ TEST_DEPS := $(LIB) dfn2-lib $(wildcard tests/*.h) dfn2/tests/erb_fixture.h ainr
 # model_id: cfg->model_id picks the model at run time: 0 and an unknown id are refused by every entry before the grid is
 # read; each model resolves its grids (the table's rows sized, initialised and given their graph and head count, every
 # other N in 1..64 AINR_ERR_NO_GRAPH, N = 65 refused).
-test-ainr-model-id: MODELS := full=AINR_MODEL_ID_FULL
-test-ainr-model-id: tests/test_ainr_model_id.c $(TEST_DEPS) | _cfg_guard
+test-model-id: MODELS := full=AINR_MODEL_ID_FULL
+test-model-id: tests/test_ainr_model_id.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,test_ainr_model_id,,,)
 
 # graph_io: the DFN2 graph rows (graph_io_dfn2.h) against ainr_get_graph_info() of their model and the StreamWork of real
 # preprocess calls, once per model. stream_check_work() links ../common/stream_check.c (never in the archive).
-test-ainr-graph-io: tests/test_ainr_graph_io.c ../common/stream_check.c $(TEST_DEPS) | _cfg_guard
+test-graph-io: tests/test_ainr_graph_io.c ../common/stream_check.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,test_ainr_graph_io,,../common/stream_check.c,)
 
-# block: ainr.h against dfn2_stream_* driven directly on the full model's real catalog grids.
-test-ainr-block: MODELS := full=AINR_MODEL_ID_FULL
-test-ainr-block: tests/test_ainr_block.c $(TEST_DEPS) | _cfg_guard
+# block: ainr.h against dfn2_stream_* driven directly on the full model's real grid-table rows.
+test-block: MODELS := full=AINR_MODEL_ID_FULL
+test-block: tests/test_ainr_block.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,test_ainr_block,,,)
 
 # batching: the mask_lookahead 0 model's block stream of every N > 1 row against the N == 1 stream.
-test-ainr-batching: MODELS := full_l0=AINR_MODEL_ID_FULL_L0
-test-ainr-batching: tests/test_ainr_batching.c $(TEST_DEPS) | _cfg_guard
+test-batching: MODELS := full_l0=AINR_MODEL_ID_FULL_L0
+test-batching: tests/test_ainr_batching.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,test_ainr_batching,,,)
 
-test-ainr-freq: MODELS := full=AINR_MODEL_ID_FULL
-test-ainr-freq: tests/test_ainr_freq.c $(TEST_DEPS) | _cfg_guard
+# The _freq family against the PCM family around an external AcStft / AcIstft; N > 1 packet ordering.
+test-freq: MODELS := full=AINR_MODEL_ID_FULL
+test-freq: tests/test_ainr_freq.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,test_ainr_freq,,,)
 
-test-ainr-nonfinite: MODELS := full=AINR_MODEL_ID_FULL lite=AINR_MODEL_ID_LITE
-test-ainr-nonfinite: tests/test_ainr_nonfinite.c $(TEST_DEPS) | _cfg_guard
+# NaN / Inf / over-limit input refused before any state change; the accepted limits.
+test-nonfinite: MODELS := full=AINR_MODEL_ID_FULL lite=AINR_MODEL_ID_LITE
+test-nonfinite: tests/test_ainr_nonfinite.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,test_ainr_nonfinite,,,)
 
-test-ainr-pool-gates: MODELS := full=AINR_MODEL_ID_FULL lite=AINR_MODEL_ID_LITE
-test-ainr-pool-gates: tests/test_ainr_pool_gates.c $(TEST_DEPS) | _cfg_guard
+# Short and misaligned pools refused, ERB table refusals, pool sizes pinned.
+test-pool-gates: MODELS := full=AINR_MODEL_ID_FULL lite=AINR_MODEL_ID_LITE
+test-pool-gates: tests/test_ainr_pool_gates.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,test_ainr_pool_gates,,,)
 
-test-ainr-state-generation: MODELS := full=AINR_MODEL_ID_FULL lite=AINR_MODEL_ID_LITE
-test-ainr-state-generation: tests/test_ainr_state_generation.c $(TEST_DEPS) | _cfg_guard
+# The state generation: 1 after init, its steps on reset and on every run status.
+test-state-generation: MODELS := full=AINR_MODEL_ID_FULL lite=AINR_MODEL_ID_LITE
+test-state-generation: tests/test_ainr_state_generation.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,test_ainr_state_generation,,,)
 
-test-ainr-latency: MODELS := full=AINR_MODEL_ID_FULL lite=AINR_MODEL_ID_LITE
-test-ainr-latency: tests/test_ainr_latency.c $(TEST_DEPS) | _cfg_guard
+# The output trails the input by the model's latency, every N, and a pulse comes back that much later.
+test-latency: MODELS := full=AINR_MODEL_ID_FULL lite=AINR_MODEL_ID_LITE
+test-latency: tests/test_ainr_latency.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,test_ainr_latency,,,)
 
-test-ainr-atten-lim: MODELS := full=AINR_MODEL_ID_FULL lite=AINR_MODEL_ID_LITE
-test-ainr-atten-lim: tests/test_ainr_atten_lim.c $(TEST_DEPS) | _cfg_guard
+# ainr_set_atten_lim*(): the limit reaches the enhance stage, survives a reset, and its refusals.
+test-atten-lim: MODELS := full=AINR_MODEL_ID_FULL lite=AINR_MODEL_ID_LITE
+test-atten-lim: tests/test_ainr_atten_lim.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,test_ainr_atten_lim,,,)
 
 # work-dumper: builds tests/dump_work.c once per model of MODELS and prints the binaries' paths, one per line in MODELS
@@ -100,8 +106,8 @@ $(OBJ_DIR)/dump_graph_io: tests/dump_graph_io.c graph_io_dfn2.h ../common/graph_
 graph-io-dumper: $(OBJ_DIR)/dump_graph_io
 	@echo "$(abspath $(OBJ_DIR))/dump_graph_io"
 
-test: test-ainr-model-id test-ainr-graph-io test-ainr-block test-ainr-batching test-ainr-freq test-ainr-nonfinite \
-	test-ainr-pool-gates test-ainr-state-generation test-ainr-latency test-ainr-atten-lim
+test: test-model-id test-graph-io test-block test-batching test-freq test-nonfinite \
+	test-pool-gates test-state-generation test-latency test-atten-lim
 
 clean::
 	+$(MAKE) --no-print-directory -C dfn2 clean

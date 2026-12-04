@@ -198,7 +198,9 @@ static void run_grid(int sample_rate, int n_fft) {
 }
 
 int main(void) {
+    char detail[32];
     run_grid(16000, 256);
     run_grid(48000, 1024);
-    return stream_test_summary("pcm_events", NULL, NULL);
+    snprintf(detail, sizeof detail, "2 grid(s), %d checks", g_checks);
+    return stream_test_summary("pcm_events", NULL, detail);
 }

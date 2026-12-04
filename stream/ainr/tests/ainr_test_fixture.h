@@ -9,12 +9,22 @@
 #include <stdlib.h>
 
 #include "../ainr.h"
-#include "../dfn2/tests/erb_fixture.h"   /* erb_fixture_split_inv_band_major() */
+#include "../dfn2/tests/erb_fixture.h"   /* erb_fixture_split_inv() */
+#include "stream_test.h"
 
 /* The model the test configs carry: the full model unless the build passes -DAINR_TEST_MODEL_ID (the Makefile runs the
- * per-model suites with AINR_MODEL_ID_LITE too, test-ainr-batching and test-ainr-graph-io with AINR_MODEL_ID_FULL_L0). */
+ * per-model suites with AINR_MODEL_ID_LITE too, test-batching and test-graph-io with AINR_MODEL_ID_FULL_L0). */
 #ifndef AINR_TEST_MODEL_ID
 #define AINR_TEST_MODEL_ID AINR_MODEL_ID_FULL
+#endif
+
+/* The summary tag of a per-model run. */
+#if AINR_TEST_MODEL_ID == AINR_MODEL_ID_LITE
+#define AINR_TEST_MODEL_TAG "lite"
+#elif AINR_TEST_MODEL_ID == AINR_MODEL_ID_FULL_L0
+#define AINR_TEST_MODEL_TAG "full_l0"
+#else
+#define AINR_TEST_MODEL_TAG "full"
 #endif
 
 /* ERB_PATTERN: fwd[i] = (i % 17) * 0.01 and an inverse that splits bin k 0.75 / 0.25 over bands k % n_erb and
@@ -59,7 +69,7 @@ static inline ErbTables erb_tables(int n_bins, int n_erb, AinrFixtureErb mode)
             }
     } else {
         for (i = 0; i < elems; ++i) t.fwd[i] = (float)(i % 17) * 0.01f;
-        erb_fixture_split_inv_band_major(t.inv, n_bins, n_erb);
+        erb_fixture_split_inv(t.inv, n_bins, n_erb, 1);
     }
     return t;
 }
@@ -110,9 +120,7 @@ static inline void fill_pcm(int16_t *pcm, int n, int seed)
 
 static inline void *alloc_aligned(size_t bytes, unsigned int alignment)
 {
-    void *p = NULL;
-    if (posix_memalign(&p, (size_t)alignment, bytes) != 0) { fprintf(stderr, "posix_memalign fail\n"); exit(1); }
-    return p;
+    return stream_test_alloc(bytes, (size_t)alignment, -1);
 }
 
 #endif /* AINR_TEST_FIXTURE_H */

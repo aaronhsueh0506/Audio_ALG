@@ -331,7 +331,7 @@ static void run_row(const Row *r) {
         size_t i;
         for (i = 0; i < (size_t)nb * (size_t)g.n_erb; ++i) fwd[i] = (float)(i % 17) * 0.01f;
     }
-    erb_fixture_split_inv_band_major(inv, nb, g.n_erb);
+    erb_fixture_split_inv(inv, nb, g.n_erb, 1);
     for (freq = 0; freq < 2; ++freq) {
         Out st, ref, bad;
         size_t i, n = (size_t)BLOCKS * (size_t)r->N * (freq ? 2u * (size_t)nb : (size_t)g.hop), nz = 0;

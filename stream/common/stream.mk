@@ -9,8 +9,9 @@
 #   MODELS, MODEL_DEFINE   for RUN_PER_MODEL: `tag=ID ...` and the macro name that carries the ID
 #   TEST_LIBS         what a test links after its own sources (default: the archive, then audiolib)
 # Provides: CC CXX AR CFLAGS LDFLAGS (defaults), SIMD BACKEND WERROR EXTRA_CFLAGS handling, COMMON_LIB and
-# COMMON_HEADERS, SIMD_CPPFLAGS, BUILD_DIR OBJ_DIR LIB LIB_OBJECTS, the object rule, and the targets all lib
-# print-lib-path print-sources audit-no-stdio clean (clean:: also takes extra recipes) _cfg_guard.
+# COMMON_HEADERS, SIMD_CPPFLAGS, BUILD_DIR OBJ_DIR LIB LIB_OBJECTS, the object rule, the test recipes RUN_PER_MODEL and
+# BUILD_RUN, and the targets all lib print-lib-path print-sources audit-no-stdio clean (clean:: also takes extra
+# recipes) _cfg_guard.
 
 ifeq ($(strip $(STREAM_ROOT)),)
 $(error STREAM_ROOT must be set before including stream.mk)
@@ -105,4 +106,11 @@ define RUN_PER_MODEL
 	    -o "$(OBJ_DIR)/$(1)_$$tag"; \
 	  "$(OBJ_DIR)/$(1)_$$tag" $(4); \
 	done
+endef
+
+# One test source built against TEST_LIBS and run once:
+#   $(call BUILD_RUN,<tests/NAME.c without .c>,<extra cflags>,<binary name, default NAME>,<run arguments>)
+define BUILD_RUN
+	$(CC) $(CFLAGS) $(SIMD_CPPFLAGS) $(2) tests/$(1).c $(TEST_LIBS) $(LDFLAGS) -lm -o "$(OBJ_DIR)/$(or $(3),$(1))"
+	"$(OBJ_DIR)/$(or $(3),$(1))" $(4)
 endef

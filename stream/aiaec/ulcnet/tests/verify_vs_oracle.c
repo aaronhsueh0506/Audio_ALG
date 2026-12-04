@@ -43,10 +43,10 @@ static int shared_fake(long long ghop, int force_fail, UlcnetPrepostOutputs *out
     return 0;
 }
 
-/* ---- driver: independent re-implementation of the board sample's loop, including its own
+/* ---- driver: independent re-implementation of the stream's per-hop loop, including its own
  * alignment-edge/reprime bookkeeping (had_hop/prev_solid/reprime_remaining), so this test can
  * exercise the SAME contract ulcnet_stream.c implements, hop-identical, from a clean reference. */
-typedef struct BoardDriver {
+typedef struct OracleDriver {
     UlcnetGrid grid;
     FftHandle *fft;
     AcStft *stft_err; void *stft_err_pool;
@@ -57,9 +57,9 @@ typedef struct BoardDriver {
     int had_hop;
     int prev_solid;
     unsigned reprime_remaining;
-} BoardDriver;
+} OracleDriver;
 
-static int board_init(BoardDriver *d, const UlcnetGrid *grid) {
+static int oracle_init(OracleDriver *d, const UlcnetGrid *grid) {
     AcStftConfig scfg;
     UlcnetPrepostConfig pcfg;
     size_t n_bins = (size_t)grid->n_bins, hop = (size_t)grid->hop;
@@ -114,16 +114,16 @@ static int board_init(BoardDriver *d, const UlcnetGrid *grid) {
 }
 
 /* What an alignment edge does: the model only (state, generation); the analysis and the synthesis keep running. */
-static void board_restart_model(BoardDriver *d) {
+static void oracle_restart_model(OracleDriver *d) {
     ulcnet_prepost_reset(d->prepost);
 }
 
-/* Explicit, caller-driven reset (NOT from an alignment edge): the board sample has no equivalent
+/* Explicit, caller-driven reset (NOT from an alignment edge): the loop has no equivalent
  * call site, so this is built directly from ulcnet_stream.h's documented contract for
  * ulcnet_stream_reset() -- also clears had_hop/prev_solid/reprime_remaining, so the next hop is
  * exactly like the first hop after init. */
-static void board_explicit_reset(BoardDriver *d) {
-    board_restart_model(d);
+static void oracle_explicit_reset(OracleDriver *d) {
+    oracle_restart_model(d);
     ac_stft_reset(d->stft_err);
     ac_stft_reset(d->stft_far);
     ac_istft_reset(d->istft);
@@ -133,13 +133,13 @@ static void board_explicit_reset(BoardDriver *d) {
 }
 
 /* The hop's frame is the error spectrum, state and generation untouched. */
-static void board_identity(BoardDriver *d) {
+static void oracle_identity(OracleDriver *d) {
     size_t bytes = (size_t)d->grid.n_bins * sizeof(float);
     memcpy(d->enh_re, d->err_re, bytes);
     memcpy(d->enh_im, d->err_im, bytes);
 }
 
-static int board_always_bypass_pre(BoardDriver *d, const int16_t *err_in, const int16_t *far_in) {
+static int oracle_always_bypass_pre(OracleDriver *d, const int16_t *err_in, const int16_t *far_in) {
     int hop = d->grid.hop, k;
     for (k = 0; k < hop; ++k) {
         d->err_f[k] = (float)err_in[k] / 32768.0f;
@@ -147,20 +147,20 @@ static int board_always_bypass_pre(BoardDriver *d, const int16_t *err_in, const 
     }
     ac_stft_push_planar(d->stft_err, d->err_f, d->err_re, d->err_im);
     ac_stft_push_planar(d->stft_far, d->far_f, d->far_re, d->far_im);
-    board_identity(d);
+    oracle_identity(d);
     return 0;
 }
 
 /* Stage 3 (alignment edge) + Stage 4 + the reprime-or-views half of Stage 5, taking
- * err_in/far_in already as full-scale float, exactly like the real board sample's own Stage 4
- * (alg_ai3_alignulcnet.c:1582: AecResidualView.formed_hop and its float ref_f straight into
+ * err_in/far_in already as full-scale float, exactly like a caller that has the AEC's own
+ * float residual (AecResidualView.formed_hop and its float ref_f straight into
  * ac_stft_push_planar, no int16 step at all). Returns 1 (a real accelerator job is due, in/out
  * filled), 0 (reprime: already bypassed, in/out untouched/meaningless), -1 (contract error). */
-static int board_pre_f32(BoardDriver *d, const float *err_in, const float *far_in,
+static int oracle_pre_f32(OracleDriver *d, const float *err_in, const float *far_in,
                          UlcnetStreamEvent delay, UlcnetPrepostInputs *in, UlcnetPrepostOutputs *out) {
     int edge = delay.changed || (d->had_hop && !d->prev_solid && delay.solid);
     if (edge) {
-        board_restart_model(d);
+        oracle_restart_model(d);
         d->reprime_remaining = ULCNET_STREAM_REPRIME_FRAMES;
     }
     d->had_hop = 1;
@@ -171,7 +171,7 @@ static int board_pre_f32(BoardDriver *d, const float *err_in, const float *far_i
 
     if (d->reprime_remaining > 0) {
         d->reprime_remaining--;
-        board_identity(d);
+        oracle_identity(d);
         return 0;
     }
     if (ulcnet_prepost_pre_frame(d->prepost, 0, d->err_re, d->err_im, d->far_re, d->far_im, 0) != 0) return -1;
@@ -179,16 +179,16 @@ static int board_pre_f32(BoardDriver *d, const float *err_in, const float *far_i
     return 1;
 }
 
-/* int16 convenience wrapper around board_pre_f32: converts (/32768.0f) into the per-hop float scratch, then runs
- * board_pre_f32's path. */
-static int board_pre(BoardDriver *d, const int16_t *err_in, const int16_t *far_in,
+/* int16 convenience wrapper around oracle_pre_f32: converts (/32768.0f) into the per-hop float scratch, then runs
+ * oracle_pre_f32's path. */
+static int oracle_pre(OracleDriver *d, const int16_t *err_in, const int16_t *far_in,
                      UlcnetStreamEvent delay, UlcnetPrepostInputs *in, UlcnetPrepostOutputs *out) {
     int hop = d->grid.hop, k;
     for (k = 0; k < hop; ++k) {
         d->err_f[k] = (float)err_in[k] / 32768.0f;
         d->far_f[k] = (float)far_in[k] / 32768.0f;
     }
-    return board_pre_f32(d, d->err_f, d->far_f, delay, in, out);
+    return oracle_pre_f32(d, d->err_f, d->far_f, delay, in, out);
 }
 
 /* The stream's f32 entry fed int16 samples converted the same way (/32768.0f). */
@@ -207,8 +207,8 @@ static int stream_pre_s16(UlcnetStream *s, int hop, const int16_t *err_in, const
 }
 
 /* Stage 5's close + synthesis. `pre_rc` selects whether to validate the run or restart (1: a real frame was opened)
- * or skip it entirely (0: identity already staged in board_pre -- ai_rc is ignored). */
-static int board_post(BoardDriver *d, int pre_rc, int ai_rc, int16_t *pcm_out, int *written_out) {
+ * or skip it entirely (0: identity already staged in oracle_pre -- ai_rc is ignored). */
+static int oracle_post(OracleDriver *d, int pre_rc, int ai_rc, int16_t *pcm_out, int *written_out) {
     int hop = d->grid.hop, k, written = 0;
     if (pre_rc == 1) {
         int ok = 0;
@@ -220,7 +220,7 @@ static int board_post(BoardDriver *d, int pre_rc, int ai_rc, int16_t *pcm_out, i
         } else if (ai_rc != STREAM_RUN_NOT_STARTED) {
             ulcnet_prepost_zero_state(d->prepost);
         }
-        if (!ok) board_identity(d);
+        if (!ok) oracle_identity(d);
     }
     written = ac_istft_push_planar(d->istft, d->enh_re, d->enh_im, d->hop_out);
     if (written_out) *written_out = written;
@@ -234,7 +234,7 @@ static int board_post(BoardDriver *d, int pre_rc, int ai_rc, int16_t *pcm_out, i
     return 1;
 }
 
-static uint32_t board_generation(const BoardDriver *d) {
+static uint32_t oracle_generation(const OracleDriver *d) {
     return ulcnet_prepost_state_generation(d->prepost);
 }
 
@@ -266,7 +266,7 @@ typedef struct Stats {
  * would see it. ---- */
 static int run_matrix(int inject_shift) {
     UlcnetGrid grid = make_grid();
-    BoardDriver A, C;   /* C: always-bypass reference, same input sequence from hop 0, for the
+    OracleDriver A, C;   /* C: always-bypass reference, same input sequence from hop 0, for the
                          * fail-open row -- the OLA's overlap memory is exactly one hop deep
                          * (50% overlap), so comparing A against C only becomes meaningful once
                          * at least two CONSECUTIVE hops are bypassed on A (see the fail-open row
@@ -282,8 +282,8 @@ static int run_matrix(int inject_shift) {
     int fail_violations = 0;
 
     memset(&st, 0, sizeof(st));
-    if (board_init(&A, &grid) != 0) { fprintf(stderr, "board_init A failed\n"); return -1; }
-    if (board_init(&C, &grid) != 0) { fprintf(stderr, "board_init C failed\n"); return -1; }
+    if (oracle_init(&A, &grid) != 0) { fprintf(stderr, "oracle_init A failed\n"); return -1; }
+    if (oracle_init(&C, &grid) != 0) { fprintf(stderr, "oracle_init C failed\n"); return -1; }
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = grid;
@@ -336,7 +336,7 @@ static int run_matrix(int inject_shift) {
             far_in[k] = (int16_t)(((long long)k * 13 + ghop * 3) % 97 - 48);
         }
 
-        gen_before_a = board_generation(&A);
+        gen_before_a = oracle_generation(&A);
         gen_before_b = ulcnet_stream_state_generation(B);
         if (gen_before_a != gen_before_b) {
             fprintf(stderr, "hop %lld: generation mismatch BEFORE this hop's own work, A=%u B=%u\n",
@@ -344,7 +344,7 @@ static int run_matrix(int inject_shift) {
             st.mismatches++;
         }
 
-        pre_rc_a = board_pre(&A, err_in, far_in, delay, &in_a, &out_a);
+        pre_rc_a = oracle_pre(&A, err_in, far_in, delay, &in_a, &out_a);
         pre_rc_b = stream_pre_s16(B, hop, err_in, far_in, delay, &io_b);
         if (pre_rc_a != pre_rc_b) {
             fprintf(stderr, "hop %lld: pre_rc mismatch A=%d B=%d\n", ghop, pre_rc_a, pre_rc_b);
@@ -382,7 +382,7 @@ static int run_matrix(int inject_shift) {
             }
         }
 
-        post_rc_a = board_post(&A, pre_rc_a, ai_rc, pcm_a, &written_a);
+        post_rc_a = oracle_post(&A, pre_rc_a, ai_rc, pcm_a, &written_a);
         post_rc_b = ulcnet_stream_post_process(B, ai_rc, pcm_b);
         written_b = (post_rc_b == 1) ? hop : (post_rc_b == 0 ? 0 : -1);
 
@@ -407,7 +407,7 @@ static int run_matrix(int inject_shift) {
         }
         memcpy(prev_pcm_b, pcm_b, (size_t)hop * sizeof(int16_t));
 
-        gen_after_a = board_generation(&A);
+        gen_after_a = oracle_generation(&A);
         gen_after_b = ulcnet_stream_state_generation(B);
         if (gen_after_a != gen_after_b) {
             fprintf(stderr, "hop %lld: generation mismatch A=%u B=%u\n", ghop, gen_after_a, gen_after_b);
@@ -430,12 +430,12 @@ static int run_matrix(int inject_shift) {
 
         /* Always advance C (the always-bypass reference) with the identical input, so its OLA
          * history is the pure-passthrough-from-hop-0 reference at every ghop. */
-        if (board_always_bypass_pre(&C, err_in, far_in) != 0) {
-            fprintf(stderr, "hop %lld: board_always_bypass_pre (C) failed\n", ghop);
+        if (oracle_always_bypass_pre(&C, err_in, far_in) != 0) {
+            fprintf(stderr, "hop %lld: oracle_always_bypass_pre (C) failed\n", ghop);
             st.mismatches++;
         } else {
             int wr_c = 0;
-            (void)board_post(&C, 0, 0, pcm_c, &wr_c);
+            (void)oracle_post(&C, 0, 0, pcm_c, &wr_c);
         }
 
         /* Fail-open row (Row 4): the OLA's overlap memory is exactly one hop deep (50% overlap,
@@ -492,12 +492,12 @@ static int run_matrix(int inject_shift) {
 
 /* ---- Row 5: explicit ulcnet_stream_reset() must not leave had_hop/prev_solid stale, or the very
  * next hop with solid=1 would spuriously re-trigger a second reset+reprime. This is an API-level
- * check (the board sample has no call site for an "explicit reset separate from an alignment
- * edge"); board_explicit_reset() is this test's own reference, built from ulcnet_stream.h's own
- * documented ulcnet_stream_reset() contract, against the independent board re-implementation. ---- */
+ * check (the oracle loop has no call site for an "explicit reset separate from an alignment
+ * edge"); oracle_explicit_reset() is this test's own reference, built from ulcnet_stream.h's own
+ * documented ulcnet_stream_reset() contract, against the independent re-implementation. ---- */
 static int run_explicit_reset_row(void) {
     UlcnetGrid grid = make_grid();
-    BoardDriver A;
+    OracleDriver A;
     UlcnetStreamConfig cfg;
     StreamPoolDesc req;
     UlcnetStream *B;
@@ -511,7 +511,7 @@ static int run_explicit_reset_row(void) {
     UlcnetHopIO io_b;
     int pre_rc_a, pre_rc_b;
 
-    if (board_init(&A, &grid) != 0) return -1;
+    if (oracle_init(&A, &grid) != 0) return -1;
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = grid;
     if (ulcnet_stream_get_mem_size(&cfg, &req) != 0) return -1;
@@ -529,14 +529,14 @@ static int run_explicit_reset_row(void) {
     memset(&delay, 0, sizeof(delay));
     delay.changed = 0; delay.solid = 0;
     for (k = 0; k < 3; ++k) {
-        pre_rc_a = board_pre(&A, err_in, far_in, delay, &in_a, &out_a);
+        pre_rc_a = oracle_pre(&A, err_in, far_in, delay, &in_a, &out_a);
         pre_rc_b = stream_pre_s16(B, hop, err_in, far_in, delay, &io_b);
-        (void)board_post(&A, pre_rc_a, 0, pcm_a, NULL);
+        (void)oracle_post(&A, pre_rc_a, 0, pcm_a, NULL);
         (void)ulcnet_stream_post_process(B, 0, pcm_b);
     }
 
     /* Explicit reset, NOT via an alignment edge, on both sides. */
-    board_explicit_reset(&A);
+    oracle_explicit_reset(&A);
     ulcnet_stream_reset(B);
 
     /* Next hop: solid flips to 1, changed stays 0. If had_hop/prev_solid were left stale, this
@@ -544,7 +544,7 @@ static int run_explicit_reset_row(void) {
      * (pre_rc == 0). Correct behavior: this is "the first hop after a reset," so no edge fires --
      * pre_rc == 1. */
     delay.changed = 0; delay.solid = 1;
-    pre_rc_a = board_pre(&A, err_in, far_in, delay, &in_a, &out_a);
+    pre_rc_a = oracle_pre(&A, err_in, far_in, delay, &in_a, &out_a);
     pre_rc_b = stream_pre_s16(B, hop, err_in, far_in, delay, &io_b);
 
     if (pre_rc_a != 1) {
@@ -563,7 +563,7 @@ static int run_explicit_reset_row(void) {
         violations++;
     }
 
-    (void)board_post(&A, pre_rc_a, 0, pcm_a, NULL);
+    (void)oracle_post(&A, pre_rc_a, 0, pcm_a, NULL);
     (void)ulcnet_stream_post_process(B, 0, pcm_b);
 
     printf("explicit-reset row: %s (pre_rc after explicit reset + solid=1 next hop: A=%d B=%d, "
@@ -575,11 +575,11 @@ static int run_explicit_reset_row(void) {
 }
 
 /* ---- Row 6 (float entry point): drives ulcnet_stream_pre_process() with REAL float input (a fractional-sine
- * signal, not exactly representable in int16) against board_pre_f32(), a board reference that never quantizes to int16
+ * signal, not exactly representable in int16) against oracle_pre_f32(), a reference that never quantizes to int16
  * either. Every other row feeds both sides from int16-sourced samples, which are exactly representable. ---- */
 static int run_float_entry_row(void) {
     UlcnetGrid grid = make_grid();
-    BoardDriver D;
+    OracleDriver D;
     UlcnetStreamConfig cfg;
     StreamPoolDesc req;
     UlcnetStream *E;
@@ -590,7 +590,7 @@ static int run_float_entry_row(void) {
     int h, k, violations = 0;
     const int total_hops = 6;
 
-    if (board_init(&D, &grid) != 0) return -1;
+    if (oracle_init(&D, &grid) != 0) return -1;
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = grid;
     if (ulcnet_stream_get_mem_size(&cfg, &req) != 0) return -1;
@@ -622,7 +622,7 @@ static int run_float_entry_row(void) {
             far_f[k] = 0.08f * sinf(0.021f * (float)(k + h * hop) + 1.0f) - 0.0000777f;
         }
 
-        pre_rc_d = board_pre_f32(&D, err_f, far_f, delay, &in_d, &out_d);
+        pre_rc_d = oracle_pre_f32(&D, err_f, far_f, delay, &in_d, &out_d);
         pre_rc_e = ulcnet_stream_pre_process(E, err_f, far_f, &delay, &io_e);
         if (pre_rc_e == 1 && io_e.action == STREAM_WORK_BYPASS) pre_rc_e = 0;
         if (pre_rc_d != pre_rc_e) {
@@ -643,7 +643,7 @@ static int run_float_entry_row(void) {
         ai_rc = (pre_rc_d == 1) ? shared_fake(h, 0, &out_d) : 0;
         if (pre_rc_e == 1) (void)shared_fake(h, 0, &io_e.outputs);
 
-        post_rc_d = board_post(&D, pre_rc_d, ai_rc, pcm_d, NULL);
+        post_rc_d = oracle_post(&D, pre_rc_d, ai_rc, pcm_d, NULL);
         post_rc_e = ulcnet_stream_post_process(E, ai_rc, pcm_e);
         if (post_rc_d != post_rc_e || memcmp(pcm_d, pcm_e, (size_t)hop * sizeof(int16_t)) != 0) {
             fprintf(stderr, "float-entry row: hop %d: PCM/rc mismatch D vs E (rc %d/%d)\n",
@@ -653,7 +653,7 @@ static int run_float_entry_row(void) {
     }
 
     if (violations == 0)
-        printf("float-entry row: PASS (f32 entry matches an unquantized board reference bit-exact)\n");
+        printf("float-entry row: PASS (f32 entry matches an unquantized reference bit-exact)\n");
 
     free(err_f); free(far_f); free(pcm_d); free(pcm_e);
     free(pool_e);

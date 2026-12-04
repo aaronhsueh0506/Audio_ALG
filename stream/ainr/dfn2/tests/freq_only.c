@@ -178,7 +178,7 @@ static void run_row(const Row *r) {
     if (!fwd || !inv) exit(2);
     snprintf(label, sizeof(label), "%d/%d n_erb %d N=%d", r->sr, r->fft, r->n_erb, r->n);
     for (i = 0; i < elems; ++i) fwd[i] = (float)(i % 17) * 0.01f;
-    erb_fixture_split_inv_band_major(inv, g.n_bins, g.n_erb);
+    erb_fixture_split_inv(inv, g.n_bins, g.n_erb, 1);
 
     memset(&cfull, 0, sizeof(cfull));
     cfull.grid = g;
@@ -224,6 +224,6 @@ int main(void) {
     char detail[32];
     size_t i;
     for (i = 0; i < sizeof(ROWS) / sizeof(ROWS[0]); ++i) run_row(&ROWS[i]);
-    snprintf(detail, sizeof detail, "%d grid(s)", (int)(sizeof(ROWS) / sizeof(ROWS[0])));
+    snprintf(detail, sizeof detail, "%d grid(s), %d checks", (int)(sizeof(ROWS) / sizeof(ROWS[0])), g_checks);
     return stream_test_summary("freq_only", DFN2_TEST_MASK_ONLY ? "mask_only" : "full", detail);
 }

@@ -4,11 +4,11 @@
  * scale 1.0, PCM as int16 / 32768) feeds E == P, and an AcIstft (the same config, AC_OLA_ACCUMULATE) turns the
  * enhanced spectra back into PCM. Covers:
  *
- *   1. N=1, both shipped catalog grids (16kHz/256, 48kHz/1024): ainr_preprocess()/ainr_postprocess() (PCM
+ *   1. N=1, both shipped grid-table rows (16kHz/256, 48kHz/1024): ainr_preprocess()/ainr_postprocess() (PCM
  *      family) vs ainr_preprocess_freq()/ainr_postprocess_freq() through the test's own AcStft and AcIstft on
  *      the same PCM and the same fake-accelerator fill -- the PCM written back is bit-exact, with a forced
  *      bypass hop (run_status != 0) mixed into the run.
- *   2. N > 1 packet ordering through the public _freq API on the catalog's 16 kHz/256 N=8 row: a committed block
+ *   2. N > 1 packet ordering through the public _freq API on the graph table's 16 kHz/256 N=8 row: a committed block
  *      followed by a bypassed one, and the PCM family against _freq + AcIstft bit-exact over the same blocks.
  *
  * The lite model's missing coefs/alpha outputs are already covered by ainr.h's own StreamWork contract
@@ -89,9 +89,9 @@ static void audio_synthesise(Audio *a, int n, const float *re, const float *im, 
     }
 }
 
-/* ---- Test 1: N=1 catalog grid -- the PCM family vs _freq (E == P) through the caller's AcStft / AcIstft. ---- */
+/* ---- Test 1: N=1 grid-table row -- the PCM family vs _freq (E == P) through the caller's AcStft / AcIstft. ---- */
 
-static int run_family_consistency(int sr, int fft, int n_erb, int hops,
+static int test_family_consistency(int sr, int fft, int n_erb, int hops,
                                    int bypass_hop, const char *label) {
     AinrConfig cfg = {0};
     cfg.model_id = AINR_TEST_MODEL_ID;
@@ -109,8 +109,8 @@ static int run_family_consistency(int sr, int fft, int n_erb, int hops,
     cfg.fft = fft;
     cfg.hop_in = hop;   /* N = 1 */
 
-    if (ainr_get_mem_size(&cfg, &req_pcm) != AINR_OK) { fprintf(stderr, "%s: get_mem_size fail\n", label); return 1; }
-    if (ainr_get_mem_size_freq(&cfg, &req_freq) != AINR_OK) { fprintf(stderr, "%s: get_mem_size_freq fail\n", label); return 1; }
+    REQUIRE(ainr_get_mem_size(&cfg, &req_pcm) == AINR_OK, "%s: get_mem_size fail", label);
+    REQUIRE(ainr_get_mem_size_freq(&cfg, &req_freq) == AINR_OK, "%s: get_mem_size_freq fail", label);
 
     ErbTables erb = erb_tables_synthetic(n_bins, n_erb);
 
@@ -118,8 +118,8 @@ static int run_family_consistency(int sr, int fft, int n_erb, int hops,
     ainr_init_t(&cfg, &erb, pool_pcm, (size_t)req_pcm.bytes, &ctx_pcm);
     pool_freq = alloc_aligned((size_t)req_freq.bytes, req_freq.alignment);
     ainr_init_freq_t(&cfg, &erb, pool_freq, (size_t)req_freq.bytes, &ctx_freq);
-    if (!ctx_pcm || !ctx_freq) { fprintf(stderr, "%s: init fail\n", label); return 1; }
-    if (audio_open(&audio, fft)) { fprintf(stderr, "%s: test stft/istft init fail\n", label); return 1; }
+    REQUIRE(ctx_pcm && ctx_freq, "%s: init fail", label);
+    REQUIRE(!audio_open(&audio, fft), "%s: test stft/istft init fail", label);
 
     pcm_in = (int16_t *)malloc((size_t)hops * (size_t)hop * sizeof(int16_t));
     pcm_ref = (int16_t *)malloc((size_t)hops * (size_t)hop * sizeof(int16_t));
@@ -137,23 +137,23 @@ static int run_family_consistency(int sr, int fft, int n_erb, int hops,
 
         /* PCM family (reference). */
         rc = ainr_preprocess(ctx_pcm, pcm_in + (size_t)i * (size_t)hop, &io_pcm);
-        if (rc != 0) { fprintf(stderr, "%s: pcm preprocess rc=%d at hop %d\n", label, rc, i); bad = 1; break; }
+        if (rc != 0) { CHECK(0, "%s: pcm preprocess rc=%d at hop %d", label, rc, i); bad = 1; break; }
         fill_accel(&io_pcm, i);
         rc = ainr_postprocess(ctx_pcm, run_status, pcm_ref + (size_t)i * (size_t)hop);
-        if (rc != AINR_OK) { fprintf(stderr, "%s: pcm postprocess rc=%d at hop %d\n", label, rc, i); bad = 1; break; }
+        if (rc != AINR_OK) { CHECK(0, "%s: pcm postprocess rc=%d at hop %d", label, rc, i); bad = 1; break; }
 
         /* _freq family, E == P from the caller's AcStft of the SAME PCM hop, same fill -- then the caller's ISTFT. */
         audio_analyse(&audio, pcm_in + (size_t)i * (size_t)hop, 1, af_re, af_im);
         rc = ainr_preprocess_freq(ctx_freq, af_re, af_im, af_re, af_im, &io_freq);
-        if (rc != 0) { fprintf(stderr, "%s: freq preprocess rc=%d at hop %d\n", label, rc, i); bad = 1; break; }
+        if (rc != 0) { CHECK(0, "%s: freq preprocess rc=%d at hop %d", label, rc, i); bad = 1; break; }
         fill_accel(&io_freq, i);
         rc = ainr_postprocess_freq(ctx_freq, run_status, freq_re, freq_im);
-        if (rc != AINR_OK) { fprintf(stderr, "%s: freq postprocess rc=%d at hop %d\n", label, rc, i); bad = 1; break; }
+        if (rc != AINR_OK) { CHECK(0, "%s: freq postprocess rc=%d at hop %d", label, rc, i); bad = 1; break; }
         audio_synthesise(&audio, 1, freq_re, freq_im, pcm_from_freq + (size_t)i * (size_t)hop);
     }
 
     if (!bad && memcmp(pcm_ref, pcm_from_freq, (size_t)hops * (size_t)hop * sizeof(int16_t)) != 0) {
-        fprintf(stderr, "%s: PCM-vs-_freq(AcStft + AcIstft) PCM mismatch\n", label);
+        CHECK(0, "%s: PCM-vs-_freq(AcStft + AcIstft) PCM mismatch", label);
         bad = 1;
     }
 
@@ -165,8 +165,8 @@ static int run_family_consistency(int sr, int fft, int n_erb, int hops,
         int f1 = ainr_preprocess_freq(ctx_freq, af_re, af_im, af_re, af_im, &io);
         int f2 = ainr_preprocess_freq(ctx_freq, af_re, af_im, af_re, af_im, &io);
         if (r1 != 0 || f1 != 0 || r2 != AINR_ERR_SEQUENCE || f2 != AINR_ERR_SEQUENCE || r2 >= 0 || f2 >= 0) {
-            fprintf(stderr, "%s: preprocess return values pcm %d/%d freq %d/%d, want 0 then AINR_ERR_SEQUENCE\n",
-                    label, r1, r2, f1, f2);
+            CHECK(0, "%s: preprocess return values pcm %d/%d freq %d/%d, want 0 then AINR_ERR_SEQUENCE",
+                  label, r1, r2, f1, f2);
             bad = 1;
         }
     }
@@ -181,7 +181,7 @@ static int run_family_consistency(int sr, int fft, int n_erb, int hops,
     return bad;
 }
 
-/* ---- Test 2: N > 1 packet ordering through the public API (catalog 16k/256 N=8). ---- */
+/* ---- Test 2: N > 1 packet ordering through the public API (graph table 16k/256 N=8). ---- */
 
 #define T2_SR 16000
 #define T2_FFT 256
@@ -210,46 +210,43 @@ static int test_core_ordering_and_bypass(void) {
     int rc, k, f, same;
 
     ErbTables erb = erb_tables_synthetic(n_bins, T2_ERB);
-    if (ainr_get_mem_size_freq(&cfg, &req) != AINR_OK) { fprintf(stderr, "test_core_ordering: get_mem_size fail\n"); return 1; }
+    REQUIRE(ainr_get_mem_size_freq(&cfg, &req) == AINR_OK, "test_core_ordering: get_mem_size fail");
     pool = alloc_aligned((size_t)req.bytes, req.alignment);
     ainr_init_freq_t(&cfg, &erb, pool, (size_t)req.bytes, &ctx);
-    if (!ctx || audio_open(&audio, T2_FFT)) { fprintf(stderr, "test_core_ordering: init fail\n"); return 1; }
+    REQUIRE(ctx && !audio_open(&audio, T2_FFT), "test_core_ordering: init fail");
 
     /* Block 1: real job, committed. */
     fill_pcm(pcm_in, n * hop, 101);
     audio_analyse(&audio, pcm_in, n, in_re, in_im);
     rc = ainr_preprocess_freq(ctx, in_re, in_im, in_re, in_im, &io);
-    if (rc != AINR_OK) { fprintf(stderr, "test_core_ordering: block1 pre rc=%d\n", rc); return 1; }
+    REQUIRE(rc == AINR_OK, "test_core_ordering: block1 pre rc=%d", rc);
     fill_accel(&io, 1);
     rc = ainr_postprocess_freq(ctx, 0, re1, im1);
-    if (rc != AINR_OK) { fprintf(stderr, "test_core_ordering: block1 post rc=%d\n", rc); return 1; }
+    REQUIRE(rc == AINR_OK, "test_core_ordering: block1 post rc=%d", rc);
 
     /* Block 2: real job, BYPASSED (run_status != 0) -- must still deliver n frames. */
     fill_pcm(pcm_in, n * hop, 202);
     audio_analyse(&audio, pcm_in, n, in_re, in_im);
     rc = ainr_preprocess_freq(ctx, in_re, in_im, in_re, in_im, &io);
-    if (rc != AINR_OK) { fprintf(stderr, "test_core_ordering: block2 pre rc=%d\n", rc); return 1; }
+    REQUIRE(rc == AINR_OK, "test_core_ordering: block2 pre rc=%d", rc);
     fill_accel(&io, 2);
     rc = ainr_postprocess_freq(ctx, -1, re2, im2);
-    if (rc != AINR_OK) { fprintf(stderr, "test_core_ordering: block2 post (bypass) rc=%d\n", rc); return 1; }
+    REQUIRE(rc == AINR_OK, "test_core_ordering: block2 post (bypass) rc=%d", rc);
 
     same = 1;
     for (k = 0; k < n_bins; ++k) {
         if (re2[k] != re1[(size_t)(n - 1) * (size_t)n_bins + k] ||
             im2[k] != im1[(size_t)(n - 1) * (size_t)n_bins + k]) { same = 0; break; }
     }
-    if (same) {
-        fprintf(stderr, "test_core_ordering: block2 frame 0 equals block1 frame N-1 -- "
-                        "packet ordering bug\n");
-        return 1;
-    }
+    REQUIRE(!same, "test_core_ordering: block2 frame 0 equals block1 frame N-1 -- "
+                        "packet ordering bug");
     for (f = 0; f < n; ++f) {
         double e = 0.0;
         for (k = 0; k < n_bins; ++k) {
             double a = re2[(size_t)f * (size_t)n_bins + k], b = im2[(size_t)f * (size_t)n_bins + k];
             e += a * a + b * b;
         }
-        if (!(e > 0.0)) { fprintf(stderr, "test_core_ordering: bypassed block frame %d is silent\n", f); return 1; }
+        REQUIRE(e > 0.0, "test_core_ordering: bypassed block frame %d is silent", f);
     }
 
     printf("test_core_ordering_and_bypass: PASS (N=%d, block2 bypassed but still delivered %d frames)\n",
@@ -281,14 +278,13 @@ static int test_freq_core_matches_pcm_core(void) {
     int block, rc;
 
     ErbTables erb = erb_tables_synthetic(n_bins, T2_ERB);
-    if (ainr_get_mem_size(&cfg, &req_p) != AINR_OK || ainr_get_mem_size_freq(&cfg, &req_f) != AINR_OK) {
-        fprintf(stderr, "test_freq_core_matches_pcm_core: get_mem_size fail\n"); return 1;
-    }
+    REQUIRE(ainr_get_mem_size(&cfg, &req_p) == AINR_OK && ainr_get_mem_size_freq(&cfg, &req_f) == AINR_OK,
+            "test_freq_core_matches_pcm_core: get_mem_size fail");
     pool_p = alloc_aligned((size_t)req_p.bytes, req_p.alignment);
     pool_f = alloc_aligned((size_t)req_f.bytes, req_f.alignment);
     ainr_init_t(&cfg, &erb, pool_p, (size_t)req_p.bytes, &ctx_p);
     ainr_init_freq_t(&cfg, &erb, pool_f, (size_t)req_f.bytes, &ctx_f);
-    if (!ctx_p || !ctx_f || audio_open(&audio, T2_FFT)) { fprintf(stderr, "test_freq_core_matches_pcm_core: init fail\n"); return 1; }
+    REQUIRE(ctx_p && ctx_f && !audio_open(&audio, T2_FFT), "test_freq_core_matches_pcm_core: init fail");
 
     for (block = 0; block < 2; ++block) {
         int run_status = (block == 0) ? 0 : -1;   /* block 0 committed, block 1 bypassed */
@@ -297,25 +293,22 @@ static int test_freq_core_matches_pcm_core(void) {
         fill_pcm(pcm_in, n * hop, 300 + block);
 
         rc = ainr_preprocess(ctx_p, pcm_in, &io_p);
-        if (rc != AINR_OK) { fprintf(stderr, "test_freq_core_matches_pcm_core: pcm pre rc=%d (block %d)\n", rc, block); return 1; }
+        REQUIRE(rc == AINR_OK, "test_freq_core_matches_pcm_core: pcm pre rc=%d (block %d)", rc, block);
         fill_accel(&io_p, 10 + block);
         rc = ainr_postprocess(ctx_p, run_status, pcm_ref);
-        if (rc != AINR_OK) { fprintf(stderr, "test_freq_core_matches_pcm_core: pcm post rc=%d (block %d)\n", rc, block); return 1; }
+        REQUIRE(rc == AINR_OK, "test_freq_core_matches_pcm_core: pcm post rc=%d (block %d)", rc, block);
 
         /* Audio-scale E == P spectra for this block's N frames, oldest first, from the SAME PCM. */
         audio_analyse(&audio, pcm_in, n, est_re, est_im);
         rc = ainr_preprocess_freq(ctx_f, est_re, est_im, est_re, est_im, &io_f);
-        if (rc != AINR_OK) { fprintf(stderr, "test_freq_core_matches_pcm_core: freq pre rc=%d (block %d)\n", rc, block); return 1; }
+        REQUIRE(rc == AINR_OK, "test_freq_core_matches_pcm_core: freq pre rc=%d (block %d)", rc, block);
         fill_accel(&io_f, 10 + block);
         rc = ainr_postprocess_freq(ctx_f, run_status, out_re_freq, out_im_freq);
-        if (rc != AINR_OK) { fprintf(stderr, "test_freq_core_matches_pcm_core: freq post rc=%d (block %d)\n", rc, block); return 1; }
+        REQUIRE(rc == AINR_OK, "test_freq_core_matches_pcm_core: freq post rc=%d (block %d)", rc, block);
         audio_synthesise(&audio, n, out_re_freq, out_im_freq, pcm_freq);
 
-        if (memcmp(pcm_ref, pcm_freq, (size_t)n * (size_t)hop * sizeof(int16_t)) != 0) {
-            fprintf(stderr, "test_freq_core_matches_pcm_core: block %d mismatch (run_status=%d)\n",
-                   block, run_status);
-            return 1;
-        }
+        REQUIRE(memcmp(pcm_ref, pcm_freq, (size_t)n * (size_t)hop * sizeof(int16_t)) == 0,
+                "test_freq_core_matches_pcm_core: block %d mismatch (run_status=%d)", block, run_status);
     }
 
     printf("test_freq_core_matches_pcm_core: PASS (N=%d, 2 blocks, _freq + AcIstft bit-exact vs the PCM family)\n", n);
@@ -328,14 +321,9 @@ static int test_freq_core_matches_pcm_core(void) {
 }
 
 int main(void) {
-    int rc = 0;
-
-    rc |= run_family_consistency(16000, 256, 24, 20, 5, "16k/256 N=1");
-    rc |= run_family_consistency(48000, 1024, 32, 20, 5, "48k/1024 N=1");
-    rc |= test_core_ordering_and_bypass();
-    rc |= test_freq_core_matches_pcm_core();
-
-    if (rc) return 1;
-    printf("test_ainr_freq: PASS\n");
-    return 0;
+    g_fail += test_family_consistency(16000, 256, 24, 20, 5, "16k/256 N=1");
+    g_fail += test_family_consistency(48000, 1024, 32, 20, 5, "48k/1024 N=1");
+    g_fail += test_core_ordering_and_bypass();
+    g_fail += test_freq_core_matches_pcm_core();
+    return stream_test_summary("test_ainr_freq", AINR_TEST_MODEL_TAG, NULL);
 }

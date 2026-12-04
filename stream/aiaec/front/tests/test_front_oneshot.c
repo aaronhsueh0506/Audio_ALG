@@ -16,9 +16,7 @@
 #include "aiaec.h"
 #include "aiaec_front_internal.h"
 #include "scene.h"
-
-static int g_fail;
-#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); ++g_fail; } } while (0)
+#include "stream_test.h"
 
 #define SAMPLES (504 * 128)   /* the scene: a whole number of 16k/512 N = 4 blocks */
 
@@ -230,7 +228,7 @@ static void run_duplicate(const Scene *sc, int fft, int n) {
     pair_free(&B);
 }
 
-int main(void) {
+static void test_oneshot(char *detail, size_t cap) {
     Scene sc = scene_make(SAMPLES, 480);
     int ev1 = 0, ev4 = 0, d1 = 0, d4 = 0;
 
@@ -242,8 +240,13 @@ int main(void) {
     CHECK(ev1 >= 1 && ev4 >= 1, "the scene made no alignment event (N=1 %d, N=4 %d): the equivalence would not cover events", ev1, ev4);
     CHECK(d1 > 1000 && d4 > 1000, "PCM never differs from the mic (%d, %d): the comparison cannot tell the paths apart", d1, d4);
     scene_free(&sc);
-    if (g_fail) { fprintf(stderr, "test_front_oneshot: %d failure(s)\n", g_fail); return 1; }
-    printf("test_front_oneshot: PASS (16k/256 N=1 and 16k/512 N=4 bit-identical to the three calls over %d samples; event blocks N=1 %d, N=4 %d)\n",
-           SAMPLES, ev1, ev4);
-    return 0;
+    snprintf(detail, cap, "16k/256 N=1 and 16k/512 N=4 bit-identical to the three calls over %d samples; event blocks N=1 %d, N=4 %d",
+             SAMPLES, ev1, ev4);
+}
+
+int main(void) {
+    char detail[160];
+    detail[0] = '\0';
+    test_oneshot(detail, sizeof detail);
+    return stream_test_summary("test_front_oneshot", NULL, detail);
 }

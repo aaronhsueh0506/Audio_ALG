@@ -9,7 +9,7 @@
  * (pure function of a global hop counter + a run status) and must produce byte-identical
  * PCM and an identical (pre_rc, ai_rc, post_rc, written, generation) trace, hop for hop, at
  * frames_per_call == 1 -- an independent-implementation cross-check of the wrapper, not a
- * comparison against any specific caller's source file (the board sample calls
+ * comparison against any specific caller's source file (a product calls
  * aiaec_preprocess()/aiaec_postprocess(), one layer up, not deepvqe_stream_*
  * directly; stream/aiaec/tests/test_aiaec_block.c covers that layer, including
  * frames_per_call > 1).
@@ -63,7 +63,7 @@ static int fault_at(long long phase, long long hip, int *status, int *poison) {
 
 /* ---- driver: independent re-implementation of deepvqe_stream.c's own per-hop lifecycle, OLA mode
  * AC_OLA_ACCUMULATE, matching deepvqe_stream.c. ---- */
-typedef struct BoardDriver {
+typedef struct OracleDriver {
     DeepVqeGrid grid;
     FftHandle *fft;
     AcStft *stft_mic; void *stft_mic_pool;
@@ -71,9 +71,9 @@ typedef struct BoardDriver {
     AcIstft *istft; void *istft_pool;
     DeepVqePrepost *prepost; void *prepost_pool;
     float *mic_f, *far_f, *hop_out, *mic_re, *mic_im, *far_re, *far_im, *enh_re, *enh_im;
-} BoardDriver;
+} OracleDriver;
 
-static int board_init(BoardDriver *d, const DeepVqeGrid *grid) {
+static int oracle_init(OracleDriver *d, const DeepVqeGrid *grid) {
     AcStftConfig scfg;
     DeepVqePrepostConfig pcfg;
     size_t n_bins = (size_t)grid->n_bins, hop = (size_t)grid->hop;
@@ -123,7 +123,7 @@ static int board_init(BoardDriver *d, const DeepVqeGrid *grid) {
     return 0;
 }
 
-static int board_pre(BoardDriver *d, const int16_t *mic_in, const int16_t *far_in,
+static int oracle_pre(OracleDriver *d, const int16_t *mic_in, const int16_t *far_in,
                      DeepVqePrepostInputs *in, DeepVqePrepostOutputs *out) {
     int hop = d->grid.hop, k;
     for (k = 0; k < hop; ++k) {
@@ -142,7 +142,7 @@ static int board_pre(BoardDriver *d, const int16_t *mic_in, const int16_t *far_i
  * where the push legitimately returns < hop). *written_out carries ac_istft_push_planar's own
  * return value for the trace. The close is the contract in deepvqe_prepost.h, written out by hand:
  * a clean run is validated and its frame computed, anything else is a frame of zeros. */
-static int board_post(BoardDriver *d, int ai_rc, int16_t *pcm_out, int *written_out) {
+static int oracle_post(OracleDriver *d, int ai_rc, int16_t *pcm_out, int *written_out) {
     int hop = d->grid.hop, k, written = 0, ok = 0;
     if (ai_rc == STREAM_RUN_OK) {
         if (deepvqe_prepost_validate_run(d->prepost) == 0) {
@@ -169,14 +169,14 @@ static int board_post(BoardDriver *d, int ai_rc, int16_t *pcm_out, int *written_
     return 1;
 }
 
-static void board_reset(BoardDriver *d) {
+static void oracle_reset(OracleDriver *d) {
     ac_stft_reset(d->stft_mic);
     ac_stft_reset(d->stft_far);
     ac_istft_reset(d->istft);
     deepvqe_prepost_reset(d->prepost);
 }
 
-static uint32_t board_generation(const BoardDriver *d) {
+static uint32_t oracle_generation(const OracleDriver *d) {
     return deepvqe_prepost_state_generation(d->prepost);
 }
 
@@ -194,7 +194,7 @@ static int cmp_floats_exact(const float *a, const float *b, size_t n) {
 static int run_matrix(int inject_shift) {
     DeepVqeGridSpec spec;
     DeepVqeGrid grid;
-    BoardDriver A;
+    OracleDriver A;
     DeepVqeStreamConfig cfg;
     StreamPoolDesc req;
     DeepVqeStream *B;
@@ -216,7 +216,7 @@ static int run_matrix(int inject_shift) {
     }
     hop = grid.hop;
 
-    if (board_init(&A, &grid) != 0) { fprintf(stderr, "board_init failed\n"); return -1; }
+    if (oracle_init(&A, &grid) != 0) { fprintf(stderr, "oracle_init failed\n"); return -1; }
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = grid;
@@ -233,7 +233,7 @@ static int run_matrix(int inject_shift) {
 
     for (phase = 0; phase < 2; ++phase) {
         if (phase == 0) phase_hops = phase0_hops;
-        else { board_reset(&A); deepvqe_stream_reset(B); phase_hops = phase1_hops; }
+        else { oracle_reset(&A); deepvqe_stream_reset(B); phase_hops = phase1_hops; }
 
         for (hip = 0; hip < phase_hops; ++hip, ++ghop) {
             DeepVqeHopIO io_b;
@@ -251,10 +251,10 @@ static int run_matrix(int inject_shift) {
                 far_in[k] = (int16_t)(((long long)k * 11 + ghop * 7) % 89 - 44);
             }
 
-            gen_before_a = board_generation(&A);
+            gen_before_a = oracle_generation(&A);
             gen_before_b = deepvqe_stream_state_generation(B);
 
-            pre_rc_a = board_pre(&A, mic_in, far_in, &in_a, &out_a);
+            pre_rc_a = oracle_pre(&A, mic_in, far_in, &in_a, &out_a);
             pre_rc_b = deepvqe_stream_pre_process(B, mic_in, far_in, &io_b);
             if (pre_rc_a != pre_rc_b) {
                 fprintf(stderr, "hop %lld: pre_rc mismatch A=%d B=%d\n", ghop, pre_rc_a, pre_rc_b);
@@ -275,7 +275,7 @@ static int run_matrix(int inject_shift) {
                 if (ai_rc_b != ai_rc) { fprintf(stderr, "hop %lld: fake rc mismatch\n", ghop); st.mismatches++; }
             }
 
-            post_rc_a = board_post(&A, ai_rc, pcm_out_a, &written_a);
+            post_rc_a = oracle_post(&A, ai_rc, pcm_out_a, &written_a);
             post_rc_b = deepvqe_stream_post_process(B, ai_rc, pcm_out_b);
             /* B doesn't expose `written` directly; infer it from post_rc_b (1 => written==hop; -1 => contract
              * error, written undefined/not applicable). */
@@ -309,7 +309,7 @@ static int run_matrix(int inject_shift) {
             }
             memcpy(prev_pcm_out_b, pcm_out_b, (size_t)hop * sizeof(int16_t));
 
-            gen_after_a = board_generation(&A);
+            gen_after_a = oracle_generation(&A);
             gen_after_b = deepvqe_stream_state_generation(B);
             if (gen_after_a != gen_after_b) {
                 fprintf(stderr, "hop %lld: generation mismatch A=%u B=%u\n", ghop, gen_after_a, gen_after_b);
@@ -365,7 +365,7 @@ static void identity_taps(DeepVqePrepostOutputs *out) {
 static int run_fail_closed_oracle(int kind) {   /* 0 status only, 1 non-finite taps, 2 both */
     DeepVqeGridSpec spec;
     DeepVqeGrid grid;
-    BoardDriver O;
+    OracleDriver O;
     DeepVqeStreamConfig cfg;
     StreamPoolDesc req;
     DeepVqeStream *B;
@@ -379,7 +379,7 @@ static int run_fail_closed_oracle(int kind) {   /* 0 status only, 1 non-finite t
     spec.sample_rate = 16000; spec.n_fft = 512; spec.delay_depth = 32; spec.frames_per_call = 1;
     if (deepvqe_grid_make(&spec, &grid) != DEEPVQE_GRID_OK) return 1;
     hop = grid.hop;
-    if (board_init(&O, &grid) != 0) return 1;
+    if (oracle_init(&O, &grid) != 0) return 1;
     memset(&cfg, 0, sizeof(cfg));
     cfg.grid = grid;
     if (deepvqe_stream_get_mem_size(&cfg, &req) != 0 || posix_memalign(&pool_b, (size_t)req.alignment, (size_t)req.bytes) != 0) return 1;

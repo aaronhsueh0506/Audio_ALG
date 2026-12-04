@@ -40,18 +40,18 @@ static int shared_fake(long long ghop, int fail_status, DFN2PrepostOutputs *out)
     return 0;
 }
 
-/* ---- driver A: independent re-implementation of the board sample's loop ---- */
-typedef struct BoardDriver {
+/* ---- driver A: independent re-implementation of the stream's per-hop loop ---- */
+typedef struct OracleDriver {
     DFN2Grid grid;
     FftHandle *fft;
     AcStft *stft; void *stft_pool;
     AcIstft *istft; void *istft_pool;
     DFN2Prepost *prepost; void *prepost_pool;
-    Hpf *hpf;   /* NULL when !hpf_enable; board sample uses hpf_create(), fine for this host driver */
+    Hpf *hpf;   /* NULL when !hpf_enable; hpf_create() is fine for this host driver */
     float *spec_re, *spec_im, *enh_re, *enh_im, *hop_in, *hop_out;
-} BoardDriver;
+} OracleDriver;
 
-static int board_init(BoardDriver *d, const DFN2Grid *grid, const float *erb_fwd, const float *erb_inv,
+static int oracle_init(OracleDriver *d, const DFN2Grid *grid, const float *erb_fwd, const float *erb_inv,
                       int hpf_enable, float hpf_cutoff_hz) {
     AcStftConfig scfg;
     DFN2PrepostConfig pcfg;
@@ -104,7 +104,7 @@ static int board_init(BoardDriver *d, const DFN2Grid *grid, const float *erb_fwd
 }
 
 /* 1: the hop has a job (views in *in / *out); 0: no job this hop; -1: error. */
-static int board_pre(BoardDriver *d, const int16_t *pcm_in, DFN2PrepostInputs *in, DFN2PrepostOutputs *out) {
+static int oracle_pre(OracleDriver *d, const int16_t *pcm_in, DFN2PrepostInputs *in, DFN2PrepostOutputs *out) {
     int hop = d->grid.hop, k, need;
     for (k = 0; k < hop; ++k) d->hop_in[k] = (float)pcm_in[k] / 32768.0f;
     if (d->hpf) hpf_process(d->hpf, d->hop_in, hop);
@@ -115,7 +115,7 @@ static int board_pre(BoardDriver *d, const int16_t *pcm_in, DFN2PrepostInputs *i
     return 1;
 }
 
-static int board_post(BoardDriver *d, int job, int ai_rc, int16_t *pcm_out, int *valid_out) {
+static int oracle_post(OracleDriver *d, int job, int ai_rc, int16_t *pcm_out, int *valid_out) {
     int prc, commit = 0, valid = 0, hop = d->grid.hop, k;
     if (job) {
         if (ai_rc == STREAM_RUN_OK) commit = dfn2_prepost_validate_run(d->prepost) == 0;
@@ -136,14 +136,14 @@ static int board_post(BoardDriver *d, int job, int ai_rc, int16_t *pcm_out, int 
     return valid ? 1 : 0;
 }
 
-static void board_reset(BoardDriver *d) {
+static void oracle_reset(OracleDriver *d) {
     if (d->hpf) hpf_reset(d->hpf);
     ac_stft_reset(d->stft);
     ac_istft_reset(d->istft);
     dfn2_prepost_reset(d->prepost);
 }
 
-static unsigned int board_generation(const BoardDriver *d) {
+static unsigned int oracle_generation(const OracleDriver *d) {
     return dfn2_prepost_state_generation(d->prepost);
 }
 
@@ -165,7 +165,7 @@ static int cmp_floats_exact(const float *a, const float *b, size_t n) {
 static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_shift,
                       int hpf_enable, float hpf_cutoff_hz) {
     DFN2Grid grid;
-    BoardDriver A;
+    OracleDriver A;
     DFN2StreamConfig cfg;
     StreamPoolDesc req;
     DFN2Stream *B;
@@ -203,8 +203,8 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
         erb_fixture_unit_inv(erb_inv, (int)n_bins, (int)n_erb);
     }
 
-    if (board_init(&A, &grid, erb_fwd, erb_inv, hpf_enable, hpf_cutoff_hz) != 0) {
-        fprintf(stderr, "[%s] board_init failed\n", label);
+    if (oracle_init(&A, &grid, erb_fwd, erb_inv, hpf_enable, hpf_cutoff_hz) != 0) {
+        fprintf(stderr, "[%s] oracle_init failed\n", label);
         return -1;
     }
 
@@ -241,7 +241,7 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
         long long total_phases = 2; /* pre-reset run, then reset + post-reset run; the trailing zero hops after */
         for (phase = 0; phase < total_phases + 1; ++phase) {
             if (phase == 0) phase_hops = first_run_hops;
-            else if (phase == 1) { board_reset(&A); dfn2_stream_reset(B); phase_hops = post_reset_hops; }
+            else if (phase == 1) { oracle_reset(&A); dfn2_stream_reset(B); phase_hops = post_reset_hops; }
             else phase_hops = trailing_hops;
 
             for (hop_in_phase = 0; hop_in_phase < phase_hops; ++hop_in_phase, ++ghop) {
@@ -255,13 +255,13 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
                 int zero_hop = (phase == 2);
                 long long since_start = phase == 2 ? post_reset_hops + hop_in_phase : hop_in_phase;
                 int k;
-                gen_prev = board_generation(&A);
+                gen_prev = oracle_generation(&A);
 
                 if (zero_hop) memset(pcm_in, 0, (size_t)hop * sizeof(int16_t));
                 else for (k = 0; k < hop; ++k)
                     pcm_in[k] = (int16_t)(((long long)k * 7 + ghop * 3) % 101 - 50);
 
-                pre_rc_a = board_pre(&A, pcm_in, &in_a, &out_a);
+                pre_rc_a = oracle_pre(&A, pcm_in, &in_a, &out_a);
                 pre_rc_b = dfn2_stream_pre_process(B, pcm_in, &io_b);
                 job_a = pre_rc_a == 1;
                 job_b = pre_rc_b == 1 && io_b.action == STREAM_WORK_SUBMIT;
@@ -289,7 +289,7 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
                     if (ai_rc_b != ai_rc) { fprintf(stderr, "[%s] hop %lld: fake rc mismatch\n", label, ghop); st.mismatches++; }
                 }
 
-                post_rc_a = board_post(&A, job_a, ai_rc, pcm_out_a, &valid_a);
+                post_rc_a = oracle_post(&A, job_a, ai_rc, pcm_out_a, &valid_a);
                 post_rc_b = dfn2_stream_post_process(B, ai_rc, pcm_out_b) == 1 ? dfn2_stream_valid_frames(B) : -1;
                 valid_b = (post_rc_b == 1);
 
@@ -310,16 +310,16 @@ static int run_matrix(const DFN2GridSpec *spec, const char *label, int inject_sh
                 }
                 memcpy(prev_pcm_out_b, pcm_out_b, (size_t)hop * sizeof(int16_t));
 
-                if (board_generation(&A) != dfn2_stream_state_generation(B)) {
+                if (oracle_generation(&A) != dfn2_stream_state_generation(B)) {
                     fprintf(stderr, "[%s] hop %lld: generation mismatch A=%u B=%u\n",
-                           label, ghop, board_generation(&A), dfn2_stream_state_generation(B));
+                           label, ghop, oracle_generation(&A), dfn2_stream_state_generation(B));
                     st.mismatches++;
                 }
                 /* absolute generation steps: a started failure +1, a never-started run 0, a hop without a job 0 */
-                if ((job_a && force_fail == STREAM_RUN_FAILED && board_generation(&A) != gen_prev + 1u) ||
-                    ((!job_a || force_fail == STREAM_RUN_NOT_STARTED) && board_generation(&A) != gen_prev)) {
+                if ((job_a && force_fail == STREAM_RUN_FAILED && oracle_generation(&A) != gen_prev + 1u) ||
+                    ((!job_a || force_fail == STREAM_RUN_NOT_STARTED) && oracle_generation(&A) != gen_prev)) {
                     fprintf(stderr, "[%s] hop %lld: generation step %u -> %u wrong for run status %d\n",
-                            label, ghop, gen_prev, board_generation(&A), force_fail);
+                            label, ghop, gen_prev, oracle_generation(&A), force_fail);
                     st.mismatches++;
                 }
                 st.hops++;
@@ -354,8 +354,8 @@ int main(int argc, char **argv) {
 
     failures += (run_matrix(&row16k, "16k/256 L0D0", inject_shift, 0, 0.0f) != 0);
     failures += (run_matrix(&row48k, "48k/1024 L1D(0or1)", inject_shift, 0, 0.0f) != 0);
-    /* HPF-enabled coverage of dfn2_stream's carve, hpf_init, hpf_process and hpf_reset path; 80 Hz is the
-     * board sample's --hpf default cutoff. */
+    /* HPF-enabled coverage of dfn2_stream's carve, hpf_init, hpf_process and hpf_reset path; 80 Hz is a
+     * typical HPF cutoff. */
     failures += (run_matrix(&row48k, "48k/1024 L1D(0or1) hpf80", inject_shift, 1, 80.0f) != 0);
 
     if (inject_shift) {

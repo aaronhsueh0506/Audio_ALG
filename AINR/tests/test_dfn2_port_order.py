@@ -5,7 +5,7 @@ Inputs are the signal inputs (erb, spec), then the state inputs; outputs are the
 outputs named ``<input>_out``; state k is input ``signal_in + k`` and output ``head_out + k`` with equal shapes.
 The board samples bind by position, so this order is the contract. stream/ainr hands each block's signals and heads
 in StreamWork and reports every port of the graph (ainr_get_graph_info) from its table, stream/ainr/graph_io_dfn2.h. Random-weight graphs are exported full and mask-only at N = 1 and N = 8 for the order check (the
-ONNX names are read here, on the exporter side only), and at the registered catalog grids (16 kHz / 256, 48 kHz /
+ONNX names are read here, on the exporter side only), and at the registered grid-table grids (16 kHz / 256, 48 kHz /
 1024) for the work-view check against ``make -C stream/ainr work-dumper``, which runs a real preprocess for each
 registered row, built once per model (``EXTRA_CFLAGS=-DAINR_TEST_MODEL_ID=<AINR_MODEL_ID_*>``): the full model, the lite
 one and the mask_lookahead 0 model (32 kHz / 512 at N 1 and 4, 48 kHz / 1024 at N 1 and 2, 16 kHz / 256 at N 1 and 8),

@@ -93,7 +93,7 @@ static void run_row(const Row *r) {
     if (!fwd || !good_unit || !good_split || !bad) exit(2);
     for (i = 0; i < elems; ++i) fwd[i] = 1.0f / (float)n_erb;
     erb_fixture_unit_inv(good_unit, grid.n_bins, grid.n_erb);
-    erb_fixture_split_inv_band_major(good_split, grid.n_bins, grid.n_erb);
+    erb_fixture_split_inv(good_split, grid.n_bins, grid.n_erb, 1);
 
     cfg = make_cfg(&grid, fwd, good_unit);
     CHECK(dfn2_stream_get_mem_size(&cfg, &req_good) == 0, "%d/%d: sizing", r->sr, r->fft);

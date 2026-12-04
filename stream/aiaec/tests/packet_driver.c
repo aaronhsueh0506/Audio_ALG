@@ -47,7 +47,7 @@ int main(void) {
             AiaecConfig cfg;
             StreamMemReq rq;
             if (rd(&n, sizeof(n)) != 0 || rd(&fft, sizeof(fft)) != 0) return 2;
-            if (fft < 2 || fft > 4096) fft = 0;   /* refused by the catalog */
+            if (fft < 2 || fft > 4096) fft = 0;   /* refused by the grid table */
             cfg.sr = 16000; cfg.fft = fft; cfg.hop_in = (n >= 1 && n <= MAX_N) ? fft / 2 * n : fft / 2;
             cfg.model_id = AIAEC_MODEL_ID_HYBRID;
             rc = aiaec_get_mem_size_freq(&cfg, &rq);

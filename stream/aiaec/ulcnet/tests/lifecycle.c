@@ -477,6 +477,7 @@ int main(void) {
         { "packet event, run failed: once, not twice", K_FAILED, 2, 1, 1 },
         { "packet event, overflow in the last frame: once", K_HUGE_LAST, 2, 1, 1 },
     };
+    char detail[32];
     int fam;
     gates();
     guards();
@@ -489,5 +490,6 @@ int main(void) {
     status_table(NP, FAM_PCM, packet, sizeof packet / sizeof packet[0]);
     range_refusal();
     range_limits();
-    return stream_test_summary("lifecycle", NULL, "guards, reprime, status table, range refusal");
+    snprintf(detail, sizeof detail, "%d checks", g_checks);
+    return stream_test_summary("lifecycle", NULL, detail);
 }

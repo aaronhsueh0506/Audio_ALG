@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "stream_check.h"
+#include "stream_test.h"
 #include "stream_test_work.h"
 
 /* ---- synthetic wirings and the valid device-descriptor sets derived from them ---- */
@@ -131,8 +132,6 @@ static inline Set valid_set(const StreamWiring *w, int mode) {
     return s;
 }
 
-static int g_fail, g_checks;
-#define CHECK(c, ...) do { ++g_checks; if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); ++g_fail; } } while (0)
 
 static int run(const StreamWiring *w, const Set *s, char *msg, size_t n) {
     return stream_check_ports(w, s->in, s->n_in, s->out, s->n_out, msg, n);
@@ -582,6 +581,7 @@ int main(void) {
                           STREAM_PORT_ERR_FORMAT, STREAM_PORT_ERR_SCALE, STREAM_PORT_ERR_STRIDE, STREAM_PORT_ERR_CAPACITY,
                           STREAM_PORT_ERR_STATE_PAIR, STREAM_PORT_ERR_STATE_ZERO_POINT, STREAM_PORT_ERR_WORK };
     int a, b;
+    char detail[32];
 
     build_dfn2(&w, 1, 1, 96);  run_profile(&w, "dfn2 full N=1 16k/256"); run_work(&w, "dfn2 full N=1 16k/256");
     build_dfn2(&w, 1, 8, 96);  run_profile(&w, "dfn2 full N=8 16k/256"); run_work(&w, "dfn2 full N=8 16k/256");
@@ -619,7 +619,6 @@ int main(void) {
     CHECK(STREAM_PORT_ERR_NULL == -101 && STREAM_PORT_ERR_STATE_PAIR == -109 && STREAM_PORT_ERR_STATE_ZERO_POINT == -110 &&
           STREAM_PORT_ERR_WORK == -111, "code values");
 
-    if (g_fail) { printf("test_stream_check: %d of %d check(s) FAILED\n", g_fail, g_checks); return 1; }
-    printf("test_stream_check: PASS (%d checks)\n", g_checks);
-    return 0;
+    snprintf(detail, sizeof detail, "%d checks", g_checks);
+    return stream_test_summary("test_stream_check", NULL, detail);
 }

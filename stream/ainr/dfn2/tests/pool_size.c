@@ -96,7 +96,7 @@ static void run_row(const Row *r, int idx) {
     fwd = (float *)malloc((size_t)n_bins * (size_t)r->n_erb * sizeof(float));
     inv = (float *)malloc((size_t)n_bins * (size_t)r->n_erb * sizeof(float));
     for (i = 0; i < (size_t)n_bins * (size_t)r->n_erb; ++i) { fwd[i] = 1.0f / (float)r->n_erb; }
-    erb_fixture_split_inv_band_major(inv, n_bins, r->n_erb);   /* two bands per bin, so expansion sums */
+    erb_fixture_split_inv(inv, n_bins, r->n_erb, 1);   /* two bands per bin, so expansion sums */
     cfg_mem = make_cfg(r, fwd, inv);
     cfg_null = make_cfg(r, NULL, NULL);
 

@@ -421,26 +421,12 @@ static void compress_ref(const float *re, const float *im, float *ri) {
     }
 }
 
-/* The pool of a config: its size and the alignment the library asks for (a test-side stand-in for the size query). */
-typedef struct PoolReq {
-    size_t bytes;
-    size_t alignment;
-} PoolReq;
-
-static int pool_req(const DeepVqePrepostConfig *cfg, PoolReq *req) {
-    const size_t bytes = deepvqe_prepost_get_mem_size(cfg);
-    if (bytes == 0u) return -1;
-    req->bytes = bytes;
-    req->alignment = DEEPVQE_PREPOST_ALIGNMENT;
-    return 0;
-}
-
 /* An instance with the application's sixteen state buffers (NaN-filled, so an
  * instance that did not zero what it was handed shows up) registered. */
 typedef struct Inst {
     DeepVqePrepost *p;
     DeepVqePrepostConfig cfg;
-    PoolReq req;
+    size_t pool_bytes;
     void *pool;
     float *buf[DEEPVQE_STATE_COUNT];
 } Inst;
@@ -463,10 +449,10 @@ static int inst_config(Inst *in, int depth) {
 }
 
 static int inst_init(Inst *in) {
-    if (pool_req(&in->cfg, &in->req) != 0) return -1;
-    in->pool = alloc_aligned(in->req.alignment, in->req.bytes);
+    if ((in->pool_bytes = deepvqe_prepost_get_mem_size(&in->cfg)) == 0) return -1;
+    in->pool = alloc_aligned(DEEPVQE_PREPOST_ALIGNMENT, in->pool_bytes);
     if (!in->pool) return -1;
-    in->p = deepvqe_prepost_init(&in->cfg, in->pool, in->req.bytes);
+    in->p = deepvqe_prepost_init(&in->cfg, in->pool, in->pool_bytes);
     return in->p ? 0 : -1;
 }
 
@@ -564,7 +550,7 @@ static int case_compression(void) {
     static float mic_re[BINS_MAX], mic_im[BINS_MAX];
     static float far_re[BINS_MAX], far_im[BINS_MAX];
     DeepVqePrepostConfig cfg;
-    PoolReq req;
+    size_t pool_bytes;
     DeepVqePrepostInputs inputs;
     DeepVqePrepostOutputs outputs;
     DeepVqePrepost *p;
@@ -586,10 +572,10 @@ static int case_compression(void) {
 
     /* The front end needs no recurrent state: nothing registered. */
     CHECK(deepvqe_prepost_config_defaults(&cfg, &g_grid) == 0);
-    CHECK(pool_req(&cfg, &req) == 0);
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes);
+    CHECK((pool_bytes = deepvqe_prepost_get_mem_size(&cfg)) != 0);
+    pool = alloc_aligned(DEEPVQE_PREPOST_ALIGNMENT, pool_bytes);
     CHECK(pool != NULL);
-    p = deepvqe_prepost_init(&cfg, pool, (size_t)req.bytes);
+    p = deepvqe_prepost_init(&cfg, pool, pool_bytes);
     CHECK(p != NULL);
     CHECK(dvl_pre_process_freq(p, mic_re, mic_im, far_re,
                                            far_im) == 1);
@@ -701,7 +687,7 @@ static int case_equiv(FftHandle *fft) {
     }
 
     printf("pool: class %llu B (D=%d, %d bins)\n",
-           (unsigned long long)inst.req.bytes, D, g_grid.n_bins);
+           (unsigned long long)inst.pool_bytes, D, g_grid.n_bins);
     /* The reference is not silence and not a constant -- otherwise
      * byte-identity below would be vacuous. */
     CHECK(!all_zero(out_a, HOPS * HOP));
@@ -718,12 +704,12 @@ static int case_equiv(FftHandle *fft) {
 /* The pool size for another grid. */
 static int bytes_for_grid(const DeepVqeGridSpec *spec, size_t *bytes) {
     DeepVqePrepostConfig other_cfg;
-    PoolReq req;
+    size_t pool_bytes;
     DeepVqeGrid other;
     if (deepvqe_grid_make(spec, &other) != DEEPVQE_GRID_OK ||
         deepvqe_prepost_config_defaults(&other_cfg, &other) != 0 ||
-        pool_req(&other_cfg, &req) != 0) return -1;
-    *bytes = (size_t)req.bytes;
+        (pool_bytes = deepvqe_prepost_get_mem_size(&other_cfg)) == 0) return -1;
+    *bytes = pool_bytes;
     return 0;
 }
 
@@ -740,23 +726,22 @@ static int case_poolsize(void) {
     CHECK(inst_config(&a, D) == 0);
     CHECK(inst_config(&deep, 2 * D) == 0);
     CHECK(inst_config(&shipped, SHIPPED_D) == 0);
-    CHECK(pool_req(&a.cfg, &a.req) == 0);
-    CHECK(pool_req(&deep.cfg, &deep.req) == 0);
-    CHECK(pool_req(&shipped.cfg, &shipped.req) == 0);
+    CHECK((a.pool_bytes = deepvqe_prepost_get_mem_size(&a.cfg)) != 0);
+    CHECK((deep.pool_bytes = deepvqe_prepost_get_mem_size(&deep.cfg)) != 0);
+    CHECK((shipped.pool_bytes = deepvqe_prepost_get_mem_size(&shipped.cfg)) != 0);
     CHECK(bytes_for_grid(&rate_spec, &bytes_rate) == 0);
     CHECK(bytes_for_grid(&fft_spec, &bytes_fft) == 0);
 
     printf("pool D=%d = %llu B\npool D=%d = %llu B\n", D,
-           (unsigned long long)a.req.bytes, SHIPPED_D,
-           (unsigned long long)shipped.req.bytes);
+           (unsigned long long)a.pool_bytes, SHIPPED_D,
+           (unsigned long long)shipped.pool_bytes);
 
     /* The pool holds the signal staging only: it follows the grid, not D (the
      * attention rings are state tensors, the application's). */
-    CHECK(deep.req.bytes == a.req.bytes && shipped.req.bytes == a.req.bytes);
+    CHECK(deep.pool_bytes == a.pool_bytes && shipped.pool_bytes == a.pool_bytes);
     /* Another sample rate keeps the size; another n_fft moves it. */
-    CHECK(bytes_rate == (size_t)a.req.bytes);
-    CHECK(bytes_fft != (size_t)a.req.bytes);
-    CHECK(a.req.alignment == DEEPVQE_PREPOST_ALIGNMENT);
+    CHECK(bytes_rate == a.pool_bytes);
+    CHECK(bytes_fft != a.pool_bytes);
 
     /* An instance in exactly that pool is zeroed and runs. */
     CHECK(inst_init(&a) == 0);
@@ -803,7 +788,7 @@ static int case_lifecycle(void) {
 
 static int case_reject(void) {
     DeepVqePrepostConfig cfg;
-    PoolReq req;
+    size_t pool_bytes;
     DeepVqeGrid bad_grid, edge;
     Inst inst;
     void *pool;
@@ -811,8 +796,8 @@ static int case_reject(void) {
     /* The accepting case first, so the refusals below are not vacuous. */
     CHECK(inst_config(&inst, D) == 0);
     cfg = inst.cfg;
-    CHECK(pool_req(&cfg, &req) == 0);
-    CHECK(req.bytes > 0u);
+    CHECK((pool_bytes = deepvqe_prepost_get_mem_size(&cfg)) != 0);
+    CHECK(pool_bytes > 0u);
 
     CHECK(deepvqe_prepost_get_mem_size(NULL) == 0u);
     CHECK(deepvqe_prepost_config_defaults(NULL, &g_grid) == -1);
@@ -839,25 +824,25 @@ static int case_reject(void) {
     /* Both ends of the range are accepted. */
     edge = grid_with_depth(DEEPVQE_GRID_MIN_D);
     CHECK(edge.n_fft != 0 && deepvqe_prepost_config_defaults(&cfg, &edge) == 0);
-    CHECK(pool_req(&cfg, &req) == 0);
+    CHECK((pool_bytes = deepvqe_prepost_get_mem_size(&cfg)) != 0);
     edge = grid_with_depth(DEEPVQE_GRID_MAX_D);
     CHECK(edge.n_fft != 0 && deepvqe_prepost_config_defaults(&cfg, &edge) == 0);
-    CHECK(pool_req(&cfg, &req) == 0);
+    CHECK((pool_bytes = deepvqe_prepost_get_mem_size(&cfg)) != 0);
 
     /* _init: NULL pool, undersized pool, misaligned pool, then success. */
     cfg = inst.cfg;
-    CHECK(pool_req(&cfg, &req) == 0);
-    pool = alloc_aligned(req.alignment, (size_t)req.bytes + req.alignment);
+    CHECK((pool_bytes = deepvqe_prepost_get_mem_size(&cfg)) != 0);
+    pool = alloc_aligned(DEEPVQE_PREPOST_ALIGNMENT, pool_bytes + DEEPVQE_PREPOST_ALIGNMENT);
     CHECK(pool != NULL);
-    CHECK(deepvqe_prepost_init(&cfg, NULL, (size_t)req.bytes) == NULL);
-    CHECK(deepvqe_prepost_init(&cfg, pool, (size_t)req.bytes - 1u) == NULL);
+    CHECK(deepvqe_prepost_init(&cfg, NULL, pool_bytes) == NULL);
+    CHECK(deepvqe_prepost_init(&cfg, pool, pool_bytes - 1u) == NULL);
     CHECK(deepvqe_prepost_init(&cfg, (unsigned char *)pool + 1,
-                               (size_t)req.bytes) == NULL);
-    CHECK(deepvqe_prepost_init(&cfg, pool, (size_t)req.bytes) != NULL);
+                               pool_bytes) == NULL);
+    CHECK(deepvqe_prepost_init(&cfg, pool, pool_bytes) != NULL);
 
     /* The per-frame calls on NULL and on a slot outside [0, N). */
     {
-        DeepVqePrepost *p = deepvqe_prepost_init(&cfg, pool, (size_t)req.bytes);
+        DeepVqePrepost *p = deepvqe_prepost_init(&cfg, pool, pool_bytes);
         DeepVqePrepostInputs inputs;
         DeepVqePrepostOutputs outputs;
         static float got_re[BINS_MAX], got_im[BINS_MAX];
@@ -1909,7 +1894,7 @@ static int fences_intact(const unsigned char *raw, size_t bytes) {
 
 static int case_board(void) {
     DeepVqePrepostConfig cfg;
-    PoolReq req;
+    size_t pool_bytes;
     DeepVqePrepost *board;
     Inst twin;
     static HopOut got[4], ref[4];
@@ -1917,9 +1902,9 @@ static int case_board(void) {
     size_t bytes;
 
     CHECK(deepvqe_prepost_config_defaults(&cfg, &g_grid) == 0);   /* nothing registered */
-    CHECK(pool_req(&cfg, &req) == 0);
-    bytes = (size_t)req.bytes;
-    raw = (unsigned char *)alloc_aligned(req.alignment, bytes + 2u * FENCE);
+    CHECK((pool_bytes = deepvqe_prepost_get_mem_size(&cfg)) != 0);
+    bytes = pool_bytes;
+    raw = (unsigned char *)alloc_aligned(DEEPVQE_PREPOST_ALIGNMENT, bytes + 2u * FENCE);
     CHECK(raw != NULL);
     memset(raw, 0xa5, bytes + 2u * FENCE);
     board = deepvqe_prepost_init(&cfg, raw + FENCE, bytes);
@@ -1965,16 +1950,16 @@ static int case_board(void) {
 /* frame_fail on a board (nothing registered): the generation is all there is to move. */
 static int case_fail_board(void) {
     DeepVqePrepostConfig cfg;
-    PoolReq req;
+    size_t pool_bytes;
     DeepVqePrepost *board;
     static float re[BINS_MAX], im[BINS_MAX], got_re[BINS_MAX], got_im[BINS_MAX];
     unsigned char *raw;
     size_t bytes;
 
     CHECK(deepvqe_prepost_config_defaults(&cfg, &g_grid) == 0);
-    CHECK(pool_req(&cfg, &req) == 0);
-    bytes = (size_t)req.bytes;
-    raw = (unsigned char *)alloc_aligned(req.alignment, bytes + 2u * FENCE);
+    CHECK((pool_bytes = deepvqe_prepost_get_mem_size(&cfg)) != 0);
+    bytes = pool_bytes;
+    raw = (unsigned char *)alloc_aligned(DEEPVQE_PREPOST_ALIGNMENT, bytes + 2u * FENCE);
     CHECK(raw != NULL);
     memset(raw, 0xa5, bytes + 2u * FENCE);
     board = deepvqe_prepost_init(&cfg, raw + FENCE, bytes);
@@ -2023,7 +2008,7 @@ static int registration_refused(const DeepVqePrepostConfig *cfg, void *pool, siz
 static int case_registration(void) {
     Inst in;
     DeepVqePrepostConfig none, cfg;
-    PoolReq req, req_none;
+    size_t pool_bytes, pool_bytes_none;
     Snap snap;
     size_t bytes;
     int shape, id;
@@ -2031,11 +2016,11 @@ static int case_registration(void) {
     CHECK(inst_config(&in, D) == 0);   /* the full registration, NaN-filled buffers */
     CHECK(deepvqe_prepost_config_defaults(&none, &in.cfg.grid) == 0);
     /* The two accepted extremes first: the registration is in neither the pool size nor the hash. */
-    CHECK(pool_req(&in.cfg, &req) == 0);
-    CHECK(pool_req(&none, &req_none) == 0);
-    CHECK(memcmp(&req, &req_none, sizeof req) == 0);
-    bytes = (size_t)req.bytes;
-    in.pool = alloc_aligned(req.alignment, bytes);
+    CHECK((pool_bytes = deepvqe_prepost_get_mem_size(&in.cfg)) != 0);
+    CHECK((pool_bytes_none = deepvqe_prepost_get_mem_size(&none)) != 0);
+    CHECK(pool_bytes == pool_bytes_none);
+    bytes = pool_bytes;
+    in.pool = alloc_aligned(DEEPVQE_PREPOST_ALIGNMENT, bytes);
     CHECK(in.pool != NULL);
     memset(in.pool, 0xa5, bytes);
     CHECK(snap_take(&snap, &in) == 0);

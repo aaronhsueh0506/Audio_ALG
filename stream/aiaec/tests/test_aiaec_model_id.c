@@ -1,8 +1,8 @@
-/* The model id and the catalog through the public API, per model (-DAIAEC_TEST_MODEL_ID, the id its configs carry).
+/* The model id and its tables through the public API, per model (-DAIAEC_TEST_MODEL_ID, the id its configs carry).
  * cfg->model_id selects the model at run time in one build of the library: 0 and an unknown id are refused by every
  * entry of both families with AIAEC_ERR_MODEL_ID before the grid or hop_in is read (req untouched, info zeroed, *ctx
  * NULL); each model resolves the same {sr, fft, hop_in} to its own graph (the id and its input kind echoed), refuses the
- * other model's input kind, runs a block of its own, and the two pool sizes differ. The catalog of the model under test:
+ * other model's input kind, runs a block of its own, and the two pool sizes differ. The grid table of the model under test:
  * the five delivered grid/N rows construct and have a graph row; a bad grid, hop_in, N = 65 or an N in 1..64 without a
  * graph is refused by every entry with its status in that order. Row-by-row work views against the graph rows:
  * test_aiaec_graph_io.c. */

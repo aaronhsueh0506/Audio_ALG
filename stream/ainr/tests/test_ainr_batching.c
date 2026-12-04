@@ -185,5 +185,5 @@ static void run_row(const Row *r) {
 int main(void) {
     size_t i;
     for (i = 0; i < sizeof ROWS / sizeof ROWS[0]; ++i) run_row(&ROWS[i]);
-    return stream_test_summary("test_ainr_batching", NULL, "16 kHz N 8, 32 kHz N 4, 48 kHz N 2: the block stream equals the N == 1 stream, PCM and _freq");
+    return stream_test_summary("test_ainr_batching", AINR_TEST_MODEL_TAG, "16 kHz N 8, 32 kHz N 4, 48 kHz N 2: the block stream equals the N == 1 stream, PCM and _freq");
 }

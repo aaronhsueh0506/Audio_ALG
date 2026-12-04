@@ -45,10 +45,6 @@
 #endif
 #define ROW_COUNT GRAPH_IO_ROW_COUNT(ROWS)
 
-static int g_fail;
-#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL (line %d): ", __LINE__); fprintf(stderr, __VA_ARGS__); \
-                                       fprintf(stderr, "\n"); ++g_fail; } } while (0)
-
 static int info_zeroed(const AinrGraphInfo *gi)
 {
     AinrGraphInfo z;
@@ -77,7 +73,7 @@ static void fill_heads(StreamWork *w)
 }
 
 /* Every refusal of the sizing call comes back from the two init families (*ctx NULL) and the graph info (zeroed). */
-static void check_refusals(const ErbTables *erb)
+static void test_refusals(const ErbTables *erb)
 {
     static const struct { int sr, fft, hop_in, want; const char *what; } cases[] = {
         { 44100, 256, 128, AINR_ERR_GRID, "unregistered grid" },
@@ -118,8 +114,8 @@ static void check_refusals(const ErbTables *erb)
 /* One pre call of `family` (0 PCM, 1 _freq) on a fresh init: the blocks without a job (the first mask_lookahead after
  * init at N = 1) must be all-zero BYPASS works that the row refuses; the first block with a job is compared with the row,
  * then the block is closed and the next one compared. */
-static void run_family(const AinrConfig *cfg, int family, int n, const StreamWiring *gw, int mask_lookahead,
-                       const char *tag)
+static void test_family(const AinrConfig *cfg, int family, int n, const StreamWiring *gw, int mask_lookahead,
+                        const char *tag)
 {
     StreamWork work;
     StreamMemReq req;
@@ -199,7 +195,7 @@ static unsigned owners_of(const GraphIoRow *r, int lite_table)
 
 /* Every row of one table: expands, its key finds itself, its windows hold N + 2 frames and its heads N, and a model's
  * grid owns it. */
-static void check_rows(const GraphIoRow *rows, int count, int lite_table)
+static void test_rows(const GraphIoRow *rows, int count, int lite_table)
 {
     int i;
     const char *tag = lite_table ? "lite" : "full";
@@ -219,23 +215,13 @@ static void check_rows(const GraphIoRow *rows, int count, int lite_table)
     }
 }
 
-int main(void)
+/* Every (sr, fft, N) of the sweep against the library and the table: the library accepts exactly the grids with a row,
+ * hands back that row's graph info and the real pre calls pass the boundary check; the rest is refused. */
+static void test_grid_sweep(int *grid_configs_out, int *no_row_out, int *compared_out)
 {
     static const int srs[] = { 8000, 16000, 32000, 48000 };
     static const int ffts[] = { 128, 256, 512, 1024, 2048 };
-    int si, fi, n, i, grid_configs = 0, own_rows = 0, compared = 0, no_row = 0;
-
-    check_rows(GRAPH_IO_DFN2_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_ROWS), 0);
-    check_rows(GRAPH_IO_DFN2_LITE_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_LITE_ROWS), 1);
-    for (i = 0; i < ROW_COUNT; ++i) own_rows += (owners_of(&ROWS[i], IS_LITE) >> AINR_TEST_MODEL_ID) & 1u;
-    CHECK(own_rows == EXPECTED_ROWS, "the table has %d rows owned by model %d, expected %d", own_rows,
-          (int)AINR_TEST_MODEL_ID, EXPECTED_ROWS);
-
-    {
-        ErbTables erb = erb_tables(513, 32, ERB_BAND0);
-        check_refusals(&erb);
-        erb_tables_free(&erb);
-    }
+    int si, fi, n, grid_configs = 0, compared = 0, no_row = 0;
 
     for (si = 0; si < 4; ++si) for (fi = 0; fi < 5; ++fi) for (n = 1; n <= 8; ++n) {
         AinrConfig cfg = {0};
@@ -287,7 +273,7 @@ int main(void)
         for (family = 0; family < 2; ++family) {
             char tag[96];
             snprintf(tag, sizeof tag, "sr %d fft %d N %d family %d", cfg.sr, cfg.fft, n, family);
-            run_family(&cfg, family, n, &gw, grid->mask_lookahead, tag);
+            test_family(&cfg, family, n, &gw, grid->mask_lookahead, tag);
         }
         ++compared;
     }
@@ -295,6 +281,14 @@ int main(void)
     CHECK(grid_configs == EXPECTED_GRID_CONFIGS, "%d grid configs, expected %d", grid_configs, EXPECTED_GRID_CONFIGS);
     CHECK(compared == EXPECTED_ROWS && no_row == grid_configs - compared, "compared %d, NO_GRAPH %d, expected %d rows",
           compared, no_row, EXPECTED_ROWS);
+    *grid_configs_out = grid_configs;
+    *no_row_out = no_row;
+    *compared_out = compared;
+}
+
+/* The table facts the sweep relies on, and the NULL gates of ainr_get_graph_info(). */
+static void test_tables(void)
+{
     /* the tables: lite has no 16 kHz row, the full models no 16 kHz N = 2 or 48 kHz N = 4 */
     CHECK(!graph_io_find(GRAPH_IO_DFN2_LITE_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_LITE_ROWS), 16000, 256, 1),
           "lite has no 16 kHz row");
@@ -309,8 +303,27 @@ int main(void)
         CHECK(ainr_get_graph_info(&cfg, NULL) == AINR_ERR_NULL, "graph info into NULL");
         CHECK(strcmp(ainr_status_text(AINR_ERR_NO_GRAPH), "unknown ainr status") != 0, "NO_GRAPH has a text");
     }
-    if (g_fail) return 1;
-    printf("test_ainr_graph_io[%s id %d]: PASS (grid configs %d, rows %d of %d, NO_GRAPH %d, real pre calls compared %d)\n",
-           IS_LITE ? "lite" : "full", (int)AINR_TEST_MODEL_ID, grid_configs, own_rows, ROW_COUNT, no_row, compared * 2);
-    return 0;
+}
+
+int main(void)
+{
+    char detail[128];
+    int i, own_rows = 0, grid_configs, compared, no_row;
+    ErbTables erb;
+
+    test_rows(GRAPH_IO_DFN2_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_ROWS), 0);
+    test_rows(GRAPH_IO_DFN2_LITE_ROWS, GRAPH_IO_ROW_COUNT(GRAPH_IO_DFN2_LITE_ROWS), 1);
+    for (i = 0; i < ROW_COUNT; ++i) own_rows += (owners_of(&ROWS[i], IS_LITE) >> AINR_TEST_MODEL_ID) & 1u;
+    CHECK(own_rows == EXPECTED_ROWS, "the table has %d rows owned by model %d, expected %d", own_rows,
+          (int)AINR_TEST_MODEL_ID, EXPECTED_ROWS);
+
+    erb = erb_tables(513, 32, ERB_BAND0);
+    test_refusals(&erb);
+    erb_tables_free(&erb);
+
+    test_grid_sweep(&grid_configs, &no_row, &compared);
+    test_tables();
+    snprintf(detail, sizeof detail, "grid configs %d, rows %d of %d, NO_GRAPH %d, real pre calls compared %d",
+             grid_configs, own_rows, ROW_COUNT, no_row, compared * 2);
+    return stream_test_summary("test_ainr_graph_io", AINR_TEST_MODEL_TAG, detail);
 }

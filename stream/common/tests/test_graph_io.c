@@ -8,11 +8,8 @@
 
 #include "graph_io.h"
 #include "stream_check.h"
+#include "stream_test.h"
 #include "stream_test_work.h"
-
-static int g_fail, g_checks;
-#define CHECK(c, ...) do { ++g_checks; if (!(c)) { ++g_fail; printf("FAIL (line %d): ", __LINE__); \
-    printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 static void put(unsigned int s[4], unsigned int b, unsigned int c, unsigned int h, unsigned int w)
 {
@@ -277,12 +274,14 @@ static void test_checker_accepts(void)
 
 int main(void)
 {
+    char detail[32];
+
     setvbuf(stdout, NULL, _IONBF, 0);
     test_error_codes();
     test_expand();
     test_find();
     test_has_grid();
     test_checker_accepts();
-    printf("test_graph_io: %d checks, %d failed\n", g_checks, g_fail);
-    return g_fail ? 1 : 0;
+    snprintf(detail, sizeof detail, "%d checks", g_checks);
+    return stream_test_summary("test_graph_io", NULL, detail);
 }

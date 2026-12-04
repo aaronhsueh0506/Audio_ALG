@@ -1,4 +1,4 @@
-"""C contract tests for Align-ULCNet model I/O over the application's in-place full-window state."""
+"""C contract tests for the Align-ULCNet pre/post class over the application's in-place full-window state."""
 
 import os
 import shutil
