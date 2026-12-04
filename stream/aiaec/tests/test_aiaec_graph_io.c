@@ -215,11 +215,11 @@ int main(void)
                 CHECK(rc == AIAEC_OK, "%s pre rc %d", tag, rc);
                 if (rc != AIAEC_OK) continue;
                 if (IS_ALIGN && n == 1 && ev == 0) {
-                    /* an N = 1 event hop is BYPASS: no tensors, so no boundary check (and none would pass) */
+                    /* an N = 1 event hop is BYPASS: an empty work, which the boundary check accepts */
                     CHECK(work.action == STREAM_WORK_BYPASS && work.input_count == 0 && work.output_count == 0,
                           "%s expected BYPASS with an empty work", tag);
-                    CHECK(stream_check_work(&gw, &work) == STREAM_PORT_ERR_WORK,
-                          "%s the boundary check must reject an empty BYPASS work", tag);
+                    CHECK(stream_check_work(&gw, &work) == STREAM_PORT_OK,
+                          "%s the boundary check refused an empty BYPASS work", tag);
                     ++compared;
                     continue;
                 }

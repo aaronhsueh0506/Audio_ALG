@@ -29,8 +29,9 @@ for h in $copies; do
     cmp -s "$OUT/run_block.ref" "$OUT/run_block.h" ||
         { echo "check-public-headers: $h: run-contract block differs from stream_run.h" >&2; exit 1; }
 done
-# Positive control: one byte changed inside a copy's block is seen.
-sed '/^#define STREAM_WORK_MAX_OUTPUTS /s/ 3 / 4 /' ../ainr/ainr.h > "$OUT/run_block_mutant.h"
+# Positive control: the value of STREAM_WORK_MAX_OUTPUTS changed inside a copy's block is seen (matched on the define, not
+# on the text after the value).
+sed 's/^\(#define STREAM_WORK_MAX_OUTPUTS[[:space:]][[:space:]]*\)[0-9][0-9]*/\1999/' ../ainr/ainr.h > "$OUT/run_block_mutant.h"
 block "$OUT/run_block_mutant.h" > "$OUT/run_block.h"
 if cmp -s "$OUT/run_block.ref" "$OUT/run_block.h"; then
     echo "check-public-headers: positive control: a changed block was not seen" >&2; exit 1; fi

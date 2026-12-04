@@ -511,6 +511,18 @@ static void run_work(const StreamWiring *w, const char *name) {
         t.action = STREAM_WORK_BYPASS; t.state_generation = 77u;
         CHECK(stream_check_work(w, &t) == STREAM_PORT_OK, "%s: action and generation are not part of the check", name);
     }
+    {
+        StreamWork t;
+        memset(&t, 0, sizeof t);   /* BYPASS, no tensors */
+        CHECK(stream_check_work(w, &t) == STREAM_PORT_OK, "%s: a BYPASS work without tensors", name);
+        t.state_generation = 77u;
+        CHECK(stream_check_work(w, &t) == STREAM_PORT_OK, "%s: a BYPASS work without tensors, generation set", name);
+        t.action = STREAM_WORK_SUBMIT;
+        CHECK(stream_check_work(w, &t) == STREAM_PORT_ERR_WORK, "%s: the same empty work as SUBMIT", name);
+        t = work; t.action = STREAM_WORK_BYPASS; t.input_count = 0;
+        CHECK(stream_check_work(w, &t) == STREAM_PORT_ERR_WORK, "%s: a BYPASS work with heads only", name);
+        CHECK(stream_check_work(NULL, &t) == STREAM_PORT_ERR_NULL, "%s: a BYPASS work, NULL wiring", name);
+    }
     for (i = 0; i < w->signal_in_count; ++i) {
         StreamWork t = work;
         t.inputs[i].w += 1u;

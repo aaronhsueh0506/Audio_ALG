@@ -155,7 +155,7 @@ static void run_family(const AinrConfig *cfg, int family, int n, const StreamWir
             CHECK(work.input_count == 0 && work.output_count == 0 && work.state_generation == 0u,
                   "%s BYPASS work is not all zero (%d inputs, %d outputs, generation %u)", tag, work.input_count,
                   work.output_count, work.state_generation);
-            CHECK(stream_check_work(gw, &work) != STREAM_PORT_OK, "%s the row accepted a BYPASS work", tag);
+            CHECK(stream_check_work(gw, &work) == STREAM_PORT_OK, "%s the boundary check refused an empty BYPASS work", tag);
             rc = family == 0 ? ainr_postprocess(pcm, STREAM_RUN_NOT_STARTED, pcm_in)
                              : ainr_postprocess_freq(freq, STREAM_RUN_NOT_STARTED, out_re, out_im);
             CHECK(rc == AINR_OK, "%s postprocess of a BYPASS block %d", tag, rc);

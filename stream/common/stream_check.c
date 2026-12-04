@@ -188,6 +188,7 @@ int stream_check_work(const StreamWiring *w, const StreamWork *work)
     if (!w || !work || w->signal_in_count < 0 || w->signal_in_count > STREAM_WORK_MAX_INPUTS ||
         w->head_out_count < 0 || w->head_out_count > STREAM_WORK_MAX_OUTPUTS)
         return STREAM_PORT_ERR_NULL;
+    if (work->action == STREAM_WORK_BYPASS && work->input_count == 0 && work->output_count == 0) return STREAM_PORT_OK;
     if (work->input_count != w->signal_in_count || work->output_count != w->head_out_count)
         return STREAM_PORT_ERR_WORK;
     for (i = 0; i < work->input_count; ++i) {

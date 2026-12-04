@@ -54,7 +54,7 @@ int stream_check_ports(const StreamWiring *w,
 
 /* One block's work against the graph's signals and heads, before its run: 0, STREAM_PORT_ERR_NULL (NULL argument or
  * signal / head count outside the tables) or STREAM_PORT_ERR_WORK (a count, shape or element count differs, or a
- * tensor has no data). The wiring itself is checked once, by stream_check_ports(). */
+ * tensor has no data). A BYPASS work with no tensors is 0. The wiring itself is checked once, by stream_check_ports(). */
 int stream_check_work(const StreamWiring *w, const StreamWork *work);
 
 #ifdef __cplusplus

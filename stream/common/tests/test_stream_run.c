@@ -1,12 +1,15 @@
 /* stream_run.h: constants, struct layout and constness of the run contract (no model tables, no SDK). Each CHECK
- * counts one assertion; the exit status is non-zero on any failure. */
+ * counts one assertion; the exit status is non-zero on any failure. Built as C99 -Wpedantic; stream_run.h comes first
+ * and twice, so it includes what it needs and its guard holds. */
+
+#include "stream_run.h"
+#include "stream_run.h"
 
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "graph_io.h"
-#include "stream_run.h"
 
 static int g_fail, g_checks;
 #define CHECK(c, ...) do { ++g_checks; if (!(c)) { ++g_fail; printf("FAIL (line %d): ", __LINE__); \
@@ -81,10 +84,35 @@ static void test_layout(void)
     }
 }
 
+/* The members a stream user touches, at their last index, through the header alone (the C99 build is the check). */
+static void test_member_use(void)
+{
+    static StreamWork w;
+    static StreamWiring g;
+    StreamMemReq req;
+    const float in[1] = { 0.0f };
+    float out[1] = { 0.0f };
+
+    w.action = STREAM_WORK_SUBMIT;
+    w.inputs[STREAM_WORK_MAX_INPUTS - 1].data = in;
+    w.outputs[STREAM_WORK_MAX_OUTPUTS - 1].data = out;
+    w.input_count = w.output_count = 1;
+    w.state_generation = 0u;
+    g.inputs[STREAM_MAX_IN_PORTS - 1].elements = 3u;
+    g.outputs[0].peer = 7;
+    req.bytes = 5u;
+    req.alignment = 16u;
+    CHECK(w.inputs[STREAM_WORK_MAX_INPUTS - 1].data == in && w.outputs[STREAM_WORK_MAX_OUTPUTS - 1].data == out &&
+          w.input_count == 1 && w.output_count == 1, "work members");
+    CHECK((unsigned long long)g.inputs[STREAM_MAX_IN_PORTS - 1].elements + (unsigned long long)g.outputs[0].peer +
+          req.bytes + req.alignment == 31ull, "wiring and request members");
+}
+
 int main(void)
 {
     test_constants();
     test_layout();
+    test_member_use();
     if (g_fail) { printf("test_stream_run: %d of %d checks FAILED\n", g_fail, g_checks); return 1; }
     printf("test_stream_run: PASS (%d checks)\n", g_checks);
     return 0;
