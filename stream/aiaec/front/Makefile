@@ -91,6 +91,7 @@ audit-front-exports: $(LIB) part-libs
 	for sym in $(FRONT_FUNCS); do \
 	  nm "$(LIB)" 2>/dev/null | grep -Eq " T _?$$sym$$" || { echo "FAIL: $$sym not exported by $(LIB)" >&2; exit 1; }; \
 	done; \
+	test -s "$(AIAEC_LIB)" && nm "$(AIAEC_LIB)" 2>/dev/null | grep -Eq " T _?aiaec_init$$" || { echo "FAIL: control: nm cannot read aiaec_init from $(AIAEC_LIB)" >&2; exit 1; }; \
 	first="$(firstword $(FRONT_FUNCS))"; \
 	if nm "$(AIAEC_LIB)" 2>/dev/null | grep -Eq " T _?$$first$$"; then echo "FAIL: control: $(AIAEC_LIB) exports $$first; the lookup cannot fail" >&2; exit 1; fi; \
 	echo "audit-front-exports: PASS ($(words $(FRONT_FUNCS)) functions of aiaec.h exported by libaiaec_front.a; control: libaiaec.a has none)"

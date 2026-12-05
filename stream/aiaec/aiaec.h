@@ -154,7 +154,8 @@ typedef struct AiaecGraphInfo {
 } AiaecGraphInfo;
 
 /* samples = hop_in per channel. RESIDUAL_FAR: the linear AEC's full-scale float error (not via int16), the raw far and
- * N events, oldest first; aiaec_front_preprocess() fills it. */
+ * N events, oldest first; aiaec_front_preprocess() builds it internally, a caller with its own linear AEC fills
+ * it for aiaec_preprocess(). */
 typedef struct AiaecInput {
     AiaecInputKind kind;
     int            samples;

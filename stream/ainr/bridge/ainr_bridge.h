@@ -67,7 +67,8 @@ int ainr_bridge_init(const AinrBridgeConfig *cfg, void *pool, size_t pool_bytes,
 /* Clears the bridge (resamplers, FIFOs, overlap-adds); the model is the caller's to reset. */
 void ainr_bridge_reset(AinrBridge *b);
 
-/* Clears only the host-grid synthesis tails, before the begin of the hop where the upstream restarted; -1 mid-hop. */
+/* Clears only the host-grid synthesis tails, before the begin of the hop where the upstream restarted; -1 on NULL or
+ * mid-hop. */
 int ainr_bridge_reset_synthesis(AinrBridge *b);
 
 /* n_freqs bins each. -1 (nothing begun) for NULL, a hop already begun, or a bin non-finite or beyond 2^68. */
@@ -79,11 +80,12 @@ int ainr_bridge_model_begin(AinrBridge *b, AinrBridgeFrame *frame);
 /* 0, or -1 with no open frame. */
 int ainr_bridge_model_end(AinrBridge *b);
 
-/* hop_size floats out. -1 (nothing changes) when out of order or a frame is still due; ainr_bridge_reset() recovers. */
+/* hop_size floats out. -1 (nothing changes) on NULL, out of order or a frame still due; ainr_bridge_reset()
+ * recovers. */
 int ainr_bridge_finish(AinrBridge *b, float *out_hop);
 
-int ainr_bridge_hop_size(const AinrBridge *b);
-int ainr_bridge_n_freqs(const AinrBridge *b);
+int ainr_bridge_hop_size(const AinrBridge *b);   /* -1 on NULL */
+int ainr_bridge_n_freqs(const AinrBridge *b);    /* -1 on NULL */
 
 /* Host samples added to the host's latency, floored (the exact value is up to 2/3 of a sample more). */
 int ainr_bridge_added_delay_samples(const AinrBridge *b);

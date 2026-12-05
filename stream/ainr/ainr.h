@@ -3,7 +3,8 @@
  *
  *     AinrConfig cfg = { sr, fft, hop_in, AINR_MODEL_ID_FULL };
  *     ainr_get_mem_size(&cfg, &req);  ainr_get_graph_info(&cfg, &gi);
- *     ...ainr_fb_file_load() the gi.n_bins x gi.n_bands filterbank tables into cfg;
+ *     ...ainr_fb_file_load() the gi.n_bins x gi.n_bands filterbank tables: cfg.fb_fwd, cfg.fb_inv,
+ *        cfg.n_bands = gi.n_bands;
  *     ...allocate req.bytes at req.alignment...
  *     ainr_init(&cfg, pool, req.bytes, &ctx);
  *     per block: ainr_preprocess(ctx, pcm_in, &work);         // SUBMIT: run the graph on work; BYPASS: no run
@@ -182,9 +183,9 @@ int ainr_postprocess(AinrCtx *ctx, int run_status, int16_t *pcm_out);
 
 /* ---- _freq family: each entry as its PCM namesake, spectrum in and out ----
  * The caller owns STFT / ISTFT. Spectra at the AcStft defaults (PCM / 32768, sqrt-Hann, unnormalised rfft),
- * frame-major, oldest first, N frames of n_bins; est may equal app (one spectrum). Reset the caller's analyser with
- * ainr_reset_freq(). An upstream restart at input frame f: reset the caller's synthesis just before it takes output
- * frame f + queue_frames. */
+ * frame-major, oldest first, N frames of n_bins; est may equal app (one spectrum). After ainr_reset_freq(), also reset
+ * the caller's analyser (ac_stft_reset()). An upstream restart at input frame f: reset the caller's synthesis just
+ * before it takes output frame f + queue_frames. */
 
 typedef struct AinrFreqCtx AinrFreqCtx;
 
