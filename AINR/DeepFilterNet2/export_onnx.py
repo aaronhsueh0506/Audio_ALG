@@ -41,7 +41,7 @@ Every state tensor is rank 4 and has the same shape at its input and at its
 is the next call's input with no copy (``state_binding`` in the metadata).
 
 ``h_gru`` ``(1, 5, 1, 256)``
-    The five GRU hidden rows in ``dfn2_model_io.h`` order: encoder (row 0),
+    The five GRU hidden rows in ``dfn2_process.h`` order: encoder (row 0),
     ERB decoder (rows 1-2), deep-filter decoder (rows 3-4). Each GRU reads its
     rows through a Slice on dim 1 of the graph input followed by a squeeze,
     and the next state leaves as one Concat on dim 1. ONNX has no stacked GRU
@@ -98,11 +98,12 @@ from onnx_streaming_contract import (
 
 INPUT_FRAMES = 3
 # Heads per invocation the C host and the Makefile accept
-# (DFN2_MODEL_MAX_FRAMES_PER_CALL in dfn2_model_io.h).
+# (DFN2_MODEL_MAX_FRAMES_PER_CALL in dfn2_grid.h).
 MAX_FRAMES_PER_CALL = 64
 
-# Kept numerically equal to DFN2_MODEL_IO_LAYOUT_VERSION_FULL in dfn2_model_io.h
-# (dfn2_model_io_layout_version() of a full grid), which declares the caller-owned state struct this graph consumes and emits.
+# Kept numerically equal to DFN2_MODEL_IO_LAYOUT_VERSION_FULL in dfn2_grid.h
+# (dfn2_model_io_layout_version() of a full grid); dfn2_process.h declares the caller-owned state struct this graph
+# consumes and emits.
 # tests/test_dfn2_contract.py pins the two together. Tensor names are part of
 # this contract: runtimes bind by name.
 STATE_LAYOUT_VERSION = 8
@@ -733,7 +734,7 @@ def build_metadata(checkpoint_path, params, inputs, outputs, mask_lookahead,
     """The exported graph's metadata.
 
     Separate from ``main`` so the contract test can compare
-    ``state_layout_version`` against dfn2_model_io.h without an ONNX export.
+    ``state_layout_version`` against dfn2_grid.h without an ONNX export.
     A graph for one frame per call carries no ``frames_per_call`` key, so its
     metadata is the same as before the option existed. A ``mask_only`` graph
     adds ``variant``, carries its own ``state_layout_version`` and reports
@@ -763,7 +764,7 @@ def build_metadata(checkpoint_path, params, inputs, outputs, mask_lookahead,
         'state_handoff': STATE_HANDOFF,
         'state_slicing': STATE_SLICING,
         'c_prepost': 'dfn2_process.c/dfn2_process.h',
-        'c_model_io': 'dfn2_model_io.c/dfn2_model_io.h',
+        'c_model_io': 'dfn2_process.c/dfn2_grid.h',
         'input_schema': _schema(INPUT_NAMES, inputs),
         'output_schema': _schema(OUTPUT_NAMES, outputs),
     }

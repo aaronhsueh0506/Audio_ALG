@@ -134,7 +134,7 @@ skeleton (default, `--delay-num-filters 1 --cng --atten-lim 12`, `--sample-rate 
 `--sample-rate 8000`, `--ai-sample-rate 16000 --ai-fft-size 256`) and checks that malformed numbers such as `16000Hz` and `12dB`, and a model grid outside the table, exit with 2, and that a model grid the bridge cannot serve is a rejected pool query (exit 1).
 
 `libaudio_pipeline_dfn.a` holds the DFN2 model stream (`dfn2_stream.o`), the sample-rate bridge
-(`ainr_bridge.o`), the DFN2 host pre/post objects. The example links it with `libaec` and
+(`ainr_bridge.o`), the DFN2 grid and process objects (`dfn2_grid.o`, `dfn2_process.o`). The example links it with `libaec` and
 `libaudio_common` (no denoiser, so no `libanr`); the board supplies the stateless model callback
 (`DFN2Model`) and the ERB matrices (one `fb_<sr>_<n_erb>.bin`
 from `AINR/DeepFilterNet2/export_erb_matrix.py --format bin`; layout in [`../../dfn/README.md`](../../dfn/README.md)). `main.c` is the board

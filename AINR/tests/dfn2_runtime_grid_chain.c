@@ -25,7 +25,7 @@
 #include <string.h>
 
 #include "utility/simd_kernels.h"
-#include "dfn2_prepost.h"
+#include "dfn2_process.h"
 #include "dfn2_test_grid.h"
 #include "dfn2_lifecycle_driver.h"
 

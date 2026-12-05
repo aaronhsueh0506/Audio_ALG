@@ -52,8 +52,7 @@ grid 與 state contract。<code>--format npz</code> 產生 NumPy archive 與
 <tr><td>RNNoise-ERB</td><td>3-frame ERB/complex feature + h1/h2/h3</td>
 <td>gain + <code>h1_out</code>/<code>h2_out</code>/<code>h3_out</code>（同位址就地）</td><td><code>lib/ainr/rnnoise_erb/process.c/h</code>（<code>RNNoiseState</code>，頻域；ERB 矩陣由應用端讀入、以指標借入）</td></tr>
 <tr><td>DeepFilterNet2</td><td>3-frame ERB/complex feature + <code>h_gru</code> (1,5,1,256) + 5-frame <code>df_convp_history</code> window</td>
-<td>mask/DF/alpha heads + <code>h_gru_out</code>／<code>df_convp_history_out</code>（同位址就地）</td><td><code>lib/ainr/dfn2/dfn2_grid.c/h</code> + <code>dfn2_process.c/h</code> +
-<code>dfn2_model_io.c/h</code>，外面包 <b><code>dfn2_prepost.c/h</code> 類別</b>（頻域；framing 與 ERB 矩陣由應用端提供）</td></tr>
+<td>mask/DF/alpha heads + <code>h_gru_out</code>／<code>df_convp_history_out</code>（同位址就地）</td><td><code>lib/ainr/dfn2/dfn2_grid.c/h</code>（grid 與 graph 契約）+ <code>dfn2_process.c/h</code>，內含 <b><code>dfn2_prepost</code> 類別</b>（頻域；framing 與 ERB 矩陣由應用端提供）</td></tr>
 <tr><td><a href="../dfn3/reference/core.html">DeepFilterNet3</a></td><td>ERB (1,1,3,32)、complex (1,2,3,96)；<code>h_gru</code> (1,5,1,256)、<code>df_convp_history</code> (1,64,5,96)</td><td><code>erb_mask</code>、<code>df_coefs</code> + 兩個同形狀 state 輸出；沒有 alpha；layout 9</td><td><code>lib/ainr/dfn3/dfn3_process.c/h</code>、<code>dfn3_model_io.c/h</code>、<code>dfn3_prepost.c/h</code>；raw 低頻 DF / 高頻 ERB split</td></tr>
 <tr><td>GTCRN</td><td>mag/real/imag 三個 ERB 域特徵(host ERB 前向) + 六個 conv window + <code>h_tra</code> + <code>h_dpgrnn</code></td>
 <td>ERB 域 complex mask + 同形狀的 <code>*_out</code> state（同位址就地；host ERB 逆矩陣＋CRM）</td><td><code>lib/ainr/gtcrn/gtcrn_process.c/h</code>（<code>GTCRNProcess</code>；<code>AcStft</code>／<code>AcIstft</code> 與 ERB 矩陣由應用端提供）</td></tr>
@@ -66,14 +65,14 @@ grid 與 state contract。<code>--format npz</code> 產生 NumPy archive 與
 <table>
 <tr><th>Model</th><th>Graph input/state</th><th>Graph output</th><th>C 前後處理</th></tr>
 <tr><td>Align-ULCNet</td><td>layout 18(唯一的 boundary):四個壓縮域特徵(error_mag/far_mag/error_cos/error_sin,host signed-pow 前端;壓縮域 error 頻譜留在 model_io state,不進 graph) + 四個 rank-4 state:K/V window <code>[1,32,D,TA]</code>(newest-first)、logit window <code>[1,32,W,D]</code>(oldest-first;W 16 kHz／256 為 9、其餘 grid 為 5)、單一 <code>h_gru [1,4,1,128]</code>(由應用端持有)</td>
-<td>graph 止於 complex_mask 1×1 Conv,output = 複數 mask(planar <code>[1,2,1,K]</code>;host 以壓縮域 error 乘它再逆冪) + <b>每個 state 的完整下一個 window</b>(shape 同輸入;位移在 graph 內:輸入端 Slice 加 Concat)</td><td><code>lib/aiaec/ulcnet/ulcnet_process.c/h</code> 與 <code>ulcnet_prepost.c</code>(<code>ulcnet_prepost_pre_frame()</code>／<code>_views()</code>／<code>_validate_run()</code>／<code>_post_frame()</code> 呼叫 <code>ulcnet_front_end()</code>／<code>ulcnet_back_end()</code> 的內建前後端),
-外面包 <b><code>ulcnet_prepost.c/h</code>（逐 frame 函式）</b></td></tr>
+<td>graph 止於 complex_mask 1×1 Conv,output = 複數 mask(planar <code>[1,2,1,K]</code>;host 以壓縮域 error 乘它再逆冪) + <b>每個 state 的完整下一個 window</b>(shape 同輸入;位移在 graph 內:輸入端 Slice 加 Concat)</td><td><code>lib/aiaec/ulcnet/ulcnet_grid.c/h</code>（grid 與 graph 契約）與 <code>ulcnet_process.c/h</code>(<code>ulcnet_prepost_pre_frame()</code>／<code>_views()</code>／<code>_validate_run()</code>／<code>_post_frame()</code> 呼叫 <code>ulcnet_front_end()</code>／<code>ulcnet_back_end()</code> 的內建前後端),
+內含 <b><code>ulcnet_prepost</code>（逐 frame 函式）</b></td></tr>
 <tr><td>Align-CRUSE</td><td>mic + far + conv/GRU/alignment state</td>
 <td>real mask + next state</td><td>無（沒有 C 程式碼）</td></tr>
 <tr><td>DeepVQE-S</td><td>mic + far(host 壓縮後的 planar 頻譜 <code>[1,2,1,257]</code>，graph 自第一個 conv 起) + 16 個 rank-4 顯式 state(conv window 4 幀、score window 5 幀、attention ring D 幀、<code>h_gru [1,1,1,192]</code>;16 kHz／256 依 <code>config_16k_256.ini</code> 為 score window 9 幀、sim 通道 8、<code>h_gru [1,1,1,256]</code>)</td>
 <td>3x3 complex CCM taps + <b>每個 state 的完整下一個 window</b></td>
-<td><code>lib/aiaec/deepvqe_s/deepvqe_process.c/h</code>，
-外面包 <b><code>deepvqe_prepost.c/h</code>（逐 frame 函式）</b></td></tr>
+<td><code>lib/aiaec/deepvqe_s/deepvqe_grid.c/h</code>（grid 與 graph 契約）+ <code>deepvqe_process.c/h</code>，
+內含 <b><code>deepvqe_prepost</code>（逐 frame 函式）</b></td></tr>
 <tr><td>CAGCRN</td><td>mic + far + conv/GRU/delay state</td>
 <td>complex mask + next state</td><td>無（沒有 C 程式碼）</td></tr>
 </table>
@@ -180,15 +179,15 @@ pipelines 的 <code>dfn_hop_state_generation()</code>（<code>job.state_generati
 
 <table>
 <tr><th>Model</th><th>C 類別</th><th>測試</th><th>失敗時的輸出（identity 政策）</th><th>exporter 寫的 metadata key</th></tr>
-<tr><td>Align-ULCNet</td><td><code>lib/aiaec/ulcnet/ulcnet_prepost.c/h</code></td>
+<tr><td>Align-ULCNet</td><td><code>lib/aiaec/ulcnet/ulcnet_process.c/h</code></td>
 <td><code>AIAEC/tests/test_ulcnet_prepost_c.py</code></td>
 <td>identity：error 頻譜原樣通過（stream 0 是 linear-AEC error）</td>
 <td><code>state_layout_version</code>（<code>Align_ULCNet/export_onnx.py</code>）</td></tr>
-<tr><td>DeepVQE-S</td><td><code>lib/aiaec/deepvqe_s/deepvqe_prepost.c/h</code></td>
+<tr><td>DeepVQE-S</td><td><code>lib/aiaec/deepvqe_s/deepvqe_process.c/h</code></td>
 <td><code>AIAEC/tests/test_deepvqe_prepost_c.py</code></td>
 <td><b>mute_fail_closed</b>：當拍頻譜歸零，PCM 合成仍可含前拍 overlap</td>
 <td><code>state_layout_version</code> + <code>c_descriptor</code>（<code>AIAEC/_streaming_export.py</code>）</td></tr>
-<tr><td>DeepFilterNet2</td><td><code>lib/ainr/dfn2/dfn2_prepost.c/h</code></td>
+<tr><td>DeepFilterNet2</td><td><code>lib/ainr/dfn2/dfn2_process.c/h</code></td>
 <td><code>AINR/tests/test_dfn2_prepost_c.py</code></td>
 <td>identity：unit ERB mask + alpha 0</td>
 <td><code>state_layout_version</code>（<code>DeepFilterNet2/export_onnx.py</code>）</td></tr>
@@ -239,10 +238,10 @@ make -C AINR  lib &amp;&amp; make -C AINR  print-lib-path   # libainr_prepost.a
 make -C AIAEC test                                  # 建庫 + pytest</pre>
 
 <p><code>libaiaec_prepost.a</code> 成員：
-<code>ulcnet_model_io</code>、<code>ulcnet_prepost</code>、
-<code>deepvqe_process</code>、<code>deepvqe_prepost</code>。
-<code>libainr_prepost.a</code> 成員：<code>dfn2_process</code>、<code>dfn2_model_io</code>、
-<code>dfn2_prepost</code>、<code>dfn3_process</code>、<code>dfn3_model_io</code>、<code>dfn3_prepost</code>、<code>gtcrn_process</code>、<code>rnnoise_process</code>
+<code>ulcnet_grid</code>、<code>ulcnet_process</code>、
+<code>deepvqe_grid</code>、<code>deepvqe_process</code>。
+<code>libainr_prepost.a</code> 成員：<code>dfn2_grid</code>、<code>dfn2_process</code>、
+<code>dfn3_process</code>、<code>dfn3_model_io</code>、<code>dfn3_prepost</code>、<code>gtcrn_process</code>、<code>rnnoise_process</code>
 （RNNoise-ERB 的 <code>process.c</code>；它自己的測試由 <code>RNNoise-ERB/Makefile</code> 建）。
 AINR 成員會呼叫 audiolib（n_fft 檢查、<code>skn_*</code> 核心），連結時要一併帶 audiolib 的封存檔。</p>
 

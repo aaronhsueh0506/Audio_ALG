@@ -1,5 +1,5 @@
 """Bit-exactness gate for the model-local NEON kernels of Align-ULCNet and
-DeepVQE-S: the front and back end of ulcnet_model_io.c, the finite predicate
+DeepVQE-S: the front and back end of ulcnet_process.c, the finite predicate
 over strided rows, the whole-window finite scan of the Align-ULCNet frame and
 DeepVQE-S's compression. test_prepost_kernels.c compares each kernel with its
 scalar twin and with a plain statement of the contract on random and special
@@ -25,9 +25,9 @@ _AC_INCLUDE = os.path.join(_AC_DIR, 'include')
 _TEST_SOURCE = os.path.join(_THIS_DIR, 'test_prepost_kernels.c')
 
 _DEEPVQE_SOURCES = tuple(os.path.join(_DEEPVQE_DIR, name) for name in (
-    'deepvqe_grid.c', 'deepvqe_model_io.c', 'deepvqe_process.c'))
+    'deepvqe_grid.c',))
 _ULCNET_SOURCES = tuple(os.path.join(_ULCNET_DIR, name) for name in (
-    'ulcnet_grid.c', 'ulcnet_model_io.c'))
+    'ulcnet_grid.c',))
 
 _GRID_16K = 'grid=16000,512'
 _GRID_48K = 'grid=48000,1024'

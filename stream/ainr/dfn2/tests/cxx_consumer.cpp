@@ -1,6 +1,6 @@
 // A C++ consumer of the DFN2 headers: every function it calls must keep C linkage (check-header-cxx reads its
 // undefined symbols).
-#include "dfn2_prepost.h"
+#include "dfn2_process.h"
 #include "dfn2_stream.h"
 
 int dfn2_cxx_consumer(const DFN2Grid *grid, DFN2State *st, void *block, size_t bytes, float *f, long long *idx) {

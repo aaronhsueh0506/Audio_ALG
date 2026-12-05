@@ -41,7 +41,7 @@ import pytest
 import dfn_pairs
 
 FAMILY = 'DeepFilterNet2'
-_SOURCES = ('prepost', 'grid', 'process', 'model_io')
+_SOURCES = ('grid', 'process')
 PAIRS = ((1, 1), (0, 0), (2, 4), (0, 1), (2, 0))
 # The stream tests need mask_lookahead == 0 (the one-frame host has no frames before its start to compare against);
 # the contract runs at every pair.
@@ -917,7 +917,7 @@ def abi_driver(tmp_path_factory, audio_common_lib):
     subprocess.run(
         ['cc', *dfn_pairs.house_cflags(), str(source),
          *[str(dfn_pairs.source_path(FAMILY, kind))
-           for kind in ('model_io', 'grid', 'process')],
+           for kind in ('grid', 'process')],
          audio_common_lib, '-lm', '-o', str(exe)],
         check=True, capture_output=True, text=True)
     return exe

@@ -35,14 +35,14 @@
 <h2 id="section-1">參考</h2>
 <ul>
 <li><a href="../index.html">Align-ULCNet 整合入口</a></li>
-<li><a href="../../../../../lib/aiaec/ulcnet/ulcnet_prepost.h">頻域 C 標頭</a></li>
+<li><a href="../../../../../lib/aiaec/ulcnet/ulcnet_process.h">頻域 C 標頭</a>（<a href="../../../../../lib/aiaec/ulcnet/ulcnet_grid.h">grid 與 graph 契約</a>）</li>
 <li><a href="../../../../../AIAEC/Align_ULCNet/README.md">模型設定與範例</a></li>
 </ul>
 
 <h2 id="section-2">ONNX graph boundary（layout 18；封包 19）</h2>
 <p>單拍（N=1）的 boundary：四個 host 特徵輸入加四個 rank-4 state，每個 state 都有同 shape 的 <code>*_out</code>。
 封包 graph（<code>--frames-per-call N</code>，N=2 至 64，<code>ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION</code> = 19）在四路特徵之後、state 之前多一個 <code>frame_reset</code>（最後一個訊號輸入，<code>[1,N]</code>，0.0／1.0 控制值），state 的形狀與配對不變；事件 hop 的語意見<a href="#pcm">PCM SDK 時序與狀態</a>與<a href="../index.html">整合入口</a>。下文的張量表以單拍為準。
-版本號在 <code>export_onnx.py</code> 的 <code>LAYOUT_VERSION</code>，與 <code>ulcnet_model_io.h</code> 的
+版本號在 <code>export_onnx.py</code> 的 <code>LAYOUT_VERSION</code>，與 <code>ulcnet_grid.h</code> 的
 <code>ULCNET_MODEL_IO_LAYOUT_VERSION</code> 互鎖（<code>test_c_descriptor_constants_match_export_contract</code>）。
 <code>inference.py calib</code> 與匯出用同一個 wrapper，同一個 process 匯出。</p>
 <table>
@@ -150,7 +150,7 @@ tensor，無隱藏 state；四個 state 都歸應用端——浮點 host 登錄�
 </table>
 <table>
 <tr><th>其他 state</th><th>內容</th><th>保存者</th></tr>
-<tr><td>STFT×2 / ISTFT 狀態</td><td><code>AcStft</code>×2 ＋ 合成 <code>AcIstft</code>（組態契約見 <code>ulcnet_prepost.h</code> 檔頭）</td><td>應用端，不在 pool 內；大小由 <code>ac_stft_get_mem_size()</code>／<code>ac_istft_get_mem_size()</code> 回報</td></tr>
+<tr><td>STFT×2 / ISTFT 狀態</td><td><code>AcStft</code>×2 ＋ 合成 <code>AcIstft</code>（組態契約見 <code>ulcnet_process.h</code> 檔頭）</td><td>應用端，不在 pool 內；大小由 <code>ac_stft_get_mem_size()</code>／<code>ac_istft_get_mem_size()</code> 回報</td></tr>
 <tr><td>PBFDKF / delay 對齊</td><td>—</td><td>AEC C 端 static pool</td></tr>
 </table>
 <p>Python reference 把全部 state 存在 <code>create_stream_state()</code> 回傳的 host dict；
@@ -168,7 +168,7 @@ delay 4.0e-7（test 檔頭記載；tolerances 以 ~10x headroom 釘在 5e-7 / 2e
 <li>Framing：應用端的 <code>AcStft</code> 用 <b>center=False、每 hop 一幀</b>的 rolling 分析（AEC seam／4ch 路徑同）；centered
 push 只剩 Python parity gate 使用（mono 範例 <code>pipelines/mono/alignulcnet/main.c</code> 用同一套排程）。端到端
 演算法延遲仍是 <b>HOP samples</b>＝16 kHz 256 smp（16 ms）、48 kHz 512 smp（10.67 ms），但它來自
-<b>synthesis 的半窗 trim</b>、不是分析排程（<code>ulcnet_prepost.h</code> 檔頭明文）。</li>
+<b>synthesis 的半窗 trim</b>、不是分析排程（<code>ulcnet_process.h</code> 檔頭明文）。</li>
 <li>C 前後處理 vs Python：float-ULP 級（實測 ~2e-5 絕對值，NE10 f32 FFT vs torch
 double twiddles），非 bit-exact（<code>test_aiaec_framing_backend_c.py</code> 檔頭）。</li>
 </ul>
@@ -178,7 +178,7 @@ double twiddles），非 bit-exact（<code>test_aiaec_framing_backend_c.py</code
 <ol>
 <li><b>grid 是 run-time 值</b>：填 <code>UlcnetGridSpec</code>（<code>sample_rate</code>、<code>n_fft</code>、<code>delay_depth</code> 取自匯出該模型的設定；<code>frames_per_call</code> 為每次加速器呼叫的 hop 數，1…<code>ULCNET_MODEL_MAX_FRAMES_PER_CALL</code>（64））→ <code>ulcnet_grid_make(&amp;spec, &amp;grid)</code>（輸入在前）回 <code>ULCNET_GRID_OK</code> 或第一個失敗的 <code>ULCNET_GRID_ERR_*</code>；<code>hop</code> = n_fft/2、<code>n_bins</code> = n_fft/2+1。函式庫接受 audiolib 建得出 framing 的任何 n_fft；匯出器目前只支援 16 kHz／512 與 48 kHz／1024（<code>SUPPORTED_GRIDS</code>）。</li>
 <li><b>D（delay depth）必須等於匯出該 ONNX 時的 <code>--max-delay-frames</code></b>：C 端只檢查範圍 <code>ULCNET_GRID_MIN_D</code>(2)…<code>ULCNET_GRID_MAX_D</code>(64)，檢查不出與 graph 不符（範圍在 <code>ulcnet_grid.h</code>：<code>ULCNET_GRID_MIN_D</code>／<code>_MAX_D</code>）。D 不跨 grid 沿用（D 數的是 hop）。</li>
-<li><b>framing 由應用端做</b>：用 audiolib 建兩個 <code>AcStft</code>（error、raw far）與一個 <code>AcIstft</code>，組態 <code>ac_stft_config_default(&amp;sc, grid.n_fft)</code>（sqrt-Hann、center 0、<code>spec_scale</code> = <code>ispec_scale</code> = 1），合成端另設 <code>sc.ola = AC_OLA_ACCUMULATE</code>（契約寫在 <code>ulcnet_prepost.h</code> 檔頭）。<code>FftHandle</code> 與窗表可循序共用；函式庫不持有 window、FFT 或 STFT 物件。</li>
+<li><b>framing 由應用端做</b>：用 audiolib 建兩個 <code>AcStft</code>（error、raw far）與一個 <code>AcIstft</code>，組態 <code>ac_stft_config_default(&amp;sc, grid.n_fft)</code>（sqrt-Hann、center 0、<code>spec_scale</code> = <code>ispec_scale</code> = 1），合成端另設 <code>sc.ola = AC_OLA_ACCUMULATE</code>（契約寫在 <code>ulcnet_process.h</code> 檔頭）。<code>FftHandle</code> 與窗表可循序共用；函式庫不持有 window、FFT 或 STFT 物件。</li>
 <li><b>recurrent state 歸應用端</b>（<code>key_history</code>、<code>value_history</code>、<code>logit_history</code>、<code>h_gru</code>；形狀見 <a href="core.html">Align-ULCNet 頻域與模型契約</a> 的 State 表，函式庫不知道這些形狀）：浮點 host 配四塊 float buffer，把四組（指標，元素數）登錄進 <code>cfg</code>——全登錄或全不登錄，init 與 reset 時清零，每次 <code>validate_run</code> 整塊檢查有限，不計入 pool 大小與 hash；目標平台不登錄，由加速器持有。</li>
 <li><code>ulcnet_prepost_config_defaults(&amp;cfg, &amp;grid)</code>（grid 被複製）→ 登錄 state → <code>ulcnet_prepost_get_mem_size(&amp;cfg)</code>（回傳 <code>size_t</code> 位元組數，0 = 拒絕；pool 對齊 <code>ULCNET_PREPOST_ALIGNMENT</code> = 16）→ <code>ulcnet_prepost_init(&amp;cfg, pool, bytes)</code>（NULL = 拒絕；pool 的 stale 檢查由 stream 的 <code>StreamPoolDesc</code> 負責，類別本身沒有 descriptor）。</li>
 <li>每個 hop（<b>從 hop 0 起一次推論</b>，沒有只暖機不推論的拍）：<code>ac_stft_push_planar</code>×2 → 把誤差頻譜留一份 → <code>pre_frame(p, slot, err, far, event)</code>（一個 slot 一次，恆成功）→ <code>views</code> → 加速器 → <code>validate_run</code> → <code>post_frame(p, slot, out)</code>（執行沒成功或有非有限值：<code>zero_state</code>，輸出是留下的誤差頻譜）→ <code>ac_istft_push_planar</code>。這段呼叫順序（留誤差頻譜、identity 幀、失敗時的重啟）是 <code>stream/aiaec/ulcnet</code> 的事，函式庫只有逐幀函式。</li>
@@ -188,7 +188,7 @@ double twiddles），非 bit-exact（<code>test_aiaec_framing_backend_c.py</code
 <pre>#include &lt;stdlib.h&gt;
 #include &lt;string.h&gt;
 #include "audio_stft.h"
-#include "ulcnet_prepost.h"
+#include "ulcnet_process.h"
 #include "stream_run.h"
 
 extern int npu_run(const UlcnetPrepostInputs *in, UlcnetPrepostOutputs *out);
@@ -262,7 +262,7 @@ int run_ulcnet(int sample_rate, int n_fft, int D, const size_t el[4],
 }</pre>
 <p>目標平台形式（加速器持有 state）：<code>config_defaults</code> 之後什麼都不登錄，每個 hop 在 <code>views</code> 之後、加速器執行之前比對 generation：</p>
 <pre>#include "audio_stft.h"
-#include "ulcnet_prepost.h"
+#include "ulcnet_process.h"
 #include "stream_run.h"
 
 extern int  npu_run(const UlcnetPrepostInputs *in, UlcnetPrepostOutputs *out);
@@ -313,11 +313,11 @@ int board_hop(UlcnetPrepost *p, unsigned int *seen, const float *e_re, const flo
 <h2 id="section-8">函式清單：公開 vs 內部</h2>
 <div class="tbl"><table>
 <tr><th>分類</th><th>函式</th></tr>
-<tr><td><b>公開（整合者）</b><br><code>ulcnet_prepost.h</code></td><td><code>ulcnet_prepost_config_defaults</code>、<code>_get_mem_size</code>、<code>_init</code>、<code>_reset</code>、<code>_zero_state</code>、<code>_state_generation</code>、<code>_grid</code>、<code>_pre_frame</code>、<code>_views</code>、<code>_validate_run</code>、<code>_post_frame</code>；inline 的 <code>ulcnet_prepost_spectrum_elements</code>／<code>_spectrum_ri_elements</code>／<code>_frame_reset_elements</code></td></tr>
+<tr><td><b>公開（整合者）</b><br><code>ulcnet_process.h</code></td><td><code>ulcnet_prepost_config_defaults</code>、<code>_get_mem_size</code>、<code>_init</code>、<code>_reset</code>、<code>_zero_state</code>、<code>_state_generation</code>、<code>_grid</code>、<code>_pre_frame</code>、<code>_views</code>、<code>_validate_run</code>、<code>_post_frame</code>；inline 的 <code>ulcnet_prepost_spectrum_elements</code>／<code>_spectrum_ri_elements</code>／<code>_frame_reset_elements</code></td></tr>
 <tr><td><b>公開（grid）</b><br><code>ulcnet_grid.h</code></td><td><code>ulcnet_grid_make(spec, grid)</code>、<code>ulcnet_grid_validate</code>、<code>ulcnet_grid_status_text</code></td></tr>
-<tr><td><b>公開（descriptor 與 state 登錄）</b><br><code>ulcnet_model_io.h</code></td><td><code>ulcnet_model_io_descriptor_default</code>／<code>_validate</code>、<code>ulcnet_registration_check</code>、inline 的 <code>ulcnet_model_io_layout_version</code></td></tr>
+<tr><td><b>公開（descriptor 與 state 登錄）</b><br><code>ulcnet_grid.h</code></td><td><code>ulcnet_model_io_descriptor_default</code>／<code>_validate</code>、<code>ulcnet_registration_check</code>、inline 的 <code>ulcnet_model_io_layout_version</code></td></tr>
 <tr><td><b>低階（類別內部使用）</b><br><code>ulcnet_process.h</code></td><td><code>ulcnet_front_end</code>、<code>ulcnet_back_end</code>（含 NEON 版）、inline 的 <code>ulcnet_signed_pow</code></td></tr>
-<tr><td><b>內部（<code>static</code>）</b></td><td><code>ulcnet_prepost.c</code>：<code>pp_layout</code>、<code>pp_check_config</code>、<code>pp_zero_registered</code>、<code>pp_registered_all_finite</code>；<code>ulcnet_process.c</code>：<code>front_end_scalar</code>／<code>front_end_neon</code>／<code>back_end_scalar</code>／<code>back_end_neon</code> 等</td></tr>
+<tr><td><b>內部（<code>static</code>）</b></td><td><code>ulcnet_process.c</code>：<code>pp_layout</code>、<code>pp_check_config</code>、<code>pp_zero_registered</code>、<code>pp_registered_all_finite</code>、<code>front_end_scalar</code>／<code>front_end_neon</code>／<code>back_end_scalar</code>／<code>back_end_neon</code> 等</td></tr>
 </table></div>
 
 <h2 id="section-9">參數表</h2>
@@ -335,10 +335,10 @@ int board_hop(UlcnetPrepost *p, unsigned int *seen, const float *e_re, const flo
 <h3>內部：存在且可改，但不建議開放</h3>
 <div class="tbl"><table>
 <tr><th>名稱</th><th>值</th><th>位置</th><th>不開放的原因</th></tr>
-<tr><td><code>ULCNET_MODEL_IO_LAYOUT_VERSION</code></td><td>18（3–17 不重用）</td><td><code>ulcnet_model_io.h</code>（封包 <code>ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION</code> = 19）</td><td>與 <code>export_onnx.py</code> 的 <code>LAYOUT_VERSION</code> 互鎖，在匯出與 host 測試擋下相同張量名稱但邊界不同的舊圖（板端 sample 不讀版號）</td></tr>
+<tr><td><code>ULCNET_MODEL_IO_LAYOUT_VERSION</code></td><td>18（3–17 不重用）</td><td><code>ulcnet_grid.h</code>（封包 <code>ULCNET_MODEL_IO_PACKET_LAYOUT_VERSION</code> = 19）</td><td>與 <code>export_onnx.py</code> 的 <code>LAYOUT_VERSION</code> 互鎖，在匯出與 host 測試擋下相同張量名稱但邊界不同的舊圖（板端 sample 不讀版號）</td></tr>
 <tr><td>state 形狀（<code>TA_CHANNELS</code> 32、logit window W = <code>SCORE_WINDOW_BY_GRID</code>（16 kHz／256 為 9，16 kHz／512 與 48 kHz 為 5）、GRU 2 subband×2 層×128、<code>ta_bins</code> = ⌈K/10⌉）</td><td>K/V <code>(1,32,D,TA)</code>、logit <code>(1,32,W,D)</code>、<code>h_gru (1,4,1,128)</code></td><td><code>export_onnx.py</code> 的 <code>state_shapes()</code>；graph 列在函式庫內部的 <code>stream/aiaec/graph_io_ulcnet.h</code>（經 <code>aiaec_get_graph_info()</code> 回報）</td><td>由模型拓撲決定；函式庫不持有這些形狀，descriptor 的五個 interior 欄位（<code>ta_channels</code>…<code>gru_hidden</code>）由函式庫填 0、不被讀取</td></tr>
 <tr><td><code>ULCNET_COMPRESSION_EXP</code></td><td>0.3</td><td><code>ulcnet_process.h</code></td><td>host 前後端與訓練 loss 共用；<code>export_onnx.py</code> 拒絕其他指數</td></tr>
-<tr><td><code>ULCNET_PREPOST_CARVE_VERSION</code> = 11；<code>ULCNET_PREPOST_ALIGNMENT</code></td><td>11／16</td><td><code>ulcnet_prepost.h</code></td><td>pool 切分版本；進 stream 的 <code>build_flags_hash</code>，由 <code>ulcnet_stream_init()</code> 比對 <code>StreamPoolDesc</code> 把關</td></tr>
+<tr><td><code>ULCNET_PREPOST_CARVE_VERSION</code> = 11；<code>ULCNET_PREPOST_ALIGNMENT</code></td><td>11／16</td><td><code>ulcnet_process.h</code></td><td>pool 切分版本；進 stream 的 <code>build_flags_hash</code>，由 <code>ulcnet_stream_init()</code> 比對 <code>StreamPoolDesc</code> 把關</td></tr>
 <tr><td>訓練端 <code>config_&lt;grid&gt;.ini</code> 的 <code>[model]</code>（<code>gamma</code>、<code>subband_bins</code>、<code>compression_exponent</code>）</td><td>5、2、0.3</td><td><code>Align_ULCNet/config_*.ini</code></td><td>權重形狀的一部分，寫進 checkpoint contract</td></tr>
 </table></div>
 
@@ -468,7 +468,7 @@ calibration report（BIN 的 <code>manifest.json</code>、NPZ 的 <code>&lt;name
 <code>linear_aec_contract_version</code>、<code>aec_behavior_hash</code>，以及
 <code>error_input_seam</code> = <code>analysis_formed</code>（error 輸入是 AEC 的分析 seam：<code>formed_hop</code>／<code>beam.spectrum</code>，
 不是 rendering base）。整合端可以把
-<code>linear_aec_contract_version</code> 與 <code>ulcnet_model_io.h</code> 的
+<code>linear_aec_contract_version</code> 與 <code>ulcnet_grid.h</code> 的
 <code>ULCNET_MODEL_IO_FRONTEND_CONTRACT</code>（<code>aiaec-linear-error-v4</code>）比對或記錄
 （例如分辨從已退役的 v3 checkpoint 匯出的圖）；C 端 init 不會依前端拒絕任何圖，
 強制檢查在 Python 端（export、inference、calibration）與已提交的測試。這個常數不在 descriptor 內，也不是 layout 升版；測試把它釘在
@@ -487,7 +487,7 @@ D 不改權重；checkpoint 與 dataset 不因 layout 而需要重新訓練或�
 
 <h2 id="section-16">rolling 分析與 center 0</h2>
 <p><b>rolling 分析</b> <code>AcStft</code> 的 <code>center</code> 0（應用端以 <code>ac_stft_config_default(&amp;sc, grid.n_fft)</code> 建立，
-組態寫在 <code>ulcnet_prepost.h</code> 檔頭；DeepVQE-S 用同一組態）：center=False，
+組態寫在 <code>ulcnet_process.h</code> 檔頭；DeepVQE-S 用同一組態）：center=False，
 <b>第一次 push 起每次恰一幀</b>（首幀前半段是歸零的歷史），與 centered
 <code>center</code> 1 的 <code>AcStft</code> 對同一個 hop 吐出的<b>最後一幀位元相同</b>——這個幾何下
 （win = n_fft、hop = n_fft/2、共用同一張 sqrt-Hann 表）centered 第 k 幀與 non-centered 第 k−1 幀

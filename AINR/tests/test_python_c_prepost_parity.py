@@ -423,25 +423,27 @@ def test_gtcrn_host_boundary_matches_python(c_prepost):
 
 
 def test_dfn2_process_depends_only_on_the_grid_among_the_dfn2_units(tmp_path):
-    """dfn2_process.c is the parity unit. The accelerator callback boundary
-    (DFN2Model) lives in dfn2_prepost, so the object's undefined symbols that
-    belong to DFN2 are dfn2_grid_* alone (dfn2_grid_validate): no dfn2_prepost,
-    no dfn2_model_io. libc, libm and audiolib symbols are not checked."""
+    """The library's two units are layered: dfn2_grid.c is the base, and every DFN2
+    symbol dfn2_process.o leaves undefined is one dfn2_grid.o defines. libc, libm and
+    audiolib symbols are not checked."""
     cc = shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')
     if cc is None or shutil.which('nm') is None:
         pytest.skip('C build tools are unavailable')
-    obj = tmp_path / 'dfn2_process.o'
-    subprocess.run(
-        [cc, '-c', '-O2', '-std=c11', '-ffp-contract=off', '-fno-math-errno',
-         '-I', str(DFN2_C_DIR), '-I', str(AC / 'include'), '-I', str(AC), str(DFN2_C_DIR / 'dfn2_process.c'),
-         '-o', str(obj)],
-        check=True, capture_output=True)
-    nm = subprocess.run(['nm', '-u', str(obj)], check=True,
-                        capture_output=True, text=True).stdout
-    names = [line.split()[-1].lstrip('_') for line in nm.splitlines() if line.strip()]
-    dfn2 = sorted(n for n in names if n.lower().startswith('dfn2'))
-    assert dfn2, nm
-    assert all(n.startswith('dfn2_grid_') for n in dfn2), dfn2
+
+    def symbols(unit, flag):
+        obj = tmp_path / ('dfn2_%s.o' % unit)
+        subprocess.run(
+            [cc, '-c', '-O2', '-std=c11', '-ffp-contract=off', '-fno-math-errno',
+             '-I', str(DFN2_C_DIR), '-I', str(AC / 'include'), '-I', str(AC),
+             str(DFN2_C_DIR / ('dfn2_%s.c' % unit)), '-o', str(obj)],
+            check=True, capture_output=True)
+        out = subprocess.run(['nm', flag, str(obj)], check=True, capture_output=True, text=True).stdout
+        return {line.split()[-1].lstrip('_') for line in out.splitlines() if line.strip()}
+
+    wanted = sorted(n for n in symbols('process', '-u') if n.lower().startswith('dfn2'))
+    defined = symbols('grid', '-gU' if sys.platform == 'darwin' else '--defined-only')
+    assert wanted, 'dfn2_process.o wants no dfn2_grid symbol: the probe no longer sees the layering'
+    assert set(wanted) <= defined, sorted(set(wanted) - defined)
 
 
 # ---- PCM start: the framing scale is the application's ----------------------
@@ -454,7 +456,7 @@ _FRAMING_PROLOGUE = r'''
 #include <stdlib.h>
 #include <string.h>
 
-#include "dfn2_prepost.h"
+#include "dfn2_process.h"
 #include "dfn3_prepost.h"
 #include "tests/dfn2_lifecycle_driver.h"
 #include "tests/ainr_test_hop.h"
@@ -588,7 +590,7 @@ def c_framing(request, tmp_path_factory):
                       else 'framing.so')
     sources = [str(dfn_pairs.source_path(family, kind))
                for family in dfn_pairs.FAMILIES
-               for kind in (('grid',) if family == 'DeepFilterNet2' else ()) + ('process', 'model_io', 'prepost')]
+               for kind in (('grid', 'process') if family == 'DeepFilterNet2' else ('process', 'model_io', 'prepost'))]
     subprocess.run(
         ['cc', *dfn_pairs.house_cflags(simd),
          '-dynamiclib' if sys.platform == 'darwin' else '-shared', '-fPIC',

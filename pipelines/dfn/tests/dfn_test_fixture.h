@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "dfn2_prepost.h"
+#include "dfn2_process.h"
 #include "dfn/tests/dfn_test_grid.h"
 #include "dfn/dfn_unit_partition.h"
 #include "audio_window.h"

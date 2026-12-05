@@ -134,7 +134,7 @@ from AIAEC.training_common import (
 
 
 # The state boundary's version. ULCNET_MODEL_IO_LAYOUT_VERSION in
-# ulcnet_model_io.h carries the same number (test_export_streaming_ulcnet.py
+# ulcnet_grid.h carries the same number (test_export_streaming_ulcnet.py
 # pins the two). Versions 3-17 are never reused: a number must not denote two
 # boundaries.
 LAYOUT_VERSION = 18
@@ -479,7 +479,7 @@ class AlignUlcnetStreamingExport(nn.Module):
         output = model.complex_mask(stage2)
 
         # Concatenated in the order it was sliced, which is also the order
-        # ulcnet_prepost.h stores the two hiddens in.
+        # ulcnet_process.h stores the two hiddens in.
         return (output, key_window, value_window, score_input,
                 torch.cat(tuple(hidden_next), dim=1))
 
@@ -798,7 +798,7 @@ def _write_metadata(
         'score_window_frames': score_window_for(model),
         'production_streaming_equivalent': True,
         'c_frontend_postprocess': 'lib/aiaec/ulcnet/ulcnet_process.c',
-        'c_model_io_state': 'lib/aiaec/ulcnet/ulcnet_prepost.c',
+        'c_model_io_state': 'lib/aiaec/ulcnet/ulcnet_process.c',
     }
     if packet:
         metadata['frames_per_call'] = int(frames_per_call)

@@ -298,7 +298,7 @@ class _Builds:
         return exe
 
     def program(self, label, source, flags=(), simd=1,
-                units=('grid', 'process', 'model_io', 'prepost')):
+                units=('grid', 'process')):
         key = (label, tuple(flags), simd, tuple(units))
         if key not in self._exes:
             self._exes[key] = self._compile(label, source, flags, simd, units)
@@ -1023,7 +1023,6 @@ _STREAM_DRIVER = r'''
 #include <stdlib.h>
 #include <string.h>
 
-#include "dfn2_model_io.h"
 #include "dfn2_process.h"
 
 static float *take(const float **cursor, size_t count) {
@@ -1288,7 +1287,7 @@ def test_the_wrapper_refuses_a_grid_the_library_refuses(grid_lib):
 def stream_driver(request, builds):
     simd = request.param
     return builds.program('stream', _STREAM_DRIVER, simd=simd,
-                          units=('grid', 'process', 'model_io'))
+                          units=('grid', 'process'))
 
 
 @pytest.fixture(scope='module', params=list(GRIDS))
@@ -1371,7 +1370,7 @@ def test_c_host_stream_reproduces_the_offline_model(stream_driver, stream_case, 
 
 
 def test_the_stream_driver_refuses_a_grid_the_library_refuses(builds, stream_case):
-    exe = builds.program('stream', _STREAM_DRIVER, simd=1, units=('grid', 'process', 'model_io'))
+    exe = builds.program('stream', _STREAM_DRIVER, simd=1, units=('grid', 'process'))
     tail = _spec_tail(dfn_pairs.dfn2_grid_config(16000, 256, 24, 96))
     done = subprocess.run([str(exe), str(stream_case['source']),
                            str(stream_case['work'] / 'unused.bin'), '0', '16000', '960',

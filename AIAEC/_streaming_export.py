@@ -4,7 +4,7 @@
 One new STFT frame is supplied per invocation for causal models; every temporal
 convolution history, attention ring and recurrent hidden tensor is an ordinary
 graph input/output. Align-ULCNet keeps its specialised exporter because its
-full-state ABI is already paired with ``ulcnet_prepost.c``.
+full-state ABI is already paired with ``ulcnet_process.c``.
 
 State boundary
 --------------
@@ -202,8 +202,7 @@ GENERIC_MODEL_NAMES = (
 
 _C_BOUNDARIES = {
     'Align_CRUSE': 'none',
-    'DeepVQE_S': ('lib/aiaec/deepvqe_s/deepvqe_process.c/.h+'
-                  '.../deepvqe_prepost.c/.h'),
+    'DeepVQE_S': 'lib/aiaec/deepvqe_s/deepvqe_process.c/.h',
     'CAGCRN': 'none',
 }
 
@@ -214,7 +213,7 @@ _CONTROL_SEMANTICS = {
 }
 # The graph's `mic`/`far` inputs are the host-compressed [1,2,1,F] planar
 # spectra (see host_signal_inputs). DEEPVQE_MODEL_IO_LAYOUT_VERSION in
-# lib/aiaec/deepvqe_s/deepvqe_model_io.h carries the same number. Versions 1-3 are RETIRED.
+# lib/aiaec/deepvqe_s/deepvqe_grid.h carries the same number. Versions 1-3 are RETIRED.
 DEEPVQE_C_LAYOUT_VERSION = 4
 # The host compresses the inputs with this exponent (C:
 # DEEPVQE_COMPRESSION_EXP); a checkpoint trained with another is refused.
@@ -222,7 +221,7 @@ DEEPVQE_COMPRESSION_EXPONENT = 0.3
 
 
 def _deepvqe_c_descriptor(built, outputs, frames_per_call=1) -> Dict[str, int]:
-    """DeepVqeModelIoDescriptor (lib/aiaec/deepvqe_s/deepvqe_model_io.h), MEASURED off
+    """DeepVqeModelIoDescriptor (lib/aiaec/deepvqe_s/deepvqe_grid.h), MEASURED off
     the graph just built rather than restated by hand: the head's tap axes,
     the conv and score window depths, the GRU shape, the alignment depth and
     the state count all come from the boundary tensors, and the grid from the

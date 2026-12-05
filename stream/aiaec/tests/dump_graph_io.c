@@ -4,12 +4,12 @@
  *   in <i> <b> <c> <h> <w> <elements>      inputs in order: signals, then states
  *   out <i> <b> <c> <h> <w> <elements>     outputs in order: heads, then states
  * <id> is deepvqe_s_<sample_rate>_<fft>_n<N> or align_ulcnet_<sample_rate>_<fft>_n<N>; <v> is the model library's
- * layout version for that N (deepvqe_model_io.h, ulcnet_model_io.h), which the export must carry. */
+ * layout version for that N (deepvqe_grid.h, ulcnet_grid.h), which the export must carry. */
 
 #include <stdio.h>
 
-#include "deepvqe_prepost.h"
-#include "ulcnet_model_io.h"
+#include "deepvqe_grid.h"
+#include "ulcnet_grid.h"
 #include "graph_io.h"
 #include "graph_io_deepvqe.h"
 #include "graph_io_ulcnet.h"

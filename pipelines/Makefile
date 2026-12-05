@@ -473,15 +473,13 @@ endif
 # One optional descriptor test (test_target_abi) spans all public pipeline/prepost APIs.
 TARGET_ABI_SRCS := tests/test_target_abi.c \
  $(STREAM_BRIDGE_DIR)/ainr_bridge.c $(STREAM_DFN2_DIR)/dfn2_stream.c \
- $(DFN2_DIR)/dfn2_grid.c $(DFN2_DIR)/dfn2_process.c $(DFN2_DIR)/dfn2_model_io.c $(DFN2_DIR)/dfn2_prepost.c \
+ $(DFN2_DIR)/dfn2_grid.c $(DFN2_DIR)/dfn2_process.c \
  ../lib/ainr/dfn3/dfn3_process.c ../lib/ainr/dfn3/dfn3_model_io.c \
  ../lib/ainr/dfn3/dfn3_prepost.c \
- $(ULCNET_DIR)/ulcnet_grid.c $(ULCNET_DIR)/ulcnet_model_io.c $(ULCNET_DIR)/ulcnet_process.c $(ULCNET_DIR)/ulcnet_prepost.c \
+ $(ULCNET_DIR)/ulcnet_grid.c $(ULCNET_DIR)/ulcnet_process.c \
  $(STREAM_ULCNET_DIR)/ulcnet_stream.c \
  ../lib/aiaec/deepvqe_s/deepvqe_grid.c \
- ../lib/aiaec/deepvqe_s/deepvqe_model_io.c \
- ../lib/aiaec/deepvqe_s/deepvqe_process.c \
- ../lib/aiaec/deepvqe_s/deepvqe_prepost.c
+ ../lib/aiaec/deepvqe_s/deepvqe_process.c
 # test_target_abi expects the array instance from an array libaec and its refusal from a single-channel one.
 TARGET_ABI_TEST_CFLAGS :=
 ifeq ($(AEC_NO_ARRAY),1)
@@ -493,7 +491,7 @@ TARGET_ABI_INCLUDES := $(DFN_HOP_INC) $(ULCNET_STREAM_INC) -I$(DFN2_DIR) -I../li
 # The same CC command can select a different SDK through PATH.
 # Include effective pointer/FP/ISA predefines to avoid cross-ABI cache reuse.
 override CC_TARGET_SIG := $(TARGET_ABI_SIGNATURE)
-CFG_SIG_PAYLOAD := CC_TARGET_SIG=$(CC_TARGET_SIG) DFN2_LOOKAHEAD=$(DFN2_MASK_LOOKAHEAD)/$(DFN2_DF_LOOKAHEAD) DFN2_TEST_GRID_KHZ=$(DFN2_TEST_GRID_KHZ) DFN_TEST_CFLAGS=$(DFN_TEST_CFLAGS) CC=$(CC) CXX=$(CXX) AR=$(AR) RANLIB=$(RANLIB) LINK=$(LINK) CFLAGS=$(CFLAGS) CXXFLAGS=$(CXXFLAGS) CPPFLAGS=$(CPPFLAGS) LDFLAGS=$(LDFLAGS) EXTRA_CFLAGS=$(EXTRA_CFLAGS) EXTRA_LDFLAGS=$(EXTRA_LDFLAGS) BACKEND=$(BACKEND) SIMD=$(SIMD) PROFILE=$(PROFILE) WERROR=$(WERROR) NO_STDIO=$(NO_STDIO) AEC_NO_ARRAY=$(AEC_NO_ARRAY) DEBUG=$(DEBUG) TOOLCHAIN_CHECK=$(TOOLCHAIN_CHECK) COMMON_PRODUCER_SIG=$(COMMON_PRODUCER_SIG) AEC_PRODUCER_SIG=$(AEC_PRODUCER_SIG) NR_PRODUCER_SIG=$(NR_PRODUCER_SIG) SRCS=$(sort mono/aec_nr_res/main.c mono/aec_nr_res/tests/test_mono_chain.c mono/aec_nr_res/tests/test_no_stdio_stack.c mono/aec_nr_res/example_board_adapter.c $(STREAM_ULCNET_DIR)/ulcnet_stream.c mono/alignulcnet/tests/test_mono_ulcnet.c $(ULCNET_DIR)/ulcnet_grid.c $(ULCNET_DIR)/ulcnet_process.c $(ULCNET_DIR)/ulcnet_prepost.c $(ULCNET_DIR)/ulcnet_model_io.c mono/alignulcnet/main.c $(STREAM_BRIDGE_DIR)/ainr_bridge.c $(STREAM_DFN2_DIR)/dfn2_stream.c 4ch/tests/test_array_sample_post.c tests/test_readme_flow.c mono/aec_dfn_res/tests/test_mono_dfn.c mono/aec_dfn_res/main.c dfn/tests/test_dfn_hop.c $(DFN2_DIR)/dfn2_grid.c $(DFN2_DIR)/dfn2_process.c $(DFN2_DIR)/dfn2_model_io.c $(DFN2_DIR)/dfn2_prepost.c $(TARGET_ABI_SRCS))
+CFG_SIG_PAYLOAD := CC_TARGET_SIG=$(CC_TARGET_SIG) DFN2_LOOKAHEAD=$(DFN2_MASK_LOOKAHEAD)/$(DFN2_DF_LOOKAHEAD) DFN2_TEST_GRID_KHZ=$(DFN2_TEST_GRID_KHZ) DFN_TEST_CFLAGS=$(DFN_TEST_CFLAGS) CC=$(CC) CXX=$(CXX) AR=$(AR) RANLIB=$(RANLIB) LINK=$(LINK) CFLAGS=$(CFLAGS) CXXFLAGS=$(CXXFLAGS) CPPFLAGS=$(CPPFLAGS) LDFLAGS=$(LDFLAGS) EXTRA_CFLAGS=$(EXTRA_CFLAGS) EXTRA_LDFLAGS=$(EXTRA_LDFLAGS) BACKEND=$(BACKEND) SIMD=$(SIMD) PROFILE=$(PROFILE) WERROR=$(WERROR) NO_STDIO=$(NO_STDIO) AEC_NO_ARRAY=$(AEC_NO_ARRAY) DEBUG=$(DEBUG) TOOLCHAIN_CHECK=$(TOOLCHAIN_CHECK) COMMON_PRODUCER_SIG=$(COMMON_PRODUCER_SIG) AEC_PRODUCER_SIG=$(AEC_PRODUCER_SIG) NR_PRODUCER_SIG=$(NR_PRODUCER_SIG) SRCS=$(sort mono/aec_nr_res/main.c mono/aec_nr_res/tests/test_mono_chain.c mono/aec_nr_res/tests/test_no_stdio_stack.c mono/aec_nr_res/example_board_adapter.c $(STREAM_ULCNET_DIR)/ulcnet_stream.c mono/alignulcnet/tests/test_mono_ulcnet.c $(ULCNET_DIR)/ulcnet_grid.c $(ULCNET_DIR)/ulcnet_process.c mono/alignulcnet/main.c $(STREAM_BRIDGE_DIR)/ainr_bridge.c $(STREAM_DFN2_DIR)/dfn2_stream.c 4ch/tests/test_array_sample_post.c tests/test_readme_flow.c mono/aec_dfn_res/tests/test_mono_dfn.c mono/aec_dfn_res/main.c dfn/tests/test_dfn_hop.c $(DFN2_DIR)/dfn2_grid.c $(DFN2_DIR)/dfn2_process.c $(TARGET_ABI_SRCS))
 CFG_SIG := $(shell printf '%s' "$(CFG_SIG_PAYLOAD)" | cksum | cut -d' ' -f1)
 
 # OBJ_ROOT / BIN_ROOT: where this repo's keyed obj/bin trees live (default obj/ and bin/ here). A
@@ -559,21 +557,12 @@ $(OBJ_DIR)/aec_nr_pipeline_static.o: mono/aec_nr_res/main.c example_cli.h | _cfg
 $(OBJ_DIR)/test_mono_chain.o: mono/aec_nr_res/tests/test_mono_chain.c mono/aec_nr_res/tests/conv_chain_mono.h | _cfg_guard
 	$(CC) $(CFLAGS) -MD -MP -c -o $@ $<
 
-# Align-ULCNet objects (AIAEC-owned sources, compiled here and never edited here): ulcnet_model_io.o
-# is the grid, the descriptor and the graph's front and back end.
+# Align-ULCNet objects (AIAEC-owned sources, compiled here and never edited here): ulcnet_grid.o is the grid and
+# the graph contract, ulcnet_process.o the signal math, the model state and the per-frame functions.
 $(OBJ_DIR)/ulcnet_grid.o: $(ULCNET_DIR)/ulcnet_grid.c $(ULCNET_DIR)/ulcnet_grid.h | _cfg_guard
 	$(CC) $(CFLAGS) -I$(ULCNET_DIR) -MD -MP -c -o $@ $<
 
 $(OBJ_DIR)/ulcnet_process.o: $(ULCNET_DIR)/ulcnet_process.c $(ULCNET_DIR)/ulcnet_process.h | _cfg_guard
-	$(CC) $(CFLAGS) -I$(ULCNET_DIR) -MD -MP -c -o $@ $<
-
-$(OBJ_DIR)/ulcnet_model_io.o: $(ULCNET_DIR)/ulcnet_model_io.c $(ULCNET_DIR)/ulcnet_model_io.h | _cfg_guard
-	$(CC) $(CFLAGS) -I$(ULCNET_DIR) -MD -MP -c -o $@ $<
-
-# ulcnet_prepost.o: the pre/post class -- one object owning the feature front end and the
-# per-frame accelerator transaction, frequency domain only (the application frames with audiolib).
-# A TU of its own, so that ulcnet_model_io.c stays independently linkable.
-$(OBJ_DIR)/ulcnet_prepost.o: $(ULCNET_DIR)/ulcnet_prepost.c $(ULCNET_DIR)/ulcnet_prepost.h $(ULCNET_DIR)/ulcnet_model_io.h | _cfg_guard
 	$(CC) $(CFLAGS) -I$(ULCNET_DIR) -MD -MP -c -o $@ $<
 
 $(OBJ_DIR)/mono_alignulcnet_main.o: mono/alignulcnet/main.c $(STREAM_ULCNET_DIR)/ulcnet_stream.h example_cli.h | _cfg_guard
@@ -581,7 +570,7 @@ $(OBJ_DIR)/mono_alignulcnet_main.o: mono/alignulcnet/main.c $(STREAM_ULCNET_DIR)
 
 # ulcnet_stream.o: the Align-ULCNet model stream (stream/aiaec/ulcnet), linked by the example and
 # the tests that run it. Not a member of any archive.
-$(OBJ_DIR)/ulcnet_stream.o: $(STREAM_ULCNET_DIR)/ulcnet_stream.c $(STREAM_ULCNET_DIR)/ulcnet_stream.h $(STREAM_COMMON_DIR)/stream_mem.h $(STREAM_COMMON_DIR)/stream_run.h $(ULCNET_DIR)/ulcnet_prepost.h | _cfg_guard
+$(OBJ_DIR)/ulcnet_stream.o: $(STREAM_ULCNET_DIR)/ulcnet_stream.c $(STREAM_ULCNET_DIR)/ulcnet_stream.h $(STREAM_COMMON_DIR)/stream_mem.h $(STREAM_COMMON_DIR)/stream_run.h $(ULCNET_DIR)/ulcnet_process.h | _cfg_guard
 	$(CC) $(CFLAGS) $(ULCNET_STREAM_INC) -I$(STREAM_COMMON_DIR) -MD -MP -c -o $@ $<
 
 # test_mono_ulcnet: the mono linear AEC feeding the model stream (identity end to end, alignment
@@ -595,12 +584,6 @@ $(OBJ_DIR)/dfn2_grid.o: $(DFN2_DIR)/dfn2_grid.c $(DFN2_DIR)/dfn2_grid.h | _cfg_g
 $(OBJ_DIR)/dfn2_process.o: $(DFN2_DIR)/dfn2_process.c $(DFN2_DIR)/dfn2_process.h | _cfg_guard
 	$(CC) $(CFLAGS) -I$(DFN2_DIR) -MD -MP -c -o $@ $<
 
-$(OBJ_DIR)/dfn2_model_io.o: $(DFN2_DIR)/dfn2_model_io.c $(DFN2_DIR)/dfn2_model_io.h | _cfg_guard
-	$(CC) $(CFLAGS) -I$(DFN2_DIR) -MD -MP -c -o $@ $<
-
-$(OBJ_DIR)/dfn2_prepost.o: $(DFN2_DIR)/dfn2_prepost.c $(DFN2_DIR)/dfn2_prepost.h | _cfg_guard
-	$(CC) $(CFLAGS) -I$(DFN2_DIR) -MD -MP -c -o $@ $<
-
 # test_array_sample_post: the header-only glue of the four-channel programs; links no sample object.
 $(OBJ_DIR)/test_array_sample_post.o: 4ch/tests/test_array_sample_post.c 4ch/array_sample_post.h | _cfg_guard
 	$(CC) $(CFLAGS) -MD -MP -c -o $@ $<
@@ -611,7 +594,7 @@ $(OBJ_DIR)/test_readme_flow.o: tests/test_readme_flow.c dfn/dfn_hop.h dfn/dfn_ho
 $(OBJ_DIR)/ainr_bridge.o: $(STREAM_BRIDGE_DIR)/ainr_bridge.c $(STREAM_BRIDGE_DIR)/ainr_bridge.h $(STREAM_COMMON_DIR)/stream_mem.h | _cfg_guard
 	$(CC) $(CFLAGS) -I$(STREAM_BRIDGE_DIR) -I$(STREAM_COMMON_DIR) -MD -MP -c -o $@ $<
 
-$(OBJ_DIR)/dfn2_stream.o: $(STREAM_DFN2_DIR)/dfn2_stream.c $(STREAM_DFN2_DIR)/dfn2_stream.h $(STREAM_COMMON_DIR)/stream_mem.h $(STREAM_COMMON_DIR)/stream_run.h $(DFN2_DIR)/dfn2_prepost.h | _cfg_guard
+$(OBJ_DIR)/dfn2_stream.o: $(STREAM_DFN2_DIR)/dfn2_stream.c $(STREAM_DFN2_DIR)/dfn2_stream.h $(STREAM_COMMON_DIR)/stream_mem.h $(STREAM_COMMON_DIR)/stream_run.h $(DFN2_DIR)/dfn2_process.h | _cfg_guard
 	$(CC) $(CFLAGS) -I$(DFN2_DIR) -I$(STREAM_DFN2_DIR) -I$(STREAM_COMMON_DIR) -MD -MP -c -o $@ $<
 
 $(OBJ_DIR)/test_mono_dfn.o: mono/aec_dfn_res/tests/test_mono_dfn.c mono/aec_nr_res/tests/conv_chain_mono.h dfn/dfn_hop.h dfn/dfn_hop_pool.h dfn/tests/dfn_test_fixture.h | _cfg_guard
@@ -632,8 +615,7 @@ $(OBJ_DIR)/example_board_adapter.o: mono/aec_nr_res/example_board_adapter.c | _c
 	$(CC) $(CFLAGS) -MD -MP -c -o $@ $<
 
 DFN_LIB_TARGET = $(BIN_DIR)/libaudio_pipeline_dfn.a
-DFN_MODEL_OBJS = $(OBJ_DIR)/dfn2_grid.o $(OBJ_DIR)/dfn2_prepost.o \
-                 $(OBJ_DIR)/dfn2_model_io.o $(OBJ_DIR)/dfn2_process.o
+DFN_MODEL_OBJS = $(OBJ_DIR)/dfn2_grid.o $(OBJ_DIR)/dfn2_process.o
 DFN_PIPELINE_OBJS = $(OBJ_DIR)/ainr_bridge.o $(OBJ_DIR)/dfn2_stream.o $(DFN_MODEL_OBJS)
 
 # =============================================================================
@@ -768,7 +750,7 @@ $(BIN_DIR)/test_mono_chain: $(OBJ_DIR)/test_mono_chain.o $(AEC_LIB) $(NR_LIB) $(
 
 # The Align-ULCNet programs link the model stream and the AIAEC pre/post objects it drives
 # directly. They are applications, not additional libraries layered over the component libs.
-ULCNET_PIPELINE_OBJS = $(OBJ_DIR)/ulcnet_grid.o $(OBJ_DIR)/ulcnet_process.o $(OBJ_DIR)/ulcnet_stream.o $(OBJ_DIR)/ulcnet_prepost.o $(OBJ_DIR)/ulcnet_model_io.o
+ULCNET_PIPELINE_OBJS = $(OBJ_DIR)/ulcnet_grid.o $(OBJ_DIR)/ulcnet_process.o $(OBJ_DIR)/ulcnet_stream.o
 
 $(BIN_DIR)/test_mono_ulcnet: $(OBJ_DIR)/test_mono_ulcnet.o $(ULCNET_PIPELINE_OBJS) $(AEC_LIB) $(COMMON_LIB) | _cfg_guard
 	$(LINK) -o $@ $(OBJ_DIR)/test_mono_ulcnet.o $(ULCNET_PIPELINE_OBJS) $(AEC_LIB) $(COMMON_LIB) $(LDFLAGS)
@@ -878,7 +860,7 @@ audit-dead-defines:
 # audit-no-stdio: builds libaudio_pipeline_dfn.a with NO_STDIO=1 and asserts, with `nm` over the delivered
 # keyed archive itself, that none of fprintf/printf/puts/fputs/stderr/__stderrp/fopen/fread/fclose is in it, and that its
 # resolved path differs from the default (NO_STDIO=0) config's path so the two cannot alias. `ar -t`
-# confirms the members (ainr_bridge.o, dfn2_stream.o, dfn2_grid.o, dfn2_prepost.o, dfn2_model_io.o, dfn2_process.o). The regex tolerates a
+# confirms the members (ainr_bridge.o, dfn2_stream.o, dfn2_grid.o, dfn2_process.o). The regex tolerates a
 # leading underscore and matches the last field of nm's NAME column, as
 # ../../audiolib/common/scripts/audit_alloc_symbols.sh does, so it works with macOS/BSD and GNU nm.
 # Prints PASS/FAIL; non-zero exit on FAIL.
@@ -896,7 +878,7 @@ audit-no-stdio:
 	   echo "FAIL: $$lib_nostdio not found after building libaudio_pipeline_dfn.a with NO_STDIO=1"; \
 	   exit 1; \
 	 fi; \
-	 for m in ainr_bridge dfn2_stream dfn2_grid dfn2_prepost dfn2_model_io dfn2_process; do \
+	 for m in ainr_bridge dfn2_stream dfn2_grid dfn2_process; do \
 	   ar -t "$$lib_nostdio" | grep -q "^$$m\.o$$" || { echo "FAIL: $$lib_nostdio missing $$m.o member"; exit 1; }; \
 	 done; \
 	 echo "audit-no-stdio: nm -A $$lib_nostdio | grep -E '^_?(fprintf|printf|puts|fputs|stderr|__stderrp|fopen|fread|fclose)$$' (NAME column)"; \

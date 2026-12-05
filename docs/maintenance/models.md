@@ -74,8 +74,8 @@ Do not claim trained-model quality without a trained checkpoint.
 
 ### 11.4 C pre/post archive
 
-`AINR/Makefile` builds `libainr_prepost.a` — `dfn2_grid`, `dfn2_process`, `dfn2_model_io`,
-`dfn2_prepost`, `dfn3_process`, `dfn3_model_io`, `dfn3_prepost`, `gtcrn_process` and
+`AINR/Makefile` builds `libainr_prepost.a` — `dfn2_grid`, `dfn2_process`,
+`dfn3_process`, `dfn3_model_io`, `dfn3_prepost`, `gtcrn_process` and
 RNNoise-ERB's `process.c` (member `rnnoise_process.o`; RNNoise-ERB's own Makefile builds its
 tests). The members call audiolib, so a link of the archive takes audiolib's archive too.
 
@@ -125,8 +125,8 @@ make -C AINR/RNNoise-ERB test   # ERB table, feature contract, features, framing
       `make -C pipelines audit-no-transform` and `make -C pipelines audit-dead-defines` pass.
 - [ ] `WERROR=1` actually reaches the compiler.
 - [ ] The SIMD knob changes every member that includes `utility/simd_kernel_nn.h`
-      (dfn2/dfn3 `process`, `model_io`, `prepost`, `gtcrn_process` and `rnnoise_process`:
-      all eight members); never mix a `SIMD=0` archive with a `SIMD=1`
+      (dfn2 `process`, dfn3 `process`, `model_io`, `prepost`, `gtcrn_process` and `rnnoise_process`:
+      every member but `dfn2_grid`); never mix a `SIMD=0` archive with a `SIMD=1`
       application, and resolve the archive with `print-lib-path`.
 
 ## 12. AIAEC framework gate
@@ -199,8 +199,8 @@ No production quality claim is required or permitted without trained models.
 
 ### 12.4 C pre/post archive
 
-`AIAEC/Makefile` builds `libaiaec_prepost.a` — `ulcnet_model_io`,
-`ulcnet_prepost`, `deepvqe_process`, `deepvqe_prepost`.
+`AIAEC/Makefile` builds `libaiaec_prepost.a` — `ulcnet_grid`,
+`ulcnet_process`, `deepvqe_grid`, `deepvqe_process`.
 
 ```bash
 make -C AIAEC SIMD=1 WERROR=1 lib
@@ -212,13 +212,12 @@ make -C AIAEC SIMD=0 WERROR=1 test             # lib + pytest
       `CC`/`AR`/`CFLAGS`/`CPPFLAGS`/`SIMD`/`WERROR`) and a signature collision
       is refused rather than reinterpreted; resolve it with `print-lib-path`.
 - [ ] The SIMD knob changes every member that includes `utility/simd_kernel_nn.h`
-      (`ulcnet_process`, `deepvqe_process`, `deepvqe_prepost`); never mix a `SIMD=0` archive with a `SIMD=1`
+      (`ulcnet_process`, `deepvqe_process`); never mix a `SIMD=0` archive with a `SIMD=1`
       application, and resolve the archive with `print-lib-path`.
 - [ ] Each pre/post class (`ulcnet_prepost`, `deepvqe_prepost`) holds per-frame
       functions and the model state (`pre_frame`, `views`, `validate_run`, `post_frame`, `zero_state`); the
-      per-call lifecycle is the model stream's (`ulcnet_stream`, `deepvqe_stream`). It is a translation
-      unit of its own that uses `ulcnet_process` / `deepvqe_process`, which stay
-      independently linkable for their own parity tests, and its byte-identity
+      per-call lifecycle is the model stream's (`ulcnet_stream`, `deepvqe_stream`). It lives in
+      `ulcnet_process` / `deepvqe_process`, and its byte-identity
       tests against the hand-composed path pass.
 - [ ] The grid is a run-time value (`UlcnetGridSpec` -> `ulcnet_grid_make()`,
       `DeepVqeGridSpec` -> `deepvqe_grid_make()`): both classes run 16000/512 and

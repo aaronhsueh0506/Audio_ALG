@@ -10,7 +10,13 @@
 
 #include "utility/simd_test_mode.h"
 #include "../lib/ainr/dfn2/dfn2_process.c"
+/* Both files define these file-local names. */
+#undef PP_ALIGN
+#define pp_layout gtcrn_pp_layout
+#define pp_check_config gtcrn_pp_check_config
 #include "../lib/ainr/gtcrn/gtcrn_process.c"
+#undef pp_layout
+#undef pp_check_config
 /* The kernels take their extents as arguments or from a grid; the grid macros only
  * size this program's buffers (DFN2_N_BINS, DFN2_N_ERB: dfn2_test_grid.h; GTCRN:
  * gtcrn_test_grid.h). */

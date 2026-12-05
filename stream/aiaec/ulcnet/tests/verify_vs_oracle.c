@@ -1,5 +1,5 @@
 /* Checks ulcnet_stream_pre_process/post_process against a hand-written per-hop loop (the oracle) built on
- * lib/aiaec/ulcnet/ulcnet_prepost.h and audiolib, never on ulcnet_stream.c: alignment-edge check -> model restart + armed
+ * lib/aiaec/ulcnet/ulcnet_process.h and audiolib, never on ulcnet_stream.c: alignment-edge check -> model restart + armed
  * reprime -> int16->float + two STFT pushes -> reprime identity or pre_frame + views / accelerator / validate_run +
  * post_frame or restart -> ac_istft_push_planar -> int16 saturate, on the shipped grid (16 kHz, FFT 512, delay_depth 32).
  * Both drivers run the same deterministic fake accelerator and must give byte-identical PCM and an identical

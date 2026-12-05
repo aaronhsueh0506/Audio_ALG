@@ -50,13 +50,11 @@ CFG_SIG_PAYLOAD := CC_TARGET_SIG=$(CC_TARGET_SIG) CC=$(CC) AR=$(AR) CFLAGS=$(CFL
 CFG_SIG := $(shell printf '%s' "$(CFG_SIG_PAYLOAD)" | cksum | cut -d' ' -f1)
 OBJ_DIR := $(BUILD_DIR)/simd$(SIMD)-$(CFG_SIG)
 LIB := $(OBJ_DIR)/libaiaec_prepost.a
-# ulcnet_prepost.o and deepvqe_prepost.o are the pre/post classes, each a TU of
-# its own: they use ulcnet_model_io.o and deepvqe_process.o, which stay
-# independently linkable.
-OBJECTS := $(OBJ_DIR)/ulcnet_model_io.o \
-	$(OBJ_DIR)/ulcnet_prepost.o \
-	$(OBJ_DIR)/deepvqe_process.o \
-	$(OBJ_DIR)/deepvqe_prepost.o
+# The two models' C cores, each its grid and its process (signal math, model state and the per-frame functions).
+OBJECTS := $(OBJ_DIR)/ulcnet_grid.o \
+	$(OBJ_DIR)/ulcnet_process.o \
+	$(OBJ_DIR)/deepvqe_grid.o \
+	$(OBJ_DIR)/deepvqe_process.o
 
 PYTHON ?= python3
 

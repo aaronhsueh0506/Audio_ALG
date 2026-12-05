@@ -1,10 +1,9 @@
-# DeepVQE-S stream archive: lib/aiaec/deepvqe_s (grid, model_io, process, prepost) and the stream, one archive.
+# DeepVQE-S stream archive: lib/aiaec/deepvqe_s (grid, process) and the stream, one archive.
 # `make test` runs the tests below against that archive.
 STREAM_ROOT := ../..
 LIB_NAME := libdeepvqe_stream.a
 LIB_DIR := ../../../lib/aiaec/deepvqe_s
-SOURCES := $(LIB_DIR)/deepvqe_grid.c $(LIB_DIR)/deepvqe_model_io.c $(LIB_DIR)/deepvqe_process.c \
-	$(LIB_DIR)/deepvqe_prepost.c deepvqe_stream.c
+SOURCES := $(LIB_DIR)/deepvqe_grid.c $(LIB_DIR)/deepvqe_process.c deepvqe_stream.c
 STREAM_INCLUDES := -I$(LIB_DIR)
 
 include $(STREAM_ROOT)/common/stream.mk

@@ -21,7 +21,7 @@
 #include "audio_stft.h"
 #include "stream_mem.h"
 #include "stream_run.h"
-#include "ulcnet_prepost.h"
+#include "ulcnet_process.h"
 
 #define FFT 512
 #define HOP 256

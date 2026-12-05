@@ -1,5 +1,5 @@
 /* Checks deepvqe_stream_pre_process/post_process against a hand-written per-hop loop (driver A) built on
- * deepvqe_prepost.h and audiolib, never on deepvqe_stream.c: int16->float mic+far -> ac_stft_push_planar x2 ->
+ * deepvqe_process.h and audiolib, never on deepvqe_stream.c: int16->float mic+far -> ac_stft_push_planar x2 ->
  * pre_frame -> views -> accelerator -> validate_run / zero_state -> post_frame -> ac_istft_push_planar -> int16 saturate.
  * Both drivers run the same deterministic fake accelerator at frames_per_call == 1 and must give byte-identical PCM and
  * an identical (pre_rc, ai_rc, post_rc, written, generation) trace, hop for hop. frames_per_call > 1 is covered by
@@ -128,7 +128,7 @@ static int oracle_pre(OracleDriver *d, const int16_t *mic_in, const int16_t *far
 
 /* Returns 1 (full hop synthesized), 0 (ENV_NORM's first-push-emits-nothing case, or any mode
  * where the push legitimately returns < hop). *written_out carries ac_istft_push_planar's own
- * return value for the trace. The close follows deepvqe_prepost.h: a clean run is validated and its frame computed,
+ * return value for the trace. The close follows deepvqe_process.h: a clean run is validated and its frame computed,
  * anything else is a frame of zeros. */
 static int oracle_post(OracleDriver *d, int ai_rc, int16_t *pcm_out, int *written_out) {
     int hop = d->grid.hop, k, written = 0, ok = 0;

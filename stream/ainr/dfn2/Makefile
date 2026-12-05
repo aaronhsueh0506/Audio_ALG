@@ -4,7 +4,7 @@
 STREAM_ROOT := ../..
 LIB_NAME := libdfn2_stream.a
 CORE := ../../../lib/ainr/dfn2
-SOURCES := $(CORE)/dfn2_grid.c $(CORE)/dfn2_process.c $(CORE)/dfn2_model_io.c $(CORE)/dfn2_prepost.c dfn2_stream.c
+SOURCES := $(CORE)/dfn2_grid.c $(CORE)/dfn2_process.c dfn2_stream.c
 STREAM_INCLUDES := -I$(CORE) -Itests
 MODELS := full=0 mask_only=1
 MODEL_DEFINE := DFN2_TEST_MASK_ONLY

@@ -35,9 +35,9 @@ def _aec_include():
 # AEC 函式庫的巨集不在本 repo 內，另列於 _AEC_SOURCES。
 _SOURCES = {
     'ULCNET_MODEL_IO_LAYOUT_VERSION':
-        'lib/aiaec/ulcnet/ulcnet_model_io.h',
+        'lib/aiaec/ulcnet/ulcnet_grid.h',
     'DEEPVQE_MODEL_IO_LAYOUT_VERSION':
-        'lib/aiaec/deepvqe_s/deepvqe_model_io.h',
+        'lib/aiaec/deepvqe_s/deepvqe_grid.h',
     'ULCNET_STREAM_LAYOUT_VERSION':
         'stream/aiaec/ulcnet/ulcnet_stream.h',
 }
@@ -151,12 +151,12 @@ def test_the_scan_actually_reaches_the_pages_that_publish_versions():
 # stale carve version sends integrators looking for a mismatch that is not
 # there.
 _CARVE_SOURCES = {
-    'DFN2_PREPOST_CARVE_VERSION': 'lib/ainr/dfn2/dfn2_prepost.h',
+    'DFN2_PREPOST_CARVE_VERSION': 'lib/ainr/dfn2/dfn2_process.h',
     'DFN3_PREPOST_CARVE_VERSION': 'lib/ainr/dfn3/dfn3_prepost.h',
     'GTCRN_PROCESS_CARVE_VERSION': 'lib/ainr/gtcrn/gtcrn_process.h',
     'RNNOISE_CARVE_VERSION': 'lib/ainr/rnnoise_erb/process.h',
-    'ULCNET_PREPOST_CARVE_VERSION': 'lib/aiaec/ulcnet/ulcnet_prepost.h',
-    'DEEPVQE_PREPOST_CARVE_VERSION': 'lib/aiaec/deepvqe_s/deepvqe_prepost.h',
+    'ULCNET_PREPOST_CARVE_VERSION': 'lib/aiaec/ulcnet/ulcnet_process.h',
+    'DEEPVQE_PREPOST_CARVE_VERSION': 'lib/aiaec/deepvqe_s/deepvqe_process.h',
 }
 
 # Every spelling that mentions a carve version: the macro name, optionally

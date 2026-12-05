@@ -1,9 +1,8 @@
 """Equivalence and contract gates for the Align-ULCNet pre/post class.
 
-``ulcnet_prepost.c`` owns no signal processing: it forwards the per-frame
-functions of the model-I/O translation unit (``ulcnet_model_io.c``: the feature
-front end, the tensor views and the mask application over the application's
-recurrent state) behind one object, so the gate is that the class reproduces
+The pre/post class of ``ulcnet_process.c`` owns no signal processing of its own:
+it puts the feature front end, the tensor views and the mask application over the
+application's recurrent state behind one object, so the gate is that the class reproduces
 the hand-composed path SAMPLE FOR SAMPLE: every comparison is ``memcmp`` on
 fp32, never a tolerance. The call lifecycle belongs to the stream
 (stream/aiaec/ulcnet/tests/lifecycle.c); the lib cases here drive the class
@@ -55,7 +54,7 @@ _AC_DIR = os.path.abspath(
     os.path.join(_THIS_DIR, '..', '..', '..', 'audiolib', 'common'))
 _AC_INCLUDE = os.path.join(_AC_DIR, 'include')
 
-_SOURCES = ('ulcnet_prepost.c', 'ulcnet_model_io.c', 'ulcnet_grid.c', 'ulcnet_process.c')
+_SOURCES = ('ulcnet_grid.c', 'ulcnet_process.c')
 
 _GRID_16K = 'grid=16000,512'
 _GRID_48K = 'grid=48000,1024'
@@ -68,7 +67,7 @@ _DRIVER = r'''
 
 #include "audio_stft.h"
 #include "ulcnet_lifecycle_driver.h"
-#include "ulcnet_prepost.h"
+#include "ulcnet_process.h"
 #include "ulcnet_process.h"
 
 #define CHECK(x) do { if (!(x)) { \
@@ -272,7 +271,7 @@ static HopOut outs_a[HOPS], outs_b[HOPS];
 
 /* Test framing from audiolib: sqrt-Hann, center 0, hop = n_fft / 2, unnormalised spectra, AC_OLA_ENV_NORM
  * synthesis (hop 0 emits nothing; the hop-0 checks below expect it, so the mode is part of the verdict). The contract
- * (ulcnet_prepost.h) is AC_OLA_ACCUMULATE, which writes a full hop on hop 0. */
+ * (ulcnet_process.h) is AC_OLA_ACCUMULATE, which writes a full hop on hop 0. */
 typedef struct Framing {
     AcStft *error, *far;
     AcIstft *synthesis;
@@ -1218,8 +1217,8 @@ def _build_driver(tmp_path_factory, audio_common_lib, name, *flags):
 
 @pytest.fixture(scope='module')
 def driver(tmp_path_factory, audio_common_lib):
-    """One executable for every case: the class plus the three TUs it
-    composes, compiled at the house flags with -Werror."""
+    """One executable for every case: the library's two TUs, compiled at the
+    house flags with -Werror."""
     return _build_driver(tmp_path_factory, audio_common_lib, 'ulcnet_prepost_c')
 
 

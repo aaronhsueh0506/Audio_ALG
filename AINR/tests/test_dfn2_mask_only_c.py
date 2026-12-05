@@ -216,7 +216,7 @@ def driver(tmp_path_factory):
                  *_grid_flags(khz, mask), '-I', str(dfn_pairs.AINR / 'tests'),
                  str(source),
                  *[str(dfn_pairs.source_path(FAMILY, kind))
-                   for kind in ('prepost', 'grid', 'process', 'model_io')],
+                   for kind in ('grid', 'process')],
                  lib, '-lm', '-o', str(executable)],
                 check=True, capture_output=True)
             built[(khz, mask)] = executable

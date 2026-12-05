@@ -13,7 +13,7 @@ the deep-filter taps shift with df_lookahead. These tests pin that end to end:
   exported ONNX      streamed through onnxruntime with ``feature_windows``
                      must equal the offline model heads, per pair
   C host vs Python   the C model-I/O window and readiness, the compose clock and
-                     the deep filter (``dfn2_model_io.c`` + ``dfn2_process.c``,
+                     the deep filter (``dfn2_process.c``,
                      driven with the DFN2Grid of ``tests/dfn2_test_grid.h``
                      for the pair, selected with ``-DDFN2_MASK_LOOKAHEAD`` /
                      ``-DDFN2_DF_LOOKAHEAD``) driven with the heads of the
@@ -163,7 +163,6 @@ _STREAM_DRIVER = r'''
 #include <string.h>
 
 #include "tests/dfn2_test_grid.h"
-#include "dfn2_model_io.h"
 #include "dfn2_process.h"
 
 #define COEFS (DFN2_DF_BINS * DFN2_DF_ORDER * 2)
@@ -327,8 +326,7 @@ def _build_stream_driver(tmp_path_factory, audio_common_lib, pair,
         ['cc', *dfn_pairs.house_cflags(), *grid_flags,
          *dfn_pairs.defines(FAMILY, pair),
          str(source), str(dfn_pairs.source_path(FAMILY, 'grid')),
-         str(dfn_pairs.source_path(FAMILY, 'process')),
-         str(dfn_pairs.source_path(FAMILY, 'model_io')), audio_common_lib,
+         str(dfn_pairs.source_path(FAMILY, 'process')), audio_common_lib,
          '-lm', '-o', str(exe)],
         check=True, capture_output=True)
     return exe

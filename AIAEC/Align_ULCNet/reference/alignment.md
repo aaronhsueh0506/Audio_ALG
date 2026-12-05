@@ -41,7 +41,7 @@ over spans without alignment events:
 
 No committed test drives the stream against Python (function map T-15); until
 the owner's checkpoint exists, either comparison can run only on a synthetic
-checkpoint. The model-level pieces (`ulcnet_model_io`, `ulcnet_prepost`) are
+checkpoint. The model-level pieces (the model I/O layer and `ulcnet_prepost` in `ulcnet_grid` and `ulcnet_process`) are
 independent of alignment events and keep their own C tests.
 
 [返回本主題](../README.md)

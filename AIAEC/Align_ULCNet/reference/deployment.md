@@ -81,7 +81,7 @@ The far branch is the original raw reference. PBFDKF's aligned copy is private
 to formation of the linear-error branch; the model's TA block owns alignment.
 
 The two tables below are the graph boundary (state layout version 18), the only
-one `ulcnet_model_io.h` binds.
+one `ulcnet_grid.h` binds.
 
 The library knows none of the state shapes below; the application sizes its
 buffers from them (`TA_BINS = (BINS + 9) / 10`, 26 at 257 bins and 52 at 513,
@@ -313,7 +313,7 @@ rank-4 state tensors, and the two subband GRU hiddens travel as one `h_gru`.
 `export_onnx.py` and `inference.py calib` take no layout flag, and
 `inference.py calib` exports the graph from the same model instance in the same
 process. The version is `LAYOUT_VERSION` in `export_onnx.py` and
-`ULCNET_MODEL_IO_LAYOUT_VERSION` in `ulcnet_model_io.h` (both 18; a test pins
+`ULCNET_MODEL_IO_LAYOUT_VERSION` in `ulcnet_grid.h` (both 18; a test pins
 them together). Versions 3-17 are retired (`RETIRED_LAYOUT_VERSIONS`): a number
 that once meant one boundary must never also mean another, because state
 element counts can coincide across boundaries and nothing but the version can
@@ -325,7 +325,7 @@ The layout does not identify the training front end. `export_onnx.py` copies
 `error_input_seam = analysis_formed` (the error input is the AEC analysis seam,
 `formed_hop` / `beam.spectrum`, never the rendering base). The integrator
 may compare or log `linear_aec_contract_version` against
-`ULCNET_MODEL_IO_FRONTEND_CONTRACT` in `ulcnet_model_io.h`
+`ULCNET_MODEL_IO_FRONTEND_CONTRACT` in `ulcnet_grid.h`
 (`aiaec-linear-error-v4`), e.g. to tell a graph exported from a retired v3
 checkpoint. The C code never reads the constant and
 `ulcnet_prepost_init()` never refuses by front end. Enforcement is
@@ -356,7 +356,7 @@ windows are full windows (D and 5 frames) and the two GRU hiddens are one
 tensor. The mask is a quantization target of its own: the `complex_mask` 1x1
 Conv has no activation, so its range comes from calibration.
 
-`ulcnet_prepost.c/.h` carve the feature tensors, the mask staging and the
+`ulcnet_process.c/.h` carve the feature tensors, the mask staging and the
 compressed error spectrum from one caller-owned pool; its size follows the
 grid, not D, and it holds no recurrent state. The state is the application's
 (see "Stateless accelerator deployment"). `views()` NaN-fills only `output`
@@ -375,18 +375,18 @@ power (a mask bin of 3.0e30 does), and a non-finite error bin passes through it.
 It returns -2 and touches neither state nor generation; the caller restarts once
 per run and the arrays hold no valid frame. A partial write to state is detectable only as
 a non-finite value. The enhanced-spectrum check is C only: the Python
-reference `host_back_end` returns the non-finite frame. `ulcnet_prepost.h` states the
+reference `host_back_end` returns the non-finite frame. `ulcnet_process.h` states the
 framing contract below; the library holds no transform code. Board NPU drivers and mono/4ch pipeline wiring are outside
 this model-side deliverable.
 
-`ulcnet_prepost.c/.h` is the pre/post *class* over the model I/O layer: one
+`ulcnet_process.c/.h` holds the pre/post *class* over the model I/O runtime: one
 opaque `UlcnetPrepost` that takes the error and far spectra and owns the
 feature front end and the per-frame accelerator transaction, so an integrator
-never composes `ulcnet_model_io` by hand. It is frequency domain only and holds
+never composes the model I/O runtime by hand. It is frequency domain only and holds
 per-frame functions only (`pre_frame`, `views`, `validate_run`, `post_frame`,
 `zero_state`); the call lifecycle (what is kept until post, identity frames, the
 restart after a failed run, the input range check) is `stream/aiaec/ulcnet`'s. The
-application frames with audiolib as `ulcnet_prepost.h` states: the analysis
+application frames with audiolib as `ulcnet_process.h` states: the analysis
 `AcStft` per stream from `ac_stft_config_default(&sc, grid.n_fft)` (sqrt-Hann,
 `spec_scale` 1, center 0, one frame per hop from hop 0) and one `AcIstft` with
 `ola = AC_OLA_ACCUMULATE`, `ispec_scale` 1: every push emits a full hop, hop 0

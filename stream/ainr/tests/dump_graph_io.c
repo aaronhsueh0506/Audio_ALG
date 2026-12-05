@@ -4,11 +4,11 @@
  *   in <i> <b> <c> <h> <w> <elements>      inputs in order: signals, then states
  *   out <i> <b> <c> <h> <w> <elements>     outputs in order: heads, then states
  * <id> is dfn2_<full|lite>_<sample_rate>_<fft>_n<N>; <v> is the library's layout version of that model
- * (dfn2_model_io.h), which the export must carry. */
+ * (dfn2_grid.h), which the export must carry. */
 
 #include <stdio.h>
 
-#include "dfn2_model_io.h"
+#include "dfn2_grid.h"
 #include "graph_io.h"
 #include "graph_io_dfn2.h"
 

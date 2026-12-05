@@ -19,7 +19,7 @@ _DRIVER = r'''
 #include <stdio.h>
 #include <string.h>
 
-#include "ulcnet_prepost.h"
+#include "ulcnet_process.h"
 #include "ulcnet_process.h"
 
 #define CHECK(x) do { if (!(x)) { \
@@ -626,9 +626,7 @@ def test_ulcnet_model_io_external_state_contract(
         '-O2', '-ffp-contract=off', '-std=c11',
         '-Wall', '-Wextra', '-Wpedantic', '-Werror',
         '-I', _ULCNET_DIR, '-I', _AC_INCLUDE, '-I', _AC_DIR,
-        str(driver), os.path.join(_ULCNET_DIR, 'ulcnet_model_io.c'),
-        os.path.join(_ULCNET_DIR, 'ulcnet_prepost.c'), os.path.join(_ULCNET_DIR, 'ulcnet_grid.c'),
-        os.path.join(_ULCNET_DIR, 'ulcnet_process.c'),
+        str(driver), os.path.join(_ULCNET_DIR, 'ulcnet_grid.c'), os.path.join(_ULCNET_DIR, 'ulcnet_process.c'),
         audio_common_lib, '-lm', '-o', str(executable),
     ], check=True, capture_output=True)
     done = subprocess.run([str(executable), 'grid=%d,%d' % (sample_rate, n_fft)],

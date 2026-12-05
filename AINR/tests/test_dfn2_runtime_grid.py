@@ -47,7 +47,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 # config.ini and the Python side only.
 DFN2_C_DIR = dfn_pairs.AINR.parent / 'lib' / 'ainr' / 'dfn2'
 CHAIN_SOURCE = TESTS_DIR / 'dfn2_runtime_grid_chain.c'
-UNITS = ('grid', 'process', 'model_io', 'prepost')
+UNITS = ('grid', 'process')
 SIMD_MODES = (1, 0)
 
 pytestmark = pytest.mark.skipif(
@@ -240,7 +240,7 @@ _POOL_MAIN = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "dfn2_prepost.h"
+#include "dfn2_process.h"
 #include "tests/dfn2_lifecycle_driver.h"
 
 #define MAX_BINS 513
@@ -1026,8 +1026,7 @@ def _grid_macro_uses(directory):
 
 def test_the_library_defines_and_uses_no_grid_macro():
     assert sorted(p.name for p in DFN2_C_DIR.glob('dfn2_*.[ch]')) == [
-        'dfn2_grid.c', 'dfn2_grid.h', 'dfn2_model_io.c', 'dfn2_model_io.h',
-        'dfn2_prepost.c', 'dfn2_prepost.h', 'dfn2_process.c', 'dfn2_process.h']
+        'dfn2_grid.c', 'dfn2_grid.h', 'dfn2_process.c', 'dfn2_process.h']
     assert _grid_macro_uses(DFN2_C_DIR) == []
 
 

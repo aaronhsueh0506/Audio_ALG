@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "dfn2_prepost.h"
+#include "dfn2_process.h"
 
 #ifdef DFN2_SR
 #ifdef DFN2_GRID_KHZ

@@ -1,10 +1,9 @@
-# Align-ULCNet stream archive: lib/aiaec/ulcnet (grid, model_io, process, prepost) and the stream, one archive.
+# Align-ULCNet stream archive: lib/aiaec/ulcnet (grid, process) and the stream, one archive.
 # `make test` runs the tests below against that archive.
 STREAM_ROOT := ../..
 LIB_NAME := libulcnet_stream.a
 LIB_DIR := ../../../lib/aiaec/ulcnet
-SOURCES := $(LIB_DIR)/ulcnet_grid.c $(LIB_DIR)/ulcnet_model_io.c $(LIB_DIR)/ulcnet_process.c \
-	$(LIB_DIR)/ulcnet_prepost.c ulcnet_stream.c
+SOURCES := $(LIB_DIR)/ulcnet_grid.c $(LIB_DIR)/ulcnet_process.c ulcnet_stream.c
 STREAM_INCLUDES := -I$(LIB_DIR)
 
 include $(STREAM_ROOT)/common/stream.mk

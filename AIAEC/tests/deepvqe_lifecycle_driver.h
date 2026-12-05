@@ -1,5 +1,5 @@
 /* Test-only sequencer for lib-only DeepVQE-S builds: the per-call order the stream (deepvqe_stream.c) runs over
- * the per-frame functions of deepvqe_prepost.h, with the return numbers listed below, so a driver can run a whole
+ * the per-frame functions of deepvqe_process.h, with the return numbers listed below, so a driver can run a whole
  * call without a stream. The library keeps no latch; the open call, the staged raw mic spectra and
  * the output frames live here, per instance, in a small table keyed by the instance pointer.
  *
@@ -17,7 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "deepvqe_prepost.h"
+#include "deepvqe_process.h"
 
 #define DVL_MAX_INSTANCES 32
 

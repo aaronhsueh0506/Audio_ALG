@@ -97,8 +97,8 @@ def c_macro(header_text, name):
     return int(match.group(1))
 
 
-def model_io_header():
-    return (DFN2_C_DIR / 'dfn2_model_io.h').read_text(encoding='utf-8')
+def grid_header():
+    return (DFN2_C_DIR / 'dfn2_grid.h').read_text(encoding='utf-8')
 
 
 def load_config():
@@ -517,11 +517,11 @@ def test_state_layout_version_is_pinned_to_the_c_header(tmp_path):
         model.mask_lookahead,
         model.df_lookahead,
     )
-    header_version = c_macro(model_io_header(),
+    header_version = c_macro(grid_header(),
                              'DFN2_MODEL_IO_LAYOUT_VERSION_FULL')
     assert metadata['state_layout_version'] == header_version
     # The mask-only model (DFN2Grid.mask_only) has its own number; the mask-only graph carries it.
-    assert c_macro(model_io_header(),
+    assert c_macro(grid_header(),
                    'DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY') == \
         MASK_ONLY_STATE_LAYOUT_VERSION != header_version
     assert MASK_ONLY_STATE_LAYOUT_VERSION not in RETIRED_LAYOUT_VERSIONS
@@ -1208,7 +1208,7 @@ def test_erb_matrix_bin_matches_the_model(tmp_path, monkeypatch):
 def test_gru_state_rows_are_routed_to_their_own_gru():
     """Each slice of ``h_gru`` must land on the GRU the C header names.
 
-    The rows are ``dfn2_model_io.h``'s memory order (encoder, ERB decoder, DF
+    The rows are ``dfn2_process.h``'s memory order (encoder, ERB decoder, DF
     decoder), and the DF and ERB decoders read only the encoder's embedding,
     never each other's hidden state. So perturbing one decoder's rows may move
     only that decoder's rows of ``h_gru_out``; perturbing the encoder row moves

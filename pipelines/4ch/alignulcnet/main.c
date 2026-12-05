@@ -77,7 +77,7 @@ static void usage(const char* prog) {
  * the graph to the buffer of the state input of the same name, write `outputs->output`, read
  * every state input before writing any state output, and return STREAM_RUN_OK (STREAM_RUN_NOT_STARTED when
  * nothing ran, STREAM_RUN_FAILED once the run started and failed). Load quantized zeros into fixed-point state
- * at start and whenever UlcnetHopIO.state_generation changes. See ulcnet_prepost.h. */
+ * at start and whenever UlcnetHopIO.state_generation changes. See ulcnet_process.h. */
 static int run_accelerator(void *user,
                            const UlcnetPrepostInputs *inputs,
                            UlcnetPrepostOutputs *outputs) {

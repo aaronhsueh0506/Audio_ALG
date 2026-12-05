@@ -115,8 +115,7 @@ def c_lib(pair, tmp_path_factory):
     lib = build_shim(
         tmp_path_factory.mktemp('dfn2_rate_bridge_c_parity'), 'shim', _SHIM,
         extra_sources=[BRIDGE / 'ainr_bridge.c', STREAM_DFN2 / 'dfn2_stream.c',
-                       DFN / 'dfn2_grid.c', DFN / 'dfn2_process.c', DFN / 'dfn2_model_io.c',
-                       DFN / 'dfn2_prepost.c'],
+                       DFN / 'dfn2_grid.c', DFN / 'dfn2_process.c'],
         extra_includes=[PIPELINES, DFN, BRIDGE, STREAM_DFN2, STREAM_COMMON],
         defines=pair_defines(pair))
     fp = ctypes.POINTER(ctypes.c_float)

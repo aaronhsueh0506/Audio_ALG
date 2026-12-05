@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../lib/ainr/dfn2/dfn2_prepost.h"
+#include "../../lib/ainr/dfn2/dfn2_process.h"
 #include "../../stream/common/stream_run.h"
 
 #define DFN2_LIFE_MAX 32

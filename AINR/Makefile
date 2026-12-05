@@ -54,15 +54,12 @@ override CC_TARGET_SIG := $(TARGET_ABI_SIGNATURE)
 CFG_SIG_PAYLOAD := CC_TARGET_SIG=$(CC_TARGET_SIG) CC=$(CC) AR=$(AR) CFLAGS=$(CFLAGS) LDFLAGS=$(LDFLAGS) SIMD=$(SIMD) SIMD_CPPFLAGS=$(SIMD_CPPFLAGS) BACKEND=$(BACKEND) WERROR=$(WERROR) COMMON_LIB=$(COMMON_LIB)
 CFG_SIG := $(shell printf '%s' "$(CFG_SIG_PAYLOAD)" | cksum | cut -d' ' -f1)
 OBJ_DIR := $(BUILD_DIR)/simd$(SIMD)-$(CFG_SIG)
-# dfn2_prepost.c is not referenced by tests/test_c_prepost.c. It is in
-# SOURCES so the contract binary compiles it under both SIMD settings; its
-# behavioural gate is tests/test_dfn2_prepost_c.py and its shipped form is
-# the archive below.
+# The DFN2 per-frame functions in dfn2_process.c are not called by tests/test_c_prepost.c; the contract binary
+# compiles them under both SIMD settings, their behavioural gate is tests/test_dfn2_prepost_c.py and their shipped
+# form is the archive below.
 SOURCES := tests/test_c_prepost.c \
 	../lib/ainr/dfn2/dfn2_grid.c \
 	../lib/ainr/dfn2/dfn2_process.c \
-	../lib/ainr/dfn2/dfn2_model_io.c \
-	../lib/ainr/dfn2/dfn2_prepost.c \
 	../lib/ainr/dfn3/dfn3_process.c \
 	../lib/ainr/dfn3/dfn3_model_io.c \
 	../lib/ainr/dfn3/dfn3_prepost.c \
@@ -75,8 +72,6 @@ HEADERS := \
 	$(wildcard tests/*.h) \
 	../lib/ainr/dfn2/dfn2_grid.h \
 	../lib/ainr/dfn2/dfn2_process.h \
-	../lib/ainr/dfn2/dfn2_model_io.h \
-	../lib/ainr/dfn2/dfn2_prepost.h \
 	../stream/common/stream_run.h \
 	../lib/ainr/dfn3/dfn3_process.h \
 	../lib/ainr/dfn3/dfn3_model_io.h \
@@ -109,8 +104,6 @@ DFN3_STREAM_SCALAR_BIN := $(OBJ_DIR)/test_dfn3_stream_scalar
 LIB := $(OBJ_DIR)/libainr_prepost.a
 LIB_OBJECTS := $(OBJ_DIR)/dfn2_grid.o \
 	$(OBJ_DIR)/dfn2_process.o \
-	$(OBJ_DIR)/dfn2_model_io.o \
-	$(OBJ_DIR)/dfn2_prepost.o \
 	$(OBJ_DIR)/dfn3_process.o \
 	$(OBJ_DIR)/dfn3_model_io.o \
 	$(OBJ_DIR)/dfn3_prepost.o \

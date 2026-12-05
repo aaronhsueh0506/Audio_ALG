@@ -107,7 +107,7 @@ def test_ta_bins_follows_the_grid():
 
 _GRID_PROBE = """
 #include <stdio.h>
-#include "ulcnet_model_io.h"
+#include "ulcnet_grid.h"
 int main(int argc, char **argv) {
     UlcnetGridSpec spec = { .sample_rate = 0, .n_fft = 0, .delay_depth = 8, .frames_per_call = 1 };
     UlcnetGrid grid;
@@ -152,7 +152,6 @@ def test_c_grid_accepts_every_exporter_grid(
     compiler = shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
     if compiler is None:
         pytest.skip('no C compiler available')
-    # ulcnet_model_io.c moved to lib/aiaec/ulcnet/ in the single-model-release restructuring.
     ulcnet_dir = Path(__file__).resolve().parents[2] / 'lib' / 'aiaec' / 'ulcnet'
     ac_dir = Path(__file__).resolve().parents[3] / 'audiolib' / 'common'
     probe = tmp_path / 'probe.c'
@@ -161,7 +160,7 @@ def test_c_grid_accepts_every_exporter_grid(
     subprocess.run([
         compiler, '-std=c99', '-Wall', '-Werror',
         '-I', str(ulcnet_dir), '-I', str(ac_dir / 'include'), '-I', str(ac_dir),
-        str(probe), str(ulcnet_dir / 'ulcnet_grid.c'), str(ulcnet_dir / 'ulcnet_model_io.c'),
+        str(probe), str(ulcnet_dir / 'ulcnet_grid.c'),
         audio_common_lib,
         '-lm', '-o', str(executable),
     ], check=True, capture_output=True)
@@ -390,11 +389,11 @@ def test_exported_metadata_carries_the_checkpoint_frontend(tmp_path):
         linear_aec.LINEAR_AEC_CONTRACT_VERSION)
     for key, value in expected.items():
         assert metadata[key] == value
-    # The C files the metadata names must exist: the front end and the mask
-    # back end are in the process unit, the state in the pre/post unit.
+    # The C files the metadata names must exist: the front end, the mask back
+    # end and the state are all in the process unit.
     repo = Path(__file__).resolve().parents[2]
     for key, name in (('c_frontend_postprocess', 'ulcnet_process.c'),
-                      ('c_model_io_state', 'ulcnet_prepost.c')):
+                      ('c_model_io_state', 'ulcnet_process.c')):
         assert metadata[key] == 'lib/aiaec/ulcnet/' + name
         assert (repo / metadata[key]).is_file()
     written = json.loads(path.with_suffix('.json').read_text(encoding='utf-8'))

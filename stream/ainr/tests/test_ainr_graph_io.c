@@ -13,7 +13,7 @@
 #include "ainr.h"
 #include "ainr_test_fixture.h"   /* ErbTables */
 #include "dfn2_grids.h"
-#include "dfn2_model_io.h"
+#include "dfn2_grid.h"
 #include "graph_io.h"
 #include "graph_io_dfn2.h"
 #include "stream_check.h"

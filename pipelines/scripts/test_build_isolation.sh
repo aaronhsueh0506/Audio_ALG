@@ -1080,13 +1080,13 @@ else
   fail "SP-S9b: 'make EXTRA_CFLAGS=$SP9B_TOKEN libaudio_pipeline_dfn.a' unexpectedly FAILED"
   cat "$SP9B_TOK_LOG" >&2
 fi
-sp9b_archive_lines=$(grep -E ' -c -o .*(dfn2_stream|ainr_bridge|dfn2_grid|dfn2_prepost|dfn2_model_io|dfn2_process)\.o ' "$SP9B_TOK_LOG" || true)
+sp9b_archive_lines=$(grep -E ' -c -o .*(dfn2_stream|ainr_bridge|dfn2_grid|dfn2_process)\.o ' "$SP9B_TOK_LOG" || true)
 sp9b_objs_compiled=$(printf '%s\n' "$sp9b_archive_lines" | grep -c . || true)
 sp9b_objs_tokened=$(printf '%s\n' "$sp9b_archive_lines" | grep -cF -- "$SP9B_TOKEN" || true)
-if [ "$sp9b_objs_compiled" -ge 6 ] && [ "$sp9b_objs_tokened" = "$sp9b_objs_compiled" ]; then
+if [ "$sp9b_objs_compiled" -ge 4 ] && [ "$sp9b_objs_tokened" = "$sp9b_objs_compiled" ]; then
   pass "SP-S9b: $SP9B_TOKEN reaches all $sp9b_objs_compiled archive compile lines"
 else
-  fail "SP-S9b: $SP9B_TOKEN reached $sp9b_objs_tokened of $sp9b_objs_compiled archive compile lines (want all, at least 6)"
+  fail "SP-S9b: $SP9B_TOKEN reached $sp9b_objs_tokened of $sp9b_objs_compiled archive compile lines (want all, at least 4)"
   cat "$SP9B_TOK_LOG" >&2
 fi
 if grep -qF -- "$SP9B_TOKEN" "$SP9B_POS_LOG"; then

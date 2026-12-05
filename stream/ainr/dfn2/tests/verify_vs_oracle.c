@@ -1,5 +1,5 @@
 /* Checks dfn2_stream_pre_process/post_process against a hand-written per-hop loop (the oracle) built on
- * lib/ainr/dfn2/dfn2_prepost.h and audiolib, never on dfn2_stream.c: dfn2_prepost_pre_frame -> views -> accelerator ->
+ * lib/ainr/dfn2/dfn2_process.h and audiolib, never on dfn2_stream.c: dfn2_prepost_pre_frame -> views -> accelerator ->
  * validate_run / zero_state -> post_frame[_identity] -> ac_istft_push_planar -> int16 saturate. Both drivers run the same
  * deterministic fake accelerator (a pure function of a global hop counter) and must give byte-identical PCM and an
  * identical (pre_rc, generation, valid) trace, hop for hop.

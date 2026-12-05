@@ -20,7 +20,7 @@
 #include "ainr.h"
 #include "ainr_test_fixture.h"   /* ErbTables */
 #include "dfn2_grids.h"
-#include "dfn2_prepost.h"
+#include "dfn2_process.h"
 
 int main(int argc, char **argv) {
     AinrConfig cfg = {0};

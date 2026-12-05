@@ -1,18 +1,18 @@
 """Equivalence and contract gates for the DeepFilterNet2 pre/post class.
 
-``dfn2_prepost.c`` owns no signal processing: it composes two parity-tested
-translation units (``dfn2_process.c`` for the ERB/complex feature front end and the compose
-stage, ``dfn2_model_io.c`` for the graph feature windows) behind one object, and it is
+The pre/post class (``dfn2_prepost_*`` in ``dfn2_process.c``) owns no signal processing: it composes
+parity-tested functions (the ERB/complex feature front end and the compose stage, and the model-I/O
+graph feature windows) behind one object, and it is
 frequency-domain only. The gate is that the class reproduces the hand-composed path SAMPLE FOR
 SAMPLE, with the framing the application owns (AcStft / AcIstft, tests/ainr_test_hop.h) around
 both: every comparison is ``memcmp`` on fp32, never a tolerance.
 
-Cases, all in ONE driver selected by argv[1] (audiolib and the three model TUs
+Cases, all in ONE driver selected by argv[1] (audiolib and the model TUs
 are compiled once for the module):
 
   equiv     the class (spectrum entries, hop-in / hop-out through the host's framing) vs
             analysis + features + model-I/O + compose + synthesis, hand-composed from ONLY
-            the two composed TUs (never dfn2_prepost.c). Run twice: attenuation limit off
+            the composed functions (never a dfn2_prepost_* function). Run twice: attenuation limit off
             and at -20 dB.
   freq      the class driven by a framing of the caller's own on a separate instance vs the
             same class behind the wrapper; warm-up reports valid == 0 with an all-zero spectrum
@@ -70,7 +70,7 @@ import pytest
 import dfn_pairs
 
 FAMILY = 'DeepFilterNet2'
-_SOURCES = ('prepost', 'grid', 'process', 'model_io')
+_SOURCES = ('grid', 'process')
 
 _DRIVER = r'''
 #include <math.h>
@@ -468,7 +468,7 @@ static float out_d[HOPS * DFN2_HOP_LEN];
 static int written_log[HOPS];
 static long long frame_log[HOPS];
 
-/* ---- the canonical per-hop loop from dfn2_prepost.h -------------------
+/* ---- the canonical per-hop loop from dfn2_process.h -------------------
  * `n` is 0 on the first DFN2_MASK_LOOKAHEAD hops of a cold instance and 1 on every hop after
  * -- never 2 -- so that is asserted per hop rather than merely looped over. */
 static int drive_time_ex(DFN2Prepost *p, const float *in, float *out,
@@ -554,8 +554,8 @@ static int equiv_once(float atten_lim_db) {
     int hop;
 
     /* path A -- analysis, features, the model-I/O transaction, the compose
-     * stage and the synthesis, wired by hand from the two TUs the class
-     * merely orchestrates.  dfn2_prepost.c is deliberately not involved. */
+     * stage and the synthesis, wired by hand from the functions the class
+     * merely orchestrates.  No dfn2_prepost_* function is involved. */
     CHECK(state_block != NULL && io_block != NULL);
     CHECK(ainr_test_hop_open(&ref_hop, grid->n_fft, dfn2_stft_scale(grid->n_fft),
                              dfn2_stft_unscale(grid->n_fft)) == 0);
@@ -2291,7 +2291,7 @@ static int case_warmup(void) {
     int t, valid = -1;
     const int m = DFN2_MASK_LOOKAHEAD;
     const DFN2Grid *grid = dfn2_test_grid();
-    /* the hand-driven reference: the feature front end and the graph windows only (dfn2_prepost.c not involved) */
+    /* the hand-driven reference: the feature front end and the graph windows only (no dfn2_prepost_* function) */
     static DFN2State ref_st;
     static DFN2ModelIoState ref_io;
     static float ref_gru[DFN2_TEST_GRU_ELEMENTS], ref_convp[DFN2_TEST_CONVP_ELEMENTS];

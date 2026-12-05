@@ -28,7 +28,7 @@ the application gives it one, so step 1 comes first and its `DFN2Grid` goes to e
 #include <stdio.h>
 #include <stdlib.h>
 #include "audio_stft.h"
-#include "dfn2_prepost.h"
+#include "dfn2_process.h"
 
 /* The shipped model: config.ini [signal] [model]. The seven [feature] normaliser settings
  * are fixed constants inside dfn2_grid.h now (DFN2_ERB_NORM_TAU_SEC etc.), not spec fields. */

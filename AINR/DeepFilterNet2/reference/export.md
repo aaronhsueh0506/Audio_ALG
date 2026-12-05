@@ -36,7 +36,7 @@ whole concatenation. That window is required because the input kernel sees
 three frames while the DF residual path has a causal five-frame kernel;
 omitting it would silently reduce the trained receptive field. CPU-side
 feature-window storage is defined by
-`dfn2_model_io.c/.h` (the windows are carved from the caller's block at the grid's stride, `dfn2_model_io_mem_size(grid)` bytes);
+`dfn2_process.c/.h` (the windows are carved from the caller's block at the grid's stride, `dfn2_model_io_mem_size(grid)` bytes);
 the recurrent state is not: `dfn2_model_io_init()` registers the application's buffers, or none. The header also exports the
 state-validate helper so an external dual-input consumer with its own state struct reuses
 this validate discipline; the window slide is internal to `dfn2_model_io_push_features()`. `dfn2_model_io_validate_state()` checks
@@ -45,7 +45,7 @@ check over the state itself and writes nothing: a null argument or a non-finite 
 `dfn2_model_io_zero_recurrent()` (which advances `dfn2_model_io_state_generation()`; `dfn2_prepost_validate_run()` does both). A finite but partial or mixed
 accelerator write is not detectable. The exported metadata carries
 `state_layout_version`, kept numerically equal to `DFN2_MODEL_IO_LAYOUT_VERSION_FULL`
-in that header, so an integrator can refuse a graph whose state layout no longer
+in `dfn2_grid.h`, so an integrator can refuse a graph whose state layout no longer
 matches the struct it allocated. `inference.py calib --frames N` captures `N`
 streaming invocations with real non-zero state. `calibrate_norm_init.py` is a
 different tool: it estimates the feature EMA initialization constants that

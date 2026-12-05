@@ -32,15 +32,14 @@
 <h2 id="section-1">參考</h2>
 <ul>
 <li><a href="../index.html">DeepFilterNet2 整合入口</a></li>
-<li><a href="../../../../../lib/ainr/dfn2/dfn2_prepost.h">頻域 C 標頭</a></li>
+<li><a href="../../../../../lib/ainr/dfn2/dfn2_process.h">頻域 C 標頭</a>（<a href="../../../../../lib/ainr/dfn2/dfn2_grid.h">grid 與 graph 契約</a>）</li>
 <li><a href="../../../../../AINR/DeepFilterNet2/README.md">模型設定與範例</a></li>
 </ul>
 
 <h2 id="section-2">dfn2_prepost 類別(建議整合入口)</h2>
-<p>把「呼叫端頻譜 ↔ 加速器張量」之間的每一件事收進一個物件:ERB/複數特徵前端、deep-filter ring、遞迴 state 的有限性檢查都不再由整合者直接碰;框化與 FFT 仍是應用端的 audiolib。它是<b>第三個 TU</b>(<code>dfn2_prepost.c</code>),組合
-<code>dfn2_process.c</code> 與 <code>dfn2_model_io.c</code> 而<b>兩者都不改</b>(它們必須各自可獨立連結)。</p>
+<p>把「呼叫端頻譜 ↔ 加速器張量」之間的每一件事收進一個物件:ERB/複數特徵前端、deep-filter ring、遞迴 state 的有限性檢查都不再由整合者直接碰;框化與 FFT 仍是應用端的 audiolib。它與訊號運算、模型 I/O 執行期同在 <code>dfn2_process.c</code>;grid 與 graph 契約(descriptor、layout 版號、state 登錄檢查)在 <code>dfn2_grid.c</code>。</p>
 
-<pre>DFN2PrepostConfig cfg;                            /* dfn2_prepost.h */
+<pre>DFN2PrepostConfig cfg;                            /* dfn2_process.h */
 dfn2_prepost_config_defaults(&amp;cfg, &amp;grid);        /* 複製 grid */
 cfg.erb_fwd = erb_fwd;  cfg.erb_inv = erb_inv;    /* 必填,借用 */
 cfg.atten_lim_db = 0.0f;                          /* 0 = 關閉 */
@@ -74,7 +73,7 @@ for (each hop of grid.hop samples) {
 }</pre>
 
 <div class="tbl"><table>
-<tr><th>函式</th><th>語意(以 <code>dfn2_prepost.h</code> 為準)</th></tr>
+<tr><th>函式</th><th>語意(以 <code>dfn2_process.h</code> 為準)</th></tr>
 <tr><td><code>_config_defaults(cfg, grid)</code></td><td>複製 grid(無效 grid 回 -1);ERB 矩陣與 state 登錄留 NULL／0</td></tr>
 <tr><td><code>_get_mem_size(cfg)</code></td><td>精確 pool 位元組數(<code>size_t</code>,16 的倍數)。reject-first:NULL、缺 ERB、非有限 <code>atten_lim_db</code>、grid 無效、state 登錄不合規則(見細節頁) → 0</td></tr>
 <tr><td><code>_init(cfg, pool, bytes)</code></td><td>在呼叫端記憶體建構,起始即 reset;config 不合、ERB 矩陣不合格、pool 未對齊或太小回 NULL,pool 與登錄的 buffer 不動。類別本身沒有 descriptor:pool 的 stale 檢查(<code>StreamPoolDesc</code>)在 stream 層</td></tr>
@@ -264,10 +263,10 @@ stateless heads graph 每次由 host 傳入 3 幀 feature window 與兩個顯式
 <h2 id="section-8">函式清單：公開 vs 內部</h2>
 <div class="tbl"><table>
 <tr><th>分類</th><th>函式</th></tr>
-<tr><td><b>公開（整合者呼叫）</b><br><code>dfn2_prepost.h</code></td><td><code>dfn2_prepost_config_defaults</code>、<code>_get_mem_size</code>、<code>_init</code>、<code>_reset</code>、<code>_state_generation</code>；查詢 <code>_output_frame_index</code>、<code>_grid</code>（inline <code>dfn2_prepost_latency_frames(grid)</code> = M+D（與 N 無關），另有 <code>dfn2_prepost_*_elements(grid)</code> 回各張量的 float 數(<code>erb</code>、<code>spec</code> 視窗與三個 head)）；設定 <code>_set_erb_matrices</code>、<code>_set_atten_lim</code>；每 hop <code>_pre_frame</code>、<code>_views</code>、<code>_validate_run</code>、<code>_post_frame</code>、<code>_post_frame_identity</code>、<code>_zero_state</code></td></tr>
-<tr><td><b>公開（callback 邊界）</b></td><td>struct <code>DFN2Model</code>、<code>dfn2_model_io_descriptor_default</code>、<code>dfn2_model_io_descriptor_validate</code>（皆收 grid）</td></tr>
-<tr><td><b>公開（grid）</b><br><code>dfn2_grid.h</code></td><td><code>dfn2_grid_make(spec, grid)</code>（輸入在前）、<code>dfn2_grid_validate</code>、<code>dfn2_norm_alpha</code>、<code>dfn2_grid_status_text</code></td></tr>
-<tr><td><b>低階（類別內部使用；自帶 state 或做 parity 時才直接呼叫）</b></td><td><code>dfn2_process.h</code>：<code>dfn2_state_mem_size</code>、<code>dfn2_state_init</code>、<code>dfn2_state_reset</code>、<code>dfn2_set_erb_matrices</code>、<code>dfn2_compute_features</code>、<code>dfn2_apply_atten_lim</code>、<code>dfn2_enhance_spectrum_stream</code>。<code>dfn2_model_io.h</code>：<code>dfn2_model_io_mem_size</code>、<code>dfn2_model_io_init</code>（收 grid 與 state 登錄）、<code>dfn2_registration_check</code>、<code>_ready_frames</code>、<code>_push_features</code>、<code>_validate_state</code>(只讀,拒收時由呼叫端 <code>_zero_recurrent</code>)、<code>_reset</code>、<code>_zero_recurrent</code>、<code>_state_generation</code></td></tr>
+<tr><td><b>公開（整合者呼叫）</b><br><code>dfn2_process.h</code></td><td><code>dfn2_prepost_config_defaults</code>、<code>_get_mem_size</code>、<code>_init</code>、<code>_reset</code>、<code>_state_generation</code>；查詢 <code>_output_frame_index</code>、<code>_grid</code>（inline <code>dfn2_prepost_latency_frames(grid)</code> = M+D（與 N 無關），另有 <code>dfn2_prepost_*_elements(grid)</code> 回各張量的 float 數(<code>erb</code>、<code>spec</code> 視窗與三個 head)）；設定 <code>_set_erb_matrices</code>、<code>_set_atten_lim</code>；每 hop <code>_pre_frame</code>、<code>_views</code>、<code>_validate_run</code>、<code>_post_frame</code>、<code>_post_frame_identity</code>、<code>_zero_state</code></td></tr>
+<tr><td><b>公開（callback 邊界）</b></td><td>struct <code>DFN2Model</code>（<code>dfn2_process.h</code>）、<code>dfn2_model_io_descriptor_default</code>、<code>dfn2_model_io_descriptor_validate</code>（<code>dfn2_grid.h</code>，皆收 grid）</td></tr>
+<tr><td><b>公開（grid）</b><br><code>dfn2_grid.h</code></td><td><code>dfn2_grid_make(spec, grid)</code>（輸入在前）、<code>dfn2_grid_validate</code>、<code>dfn2_norm_alpha</code>、<code>dfn2_grid_status_text</code>、<code>dfn2_registration_check</code>、inline <code>dfn2_model_io_layout_version(grid)</code></td></tr>
+<tr><td><b>低階（類別內部使用；自帶 state 或做 parity 時才直接呼叫）</b></td><td><code>dfn2_process.h</code>：<code>dfn2_state_mem_size</code>、<code>dfn2_state_init</code>、<code>dfn2_state_reset</code>、<code>dfn2_set_erb_matrices</code>、<code>dfn2_compute_features</code>、<code>dfn2_apply_atten_lim</code>、<code>dfn2_enhance_spectrum_stream</code>。同在 <code>dfn2_process.h</code> 的模型 I/O 執行期：<code>dfn2_model_io_mem_size</code>、<code>dfn2_model_io_init</code>（收 grid 與 state 登錄）、<code>_ready_frames</code>、<code>_push_features</code>、<code>_validate_state</code>(只讀,拒收時由呼叫端 <code>_zero_recurrent</code>)、<code>_reset</code>、<code>_zero_recurrent</code>、<code>_state_generation</code></td></tr>
 <tr><td><b>內部（<code>static</code>，不在標頭）</b></td><td>各 <code>.c</code> 內的輔助函式：<code>pp_*</code>（pool 佈局、config 檢查）、<code>state_*</code>／<code>io_*</code>（區塊走訪）、<code>df_mask_spectrum</code>、<code>erb_spans</code> 等；逐一列在 <code>docs/c_python_function_map.md</code></td></tr>
 </table></div>
 <p class="note"><code>dfn2_enhance_spectrum_stream()</code> 是唯一的合成入口；類別只用它。</p>
@@ -298,10 +297,10 @@ stateless heads graph 每次由 host 傳入 3 幀 feature window 與兩個顯式
 <tr><td><code>erb_norm_init_lo_db</code>／<code>_hi_db</code>、<code>erb_norm_scale_db</code>、<code>DFN2_ERB_LOG_FLOOR</code></td><td>−60／−90 dB、40、1e-10</td><td><code>DFN2GridSpec</code>；<code>dfn2_process.h</code></td><td>三者互相一致（|log floor − init_lo| = scale_db），須一起改</td></tr>
 <tr><td><code>spec_norm_init_lo</code>／<code>_hi</code>、<code>DFN2_SPEC_NORM_EPS</code></td><td>0.001／0.0001、1e-12</td><td><code>DFN2GridSpec</code>；<code>dfn2_process.h</code></td><td>libDF 初值（由 <code>config.ini</code> 的 [feature] 給）；eps 防止 flush-to-zero 後 x/√0 產生 NaN</td></tr>
 <tr><td><code>DFN2_FEATURE_VERSION</code></td><td><code>dfn2_libdf_wnorm_upstream_init_no_eps_v5</code></td><td><code>dfn2_process.h</code></td><td>checkpoint 與前端的共同契約</td></tr>
-<tr><td><code>dfn2_model_io_layout_version(grid)</code>（<code>DFN2_MODEL_IO_LAYOUT_VERSION_FULL</code>／<code>_MASK_ONLY</code>）</td><td>8（<code>grid.mask_only</code> = 1 為 9）</td><td><code>dfn2_model_io.h</code></td><td>graph 邊界版號，依 grid 決定；與 <code>export_onnx.py</code> 互鎖，4–7 不可重用</td></tr>
+<tr><td><code>dfn2_model_io_layout_version(grid)</code>（<code>DFN2_MODEL_IO_LAYOUT_VERSION_FULL</code>／<code>_MASK_ONLY</code>）</td><td>8（<code>grid.mask_only</code> = 1 為 9）</td><td><code>dfn2_grid.h</code></td><td>graph 邊界版號，依 grid 決定；與 <code>export_onnx.py</code> 互鎖，4–7 不可重用</td></tr>
 <tr><td><code>DFN2_MODEL_INPUT_FRAMES</code></td><td>3</td><td><code>dfn2_grid.h</code></td><td>graph 輸入卷積的時間核；<code>input_frames</code> = N + 2 由它推導</td></tr>
 <tr><td>graph 的 state 形狀（<code>h_gru</code> <code>(1,5,1,256)</code>、<code>df_convp_history</code> <code>(1,64,5,96)</code>）</td><td>5 列 GRU、hidden 256、64 channel、5 幀 window</td><td>應用端或 sample 的常數；函式庫不含</td><td>與 checkpoint／graph 綁定；函式庫只收 pointer 與元素數，descriptor 的六個內部欄位不讀；板端 sample 比對載入模型回報的元素數</td></tr>
-<tr><td><code>DFN2_PREPOST_CARVE_VERSION</code>／<code>_ALIGNMENT</code></td><td>15／16</td><td><code>dfn2_prepost.h</code></td><td>pool 切分順序的版本；進 stream 的 <code>build_flags_hash</code>，由 <code>dfn2_stream_init()</code> 比對 <code>StreamPoolDesc</code> 把關</td></tr>
+<tr><td><code>DFN2_PREPOST_CARVE_VERSION</code>／<code>_ALIGNMENT</code></td><td>15／16</td><td><code>dfn2_process.h</code></td><td>pool 切分順序的版本；進 stream 的 <code>build_flags_hash</code>，由 <code>dfn2_stream_init()</code> 比對 <code>StreamPoolDesc</code> 把關</td></tr>
 <tr><td>cascade 合成（全頻 mask → 低頻 5-tap FIR → alpha 混合）</td><td>固定算式</td><td><code>dfn2_process.c</code></td><td>parameter-free 地重現 <code>model.py compose()</code>；改動等於換模型</td></tr>
 <tr><td>訓練端 <code>config.ini</code> 的 <code>[signal]</code>／<code>[model]</code>／<code>[feature]</code></td><td>見 <code>DeepFilterNet2/config.ini</code></td><td>Python</td><td>寫進 checkpoint contract，<code>inference.py</code>／<code>train.py --resume</code> 逐項比對，不一致即拒絕載入</td></tr>
 </table></div>
@@ -400,7 +399,7 @@ hop   caller                    dfn2_stream                       NPU
 <tr><td>遞迴 state <code>h_gru</code>／<code>df_convp_history</code></td><td>應用端</td><td>浮點 host 登錄 pointer 與元素數;板端不登錄,由加速器持有</td></tr>
 </table></div>
 <ul>
-<li><b><code>DFN2_PREPOST_CARVE_VERSION = 15</code></b>(<code>dfn2_prepost.h</code>):carve 走訪順序的版本,
+<li><b><code>DFN2_PREPOST_CARVE_VERSION = 15</code></b>(<code>dfn2_process.h</code>):carve 走訪順序的版本,
 摺進 stream 的 <code>build_flags_hash</code>,所以其他 carve 版本的 pool 與以前記下的 <code>StreamPoolDesc</code> 會在 <b>hash</b> 被拒。pool 內容:<code>DFN2Prepost</code>／<code>DFN2State</code>／<code>DFN2ModelIoState</code> 三個標頭、state 區塊(<code>dfn2_state_mem_size</code>)、feature window 區塊(<code>dfn2_model_io_mem_size</code>)與逐框暫存;遞迴 state 不在其中(graph layout 8；<code>df_bins</code> 96)。任何 pool 大小或切分順序的變更都會 bump 這個版本。</li>
 <li><b>遞迴 state:登錄或不登錄,只有就地綁定</b>:兩個 state tensor(<code>h_gru (1,5,1,256)</code> 與 <code>df_convp_history (1,64,5,96)</code>,
 共 32,000 float = 128,000 bytes)各只有一份 buffer、位址固定。浮點 host 把它們登錄在 <code>DFN2PrepostConfig</code>(<code>h_gru</code>／<code>df_convp_history</code> 與各自的 <code>*_elements</code>;四欄全設或全空,指標配 0 個元素、元素數配 NULL 都被拒,<code>mask_only</code> = 1 只有 <code>h_gru</code> 一對):函式庫在 init 與 reset 歸零、每次 <code>validate_run</code> 檢查有限、被拒時歸零,並把同一個位址交給加速器。板端不登錄(四欄 NULL／0):加速器持有 state,函式庫只計 state generation。登錄的 buffer 不在 pool 大小與 <code>build_flags_hash</code> 內,須與 pool 同壽命。
@@ -437,8 +436,7 @@ power 全有限時正向和依 <code>erb_fwd_k0/k1</code> 逐 band 算(相鄰四
 版本 4–7 不重用(<code>RETIRED_LAYOUT_VERSIONS</code>),合約測試擋下誤 bump。int8 下 window 一列 96 byte,axis-2 Slice 起於第 1 列,對齊由量化工具鏈決定,尚未在板上驗證。</p>
 
 <h3>加速器 callback 邊界:<code>DFN2Model</code></h3>
-<p>host 不擁有 runtime,只擁有<b>四個指標</b>;邊界放在 prepost 而非
-<code>dfn2_process.h</code>,因為 <code>dfn2_process.c</code> 必須能單獨編給 parity build。</p>
+<p>host 不擁有 runtime,只擁有<b>四個指標</b>;邊界宣告在 <code>dfn2_process.h</code>。</p>
 <pre>typedef struct DFN2Model {
     void *user;
     int (*infer)(void *user, const DFN2PrepostInputs *inputs,
@@ -509,11 +507,11 @@ make -C AINR -s print-lib-path   # 印出本組態的 archive 絕對路徑</pre>
 <ul>
 <li>archive 落在 <code>build/simd&lt;N&gt;-&lt;sig&gt;/libainr_prepost.a</code>(<code>&lt;sig&gt;</code> = 工具鏈/旗標的 cksum,
 另有 <code>config.manifest</code> 擋碰撞)。<b>不要自己拼路徑</b>,用 <code>print-lib-path</code>。</li>
-<li>成員 = <code>dfn2_grid.o</code>、<code>dfn2_process.o</code>、<code>dfn2_model_io.o</code>、<code>dfn2_prepost.o</code>、
+<li>成員 = <code>dfn2_grid.o</code>、<code>dfn2_process.o</code>、
 <code>dfn3_process.o</code>、<code>dfn3_model_io.o</code>、<code>dfn3_prepost.o</code>、<code>gtcrn_process.o</code>、<code>rnnoise_process.o</code>(RNNoise-ERB 的 <code>process.c</code>)。成員呼叫 audiolib(n_fft 檢查、skn 核心),連結 archive 時要再帶 audiolib 的 archive。
 <code>WERROR=1</code> 會傳到 compiler 並進組態簽章。對應的 AIAEC archive 是 <code>libaiaec_prepost.a</code>。</li>
 <li><b>grid、pair 與 N 都不是建置選項</b>:archive 與它們無關,應用端以 <code>dfn2_grid_make()</code> 在執行期給定。完整模型或 mask-only 模型也在執行期由 <code>DFN2GridSpec.mask_only</code>(0／1)選定:同一組目標檔與同一個 archive 兩者通用,不同旗標建出的目標檔可任意混連,沒有編譯期旗標選模型。<code>mask_only</code> 為 1 時 <code>df_order</code> 檢查範圍 [0, 16] 並存為 0、<code>df_lookahead</code> 必須為 0、<code>df_bins</code> 可達 <code>n_bins</code>(完整模型需 <code>df_bins</code> &lt; <code>n_bins</code>);<code>mask_only</code> 不是 0 或 1 回 <code>DFN2_GRID_ERR_MASK_ONLY</code>(-14)。完整規則、各 grid 的大小與限制見 <a href="grid.html">DFN2 grid 與 ERB</a>。</li>
-<li>兩支 DFN2 pipeline<b>不</b>連這個 archive:<code>pipelines/Makefile</code> 直接把三個 DFN2 TU 編進
+<li>兩支 DFN2 pipeline<b>不</b>連這個 archive:<code>pipelines/Makefile</code> 直接把 <code>dfn2_grid.c</code>、<code>dfn2_process.c</code> 編進
 <code>libaudio_pipeline_dfn.a</code>（<code>pipelines/</code> 與 <code>pipelines/4ch/</code> 的建置同名）。</li>
 </ul>
 

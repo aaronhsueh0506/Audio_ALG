@@ -30,7 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../lib/ainr/dfn2/dfn2_prepost.h"
+#include "../../lib/ainr/dfn2/dfn2_process.h"
 
 #ifdef DFN2_SR
 #ifdef DFN2_GRID_KHZ

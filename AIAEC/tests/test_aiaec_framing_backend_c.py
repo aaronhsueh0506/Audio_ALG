@@ -1,7 +1,7 @@
 """Parity gate for the Align-ULCNet framing contract, its back end and the CCM kernel.
 
 The framing is the application's, built from audiolib directly (the contract
-the weights are trained against is stated in ulcnet_prepost.h). A tiny
+the weights are trained against is stated in ulcnet_process.h). A tiny
 file-driven test main (written to a temp dir, never to the repo) drives
 audiolib's AcStft / AcIstft in that configuration (sqrt-Hann, centered
 analysis, envelope-normalised synthesis) on random audio and compares, frame by
@@ -275,7 +275,7 @@ def test_ulcnet_back_end_matches_python(driver, audio_common_lib, scalar_twin):
     source.write_text(r"""
 #include <stdio.h>
 #include <stdlib.h>
-#include "ulcnet_prepost.h"
+#include "ulcnet_process.h"
 #define BINS_MAX 513
 _Alignas(16) static unsigned char pool[1024 * 1024];
 int main(int argc, char **argv) {
@@ -321,9 +321,7 @@ int main(int argc, char **argv) {
     subprocess.run(
         [cc, '-O2', '-std=c11', '-ffp-contract=off', *flags,
          '-I', _ULCNET_DIR, '-I', _AC_INCLUDE, '-I', _AC_DIR,
-         str(source), os.path.join(_ULCNET_DIR, 'ulcnet_model_io.c'),
-         os.path.join(_ULCNET_DIR, 'ulcnet_prepost.c'), os.path.join(_ULCNET_DIR, 'ulcnet_grid.c'),
-         os.path.join(_ULCNET_DIR, 'ulcnet_process.c'),
+         str(source), os.path.join(_ULCNET_DIR, 'ulcnet_grid.c'), os.path.join(_ULCNET_DIR, 'ulcnet_process.c'),
          audio_common_lib, '-lm', '-o', str(executable)],
         check=True, capture_output=True)
     torch.manual_seed(21)
@@ -344,7 +342,7 @@ int main(int argc, char **argv) {
     assert (got - expected).abs().max().item() < 2e-5
 
 
-def test_deepvqe_ccm_helper_matches_python(tmp_path):
+def test_deepvqe_ccm_helper_matches_python(tmp_path, audio_common_lib):
     from AIAEC.aiaec_common import apply_causal_tf_filter
 
     cc = shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
@@ -388,8 +386,8 @@ int main(int argc, char **argv) {
         [cc, '-O2', '-std=c99', '-ffp-contract=off',
          '-I', _ULCNET_DIR,
          '-I', _DEEPVQE_S_DIR, '-I', _AC_INCLUDE, '-I', _AC_DIR,
-         str(source), os.path.join(_DEEPVQE_S_DIR, 'deepvqe_process.c'),
-         '-o', str(executable)], check=True, capture_output=True)
+         str(source), os.path.join(_DEEPVQE_S_DIR, 'deepvqe_grid.c'), os.path.join(_DEEPVQE_S_DIR, 'deepvqe_process.c'),
+         audio_common_lib, '-lm', '-o', str(executable)], check=True, capture_output=True)
     torch.manual_seed(22)
     frames = 6
     spectrum = torch.complex(torch.randn(1, frames, BINS),

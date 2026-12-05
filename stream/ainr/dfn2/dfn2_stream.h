@@ -18,7 +18,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "dfn2_prepost.h"   /* DFN2Grid, DFN2PrepostInputs/Outputs */
+#include "dfn2_process.h"   /* DFN2Grid, DFN2PrepostInputs/Outputs */
 #include "stream_mem.h"     /* StreamPoolDesc, STREAM_ERR_CONTRACT, STREAM_ERR_RANGE */
 #include "stream_run.h"     /* StreamWorkAction, STREAM_RUN_* */
 

@@ -273,8 +273,7 @@ endif
 SRCS := array_sample_beam.c \
         $(BRIDGE_DIR)/ainr_bridge.c \
         $(STREAM_DFN2_DIR)/dfn2_stream.c \
-        $(DFN2_DIR)/dfn2_grid.c $(DFN2_DIR)/dfn2_process.c $(DFN2_DIR)/dfn2_model_io.c \
-        $(DFN2_DIR)/dfn2_prepost.c \
+        $(DFN2_DIR)/dfn2_grid.c $(DFN2_DIR)/dfn2_process.c \
         $(STREAM_ULCNET_DIR)/ulcnet_stream.c \
         4ch_raw.c array_sample_driver.c \
         4ch_external_static.c 4ch_static.c \
@@ -285,9 +284,7 @@ SRCS := array_sample_beam.c \
         alignulcnet/tests/test_4ch_ulcnet.c \
         $(ULCNET_DIR)/ulcnet_grid.c \
         $(ULCNET_DIR)/ulcnet_process.c \
-        $(ULCNET_DIR)/ulcnet_prepost.c \
-        alignulcnet/main.c \
-        $(ULCNET_DIR)/ulcnet_model_io.c
+        alignulcnet/main.c
 # The same CC command can select a different SDK through PATH.
 # Include effective pointer/FP/ISA predefines to avoid cross-ABI cache reuse.
 override CC_TARGET_SIG := $(TARGET_ABI_SIGNATURE)
@@ -304,9 +301,7 @@ SAMPLE_BEAM_OBJ := $(OBJ_DIR)/array_sample_beam.o
 DFN_PIPELINE_OBJS := $(OBJ_DIR)/ainr_bridge.o \
                      $(OBJ_DIR)/dfn2_stream.o \
                      $(OBJ_DIR)/dfn2_grid.o \
-                     $(OBJ_DIR)/dfn2_process.o \
-                     $(OBJ_DIR)/dfn2_model_io.o \
-                     $(OBJ_DIR)/dfn2_prepost.o
+                     $(OBJ_DIR)/dfn2_process.o
 
 .DEFAULT_GOAL := all
 .PHONY: _cfg_guard FORCE clean clean-all
@@ -340,19 +335,13 @@ $(OBJ_DIR)/array_sample_beam.o: array_sample_beam.c array_sample_beam.h | _cfg_g
 $(OBJ_DIR)/ainr_bridge.o: $(BRIDGE_DIR)/ainr_bridge.c $(BRIDGE_DIR)/ainr_bridge.h $(STREAM_COMMON_DIR)/stream_mem.h | _cfg_guard
 	$(CC) $(LIB_CFLAGS) -I$(BRIDGE_DIR) -I$(STREAM_COMMON_DIR) -MD -MP -c -o $@ $<
 
-$(OBJ_DIR)/dfn2_stream.o: $(STREAM_DFN2_DIR)/dfn2_stream.c $(STREAM_DFN2_DIR)/dfn2_stream.h $(STREAM_COMMON_DIR)/stream_mem.h $(STREAM_COMMON_DIR)/stream_run.h $(DFN2_DIR)/dfn2_prepost.h | _cfg_guard
+$(OBJ_DIR)/dfn2_stream.o: $(STREAM_DFN2_DIR)/dfn2_stream.c $(STREAM_DFN2_DIR)/dfn2_stream.h $(STREAM_COMMON_DIR)/stream_mem.h $(STREAM_COMMON_DIR)/stream_run.h $(DFN2_DIR)/dfn2_process.h | _cfg_guard
 	$(CC) $(LIB_CFLAGS) -I$(STREAM_DFN2_DIR) -I$(STREAM_COMMON_DIR) -MD -MP -c -o $@ $<
 
 $(OBJ_DIR)/dfn2_grid.o: $(DFN2_DIR)/dfn2_grid.c $(DFN2_DIR)/dfn2_grid.h | _cfg_guard
 	$(CC) $(LIB_CFLAGS) -MD -MP -c -o $@ $<
 
 $(OBJ_DIR)/dfn2_process.o: $(DFN2_DIR)/dfn2_process.c $(DFN2_DIR)/dfn2_process.h | _cfg_guard
-	$(CC) $(LIB_CFLAGS) -MD -MP -c -o $@ $<
-
-$(OBJ_DIR)/dfn2_model_io.o: $(DFN2_DIR)/dfn2_model_io.c $(DFN2_DIR)/dfn2_model_io.h | _cfg_guard
-	$(CC) $(LIB_CFLAGS) -MD -MP -c -o $@ $<
-
-$(OBJ_DIR)/dfn2_prepost.o: $(DFN2_DIR)/dfn2_prepost.c $(DFN2_DIR)/dfn2_prepost.h | _cfg_guard
 	$(CC) $(LIB_CFLAGS) -MD -MP -c -o $@ $<
 
 # aec_bf_dfn_res/main.c and its tests/test_4ch_dfn.c compose the unit with
@@ -365,21 +354,15 @@ $(OBJ_DIR)/4ch_aec_bf_dfn_res_main.o: aec_bf_dfn_res/main.c array_sample_driver.
 
 # alignulcnet/main.c and its tests/test_4ch_ulcnet.c compose the unit with the
 # Align-ULCNet model stream.
-$(OBJ_DIR)/ulcnet_stream.o: $(STREAM_ULCNET_DIR)/ulcnet_stream.c $(STREAM_ULCNET_DIR)/ulcnet_stream.h $(STREAM_COMMON_DIR)/stream_mem.h $(STREAM_COMMON_DIR)/stream_run.h $(ULCNET_DIR)/ulcnet_prepost.h | _cfg_guard
+$(OBJ_DIR)/ulcnet_stream.o: $(STREAM_ULCNET_DIR)/ulcnet_stream.c $(STREAM_ULCNET_DIR)/ulcnet_stream.h $(STREAM_COMMON_DIR)/stream_mem.h $(STREAM_COMMON_DIR)/stream_run.h $(ULCNET_DIR)/ulcnet_process.h | _cfg_guard
 	$(CC) $(LIB_CFLAGS) $(ULCNET_STREAM_INC) -I$(STREAM_COMMON_DIR) -MD -MP -c -o $@ $<
 
 $(OBJ_DIR)/ulcnet_grid.o: $(ULCNET_DIR)/ulcnet_grid.c $(ULCNET_DIR)/ulcnet_grid.h | _cfg_guard
 	$(CC) $(LIB_CFLAGS) -I$(ULCNET_DIR) -MD -MP -c -o $@ $<
 
+# ulcnet_process.o: the AIAEC-owned signal math, model state and per-frame functions the model stream drives (the same
+# TU pipelines/Makefile links for the mono application).
 $(OBJ_DIR)/ulcnet_process.o: $(ULCNET_DIR)/ulcnet_process.c $(ULCNET_DIR)/ulcnet_process.h | _cfg_guard
-	$(CC) $(LIB_CFLAGS) -I$(ULCNET_DIR) -MD -MP -c -o $@ $<
-
-$(OBJ_DIR)/ulcnet_model_io.o: $(ULCNET_DIR)/ulcnet_model_io.c $(ULCNET_DIR)/ulcnet_model_io.h | _cfg_guard
-	$(CC) $(LIB_CFLAGS) -I$(ULCNET_DIR) -MD -MP -c -o $@ $<
-
-# ulcnet_prepost.o: the AIAEC-owned pre/post class the model stream drives (the same TU
-# pipelines/Makefile links for the mono application).
-$(OBJ_DIR)/ulcnet_prepost.o: $(ULCNET_DIR)/ulcnet_prepost.c $(ULCNET_DIR)/ulcnet_prepost.h $(ULCNET_DIR)/ulcnet_model_io.h | _cfg_guard
 	$(CC) $(LIB_CFLAGS) -I$(ULCNET_DIR) -MD -MP -c -o $@ $<
 
 $(OBJ_DIR)/4ch_alignulcnet_main.o: alignulcnet/main.c array_sample_driver.h array_sample_beam.h $(STREAM_ULCNET_DIR)/ulcnet_stream.h ../example_cli.h | _cfg_guard
@@ -552,12 +535,10 @@ $(BIN_DIR)/dump_delay_parity: $(OBJ_DIR)/dump_delay_parity.o $(CORE_LIBS) | _cfg
 $(BIN_DIR)/test_array_sample_beam: $(OBJ_DIR)/test_array_sample_beam.o $(UNIT_LIBS) | _cfg_guard
 	$(LINK) -o $@ $(OBJ_DIR)/test_array_sample_beam.o $(UNIT_LIBS) $(LDLIBS)
 
-# The model stream and the pre/post objects it drives.
+# The model stream and the lib objects it drives.
 ULCNET_4CH_OBJS := $(OBJ_DIR)/ulcnet_stream.o \
                    $(OBJ_DIR)/ulcnet_grid.o \
-                   $(OBJ_DIR)/ulcnet_process.o \
-                   $(OBJ_DIR)/ulcnet_prepost.o \
-                   $(OBJ_DIR)/ulcnet_model_io.o
+                   $(OBJ_DIR)/ulcnet_process.o
 
 $(BIN_DIR)/test_4ch_ulcnet: $(OBJ_DIR)/test_4ch_ulcnet.o $(ULCNET_4CH_OBJS) $(UNIT_LIBS) | _cfg_guard
 	$(LINK) -o $@ $(OBJ_DIR)/test_4ch_ulcnet.o $(ULCNET_4CH_OBJS) $(UNIT_LIBS) $(LDLIBS)

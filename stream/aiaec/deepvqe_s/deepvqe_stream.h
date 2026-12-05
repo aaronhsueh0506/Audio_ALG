@@ -16,7 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "deepvqe_prepost.h"   /* DeepVqeGrid, DeepVqePrepostInputs/Outputs, DeepVqeStateId */
+#include "deepvqe_process.h"   /* DeepVqeGrid, DeepVqePrepostInputs/Outputs, DeepVqeStateId */
 #include "stream_mem.h"        /* StreamPoolDesc, STREAM_ERR_CONTRACT, STREAM_ERR_RANGE */
 #include "stream_run.h"        /* StreamWorkAction, STREAM_RUN_* */
 

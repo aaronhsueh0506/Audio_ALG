@@ -2,8 +2,8 @@
  * and against a plain statement of the contract, on random values and on
  * every special value (NaN, signed zero, infinity, subnormal, extremes). The
  * kernels are static, so this file includes their translation units.
- * KERNEL_TEST_ULCNET selects ulcnet_process.c and ulcnet_prepost.c, KERNEL_TEST_DEEPVQE selects
- * deepvqe_prepost.c. The grid is the argument grid=<sample rate>,<n_fft>. */
+ * KERNEL_TEST_ULCNET selects ulcnet_process.c, KERNEL_TEST_DEEPVQE selects
+ * deepvqe_process.c. The grid is the argument grid=<sample rate>,<n_fft>. */
 /* posix_memalign is declared only with this under -std=c11 on glibc. */
 #define _POSIX_C_SOURCE 200112L
 #include <math.h>
@@ -16,9 +16,8 @@
 
 #if defined(KERNEL_TEST_ULCNET)
 #include "ulcnet_process.c"
-#include "ulcnet_prepost.c"
 #elif defined(KERNEL_TEST_DEEPVQE)
-#include "deepvqe_prepost.c"
+#include "deepvqe_process.c"
 #else
 #error "define KERNEL_TEST_ULCNET or KERNEL_TEST_DEEPVQE"
 #endif

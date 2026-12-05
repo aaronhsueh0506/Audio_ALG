@@ -31,10 +31,10 @@
 #include "utility/simd_test_mode.h"
 
 #if defined(CHAIN_ULCNET)
-#include "ulcnet_prepost.h"
+#include "ulcnet_process.h"
 #include "ulcnet_lifecycle_driver.h"
 #elif defined(CHAIN_DEEPVQE)
-#include "deepvqe_prepost.h"
+#include "deepvqe_process.h"
 #include "deepvqe_lifecycle_driver.h"
 #else
 #error "define CHAIN_ULCNET or CHAIN_DEEPVQE"

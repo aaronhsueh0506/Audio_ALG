@@ -16,7 +16,7 @@
 #include "stream_check.h"
 #include "stream_test.h"
 #include "stream_test_work.h"
-#include "deepvqe_prepost.h"
+#include "deepvqe_grid.h"
 #include "graph_io_ulcnet.h"
 #include "graph_io_deepvqe.h"
 #if AIAEC_TEST_MODEL_ID == AIAEC_MODEL_ID_HYBRID

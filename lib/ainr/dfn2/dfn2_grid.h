@@ -7,6 +7,8 @@
 #define DFN2_GRID_H
 
 #include <math.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -113,6 +115,48 @@ float dfn2_norm_alpha(int sample_rate, int hop, float tau_sec);
 
 /* A short name for a status, for a log line. Never NULL. */
 const char *dfn2_grid_status_text(int status);
+
+/* ---- DFN2 graph contract: the state layout version, the descriptor of a graph's external fields validated against
+ * a grid, and the registration of the application's recurrent state. */
+
+/* Layout version of the graph's state tensors (h_gru and, for the full model, df_convp_history); it does
+ * not depend on the frames per call, and 4-7 are never reused. The mask-only model has its own
+ * version, so a graph of the other kind is refused. */
+#define DFN2_MODEL_IO_LAYOUT_VERSION_FULL      8u
+#define DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY 9u
+
+static inline uint32_t dfn2_model_io_layout_version(const DFN2Grid *grid) {
+    return grid->mask_only ? DFN2_MODEL_IO_LAYOUT_VERSION_MASK_ONLY : DFN2_MODEL_IO_LAYOUT_VERSION_FULL;
+}
+
+/* A graph's external contract, compared field by field. */
+typedef struct DFN2ModelIoDescriptor {
+    uint32_t layout_version;
+    int sample_rate;
+    int fft_size;
+    int hop_size;
+    int spectrum_bins;
+    int erb_bands;
+    int df_bins;
+    int df_order;                  /* the grid's (0 when mask-only)          */
+    int mask_lookahead;
+    int df_lookahead;
+    int input_frames;              /* N + 2 (metadata input_feature_frames)  */
+    int state_tensor_count;        /* 2: h_gru, df_convp_history; 1 for the mask-only model */
+} DFN2ModelIoDescriptor;
+
+/* Fill the descriptor for `grid`; -1 on NULL or an invalid grid. */
+int dfn2_model_io_descriptor_default(const DFN2Grid *grid, DFN2ModelIoDescriptor *descriptor);
+
+/* 0 if every field equals the contract for `grid`, -1 otherwise (NULL, invalid grid). */
+int dfn2_model_io_descriptor_validate(const DFN2Grid *grid, const DFN2ModelIoDescriptor *descriptor);
+
+/* The registration rule of the recurrent state: the h_gru pair is set and, for the full model, the
+ * df_convp_history pair too, or all values are NULL/0; for the mask-only model any df_convp_history value
+ * is invalid. A pair is set when pointer and count are both nonzero; a pointer with count 0 or a count
+ * without a pointer is refused. Returns 0 when valid, -1 otherwise (also for a count whose byte size overflows). */
+int dfn2_registration_check(int mask_only, const float *h_gru, size_t h_gru_elements,
+                            const float *df_convp_history, size_t df_convp_history_elements);
 
 #ifdef __cplusplus
 }

@@ -1,7 +1,7 @@
 """Dual-input streaming twin of DeepFilterNet2's ``dfn2_prepost`` class.
 
 One frame in, at most one head evaluation, one (delayed) frame out -- the
-FREQ-mode contract of ``lib/ainr/dfn2/dfn2_prepost.c`` with the single
+FREQ-mode contract of the ``dfn2_prepost_*`` functions in ``lib/ainr/dfn2/dfn2_process.c`` with the single
 staging pair split in two:
 
 * the ESTIMATION spectrum ``A`` feeds ``dfn2_compute_features`` (the ERB and

@@ -85,7 +85,7 @@ def macro_prefix(family):
 
 
 def source_path(family, kind):
-    """``lib/ainr/<dfn2|dfn3>/<prefix>_<kind>.c`` for kind in process, model_io, prepost (and grid for DFN2)."""
+    """``lib/ainr/<dfn2|dfn3>/<prefix>_<kind>.c``: kind grid or process for DFN2, process, model_io or prepost for DFN3."""
     return c_dir(family) / ('%s_%s.c' % (_SOURCE_PREFIX[family], kind))
 
 
@@ -204,7 +204,7 @@ _GRID_PROBE = r"""
 #include <stdlib.h>
 #include <string.h>
 
-#include "dfn@N@_prepost.h"
+#include "@HEADER@"
 
 #ifndef DFN2_TEST_MASK_ONLY
 #define DFN2_TEST_MASK_ONLY 0
@@ -270,7 +270,8 @@ def _grid_probe_source(family):
     # Only dfn2_grid_status_text exists; the DFN3 probe prints "-" in the text column.
     status_text = 'dfn2_grid_status_text(status)' if number == '2' else '"-"'
     grid_make = 'dfn2_grid_make(&spec, &grid)' if number == '2' else 'dfn3_grid_make(&grid, &spec)'
-    return (_GRID_PROBE.replace('@STATUS_TEXT@', status_text).replace('@GRID_MAKE@', grid_make).replace('@N@', number)
+    header = 'dfn2_process.h' if number == '2' else 'dfn3_prepost.h'
+    return (_GRID_PROBE.replace('@HEADER@', header).replace('@STATUS_TEXT@', status_text).replace('@GRID_MAKE@', grid_make).replace('@N@', number)
             .replace('@FRAMES@', frames).replace('@MASK_ONLY@', mask_only).replace('@NORM_FIELDS@', norm_fields)
             .replace('@ARGC@', argc))
 

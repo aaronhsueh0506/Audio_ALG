@@ -18,7 +18,7 @@
 #include "dfn2_stream.h"
 #include "ainr_bridge.h"
 #include "dfn3_prepost.h"
-#include "ulcnet_prepost.h"
+#include "ulcnet_process.h"
 #include "ulcnet_stream.h"
 #include "dfn/dfn_unit_partition.h"
 

@@ -70,7 +70,7 @@ detectable inside the library. Against the training graph's `center=True` paddin
 accelerator only needs to emit `(erb_mask, coefs, alpha)`. Run `make -C .. test-simd` to compare the default NEON path against the
 scalar reference; `make -C .. SIMD=0 test` forces the latter.
 
-`dfn2_prepost.h/.c` is the per-frame level: one opaque object that wraps `dfn2_process.c` and `dfn2_model_io.c` behind one-frame
+`dfn2_process.h/.c` also holds the per-frame level: one opaque object that wraps the signal math and the model I/O runtime behind one-frame
 functions (`pre_frame`, `views`, `validate_run`, `post_frame`, `post_frame_identity`, `zero_state`) and the model state they advance. The
 per-call lifecycle (what runs when, N frames per call, the application-spectrum staging, the run status and the range check of the
 spectrum entries) is `stream/ainr/dfn2/dfn2_stream.h`'s. Specific to this one:
@@ -83,7 +83,7 @@ spectrum entries) is `stream/ainr/dfn2/dfn2_stream.h`'s. Specific to this one:
   the stream calls `pre_frame` N times and every block has a job, at any M, see [Multi-frame export](reference/multiframe.md);
 - the spectra are `torch.stft(normalized=True)` on the instance's grid (`dfn2_stft_scale(grid.n_fft)` = 1/sqrt(n_fft); 1024 points on
   the shipped 48 kHz grid), so chaining an AIAEC spectrum in is a sqrt(n_fft) scale error (`dfn2_stft_unscale(grid.n_fft)`, 32x on
-  the shipped grid; see `dfn2_prepost.h`);
+  the shipped grid; see `dfn2_process.h`);
 - the pool is the caller's (`dfn2_prepost_get_mem_size()` returns the byte count, 0 when refused; `dfn2_prepost_init(&cfg, pool, bytes)`) and holds the feature windows, rings,
   normaliser state and output staging, not the recurrent state;
 - the two recurrent state tensors (`h_gru`, `df_convp_history`) belong to the application. A float host registers a (pointer, element

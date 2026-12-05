@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "ulcnet_prepost.h"
+#include "ulcnet_process.h"
 
 typedef struct UlLife {
     UlcnetPrepost *p;

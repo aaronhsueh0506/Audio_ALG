@@ -1,7 +1,7 @@
 """Equivalence and contract gates for the DeepVQE-S pre/post class.
 
-``lib/aiaec/deepvqe_s/deepvqe_prepost.c`` owns no signal processing: it composes the CCM
-kernel (``deepvqe_process.c``) behind per-frame functions (pre_frame, views,
+The pre/post class of ``lib/aiaec/deepvqe_s/deepvqe_process.c`` owns no signal processing of its
+own: it composes the CCM kernel behind per-frame functions (pre_frame, views,
 validate_run, post_frame, zero_state), and the call sequence belongs to the
 stream. The driver sequences a call with ``deepvqe_lifecycle_driver.h`` (the
 stream's order over the per-frame functions, with the return numbers listed in
@@ -89,10 +89,10 @@ _AC_DIR = os.path.abspath(
     os.path.join(_THIS_DIR, '..', '..', '..', 'audiolib', 'common'))
 _AC_INCLUDE = os.path.join(_AC_DIR, 'include')
 
-_PREPOST_HEADER = os.path.join(_DEEPVQE_DIR, 'deepvqe_prepost.h')
+_PREPOST_HEADER = os.path.join(_DEEPVQE_DIR, 'deepvqe_process.h')
 
 _SOURCES = tuple(os.path.join(_DEEPVQE_DIR, name) for name in (
-    'deepvqe_prepost.c', 'deepvqe_process.c', 'deepvqe_grid.c', 'deepvqe_model_io.c'))
+    'deepvqe_process.c', 'deepvqe_grid.c'))
 
 
 def _library_headers():
@@ -132,7 +132,7 @@ _DRIVER = r'''
 #include <string.h>
 
 #include "audio_stft.h"
-#include "deepvqe_prepost.h"
+#include "deepvqe_process.h"
 #include "deepvqe_lifecycle_driver.h"
 
 #define CHECK(x) do { if (!(x)) { \
@@ -353,7 +353,7 @@ static HopSpectra specs[HOPS];
 static HopOut outs_a[HOPS], outs_b[HOPS];
 
 /* Test framing from audiolib: sqrt-Hann, center 0, hop = n_fft / 2, unnormalised spectra. Synthesis is AC_OLA_ENV_NORM
- * on purpose (hop 0 emits nothing; the checks below expect it); the contract (deepvqe_prepost.h) is AC_OLA_ACCUMULATE. */
+ * on purpose (hop 0 emits nothing; the checks below expect it); the contract (deepvqe_process.h) is AC_OLA_ACCUMULATE. */
 static void framing_config(AcStftConfig *sc) {
     ac_stft_config_default(sc, N_FFT);
     sc->ola = AC_OLA_ENV_NORM;
@@ -378,7 +378,7 @@ static AcIstft *make_synthesis(void) {
 /* center=False rolling analysis: one frame per hop over the last N_FFT
  * samples. Deliberately expression-for-expression the same as
  * audio_stft.c's rolling analysis, so this reference is independent of
- * deepvqe_prepost.c yet bit-comparable with it. */
+ * the pre/post class yet bit-comparable with it. */
 static void ref_roll(FftHandle *fft, float *history, const float *hop_in,
                      float *out_re, float *out_im) {
     static float seg[N_FFT_MAX];
@@ -2408,7 +2408,7 @@ def test_frame_fail_on_a_board_moves_the_generation_only(request, build, grid):
 
 def test_inherit_path_is_gone():
     for path in (_PREPOST_HEADER,
-                 os.path.join(_DEEPVQE_DIR, 'deepvqe_prepost.c')):
+                 os.path.join(_DEEPVQE_DIR, 'deepvqe_process.c')):
         with open(path, encoding='utf-8') as stream:
             assert 'inherit' not in stream.read().replace('inherited', ''), path
 

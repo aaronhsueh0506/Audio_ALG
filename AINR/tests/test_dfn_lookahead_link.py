@@ -29,7 +29,7 @@ import dfn_pairs
 DFN2 = 'DeepFilterNet2'
 DFN3 = 'DeepFilterNet3'
 
-_KINDS = ('grid', 'process', 'model_io', 'prepost')
+_KINDS = ('grid', 'process')
 _GC_LINK = '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections'
 
 
@@ -38,7 +38,7 @@ _GC_LINK = '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections
 # ---------------------------------------------------------------------------
 
 _DFN2_MAIN = r'''
-#include "dfn2_prepost.h"
+#include "dfn2_process.h"
 
 /* Both models from the same objects: the grid's mask_only picks one at run time. */
 static int one_model(int mask_only) {
@@ -71,7 +71,7 @@ int main(void) { return one_model(0) || one_model(1); }
 
 @pytest.fixture(scope='module')
 def dfn2_objects(tmp_path_factory):
-    """The three DFN2 units and the main above, compiled once with sections split so a
+    """The two DFN2 units and the main above, compiled once with sections split so a
     garbage-collecting link is exercised. No flag reaches the units: the model and the lookahead
     pair are run-time grid fields."""
     reason = dfn_pairs.require_toolchain()
@@ -112,12 +112,13 @@ def test_no_dfn2_unit_carries_a_variant_or_pair_symbol(dfn2_objects):
     """``nm``: no unit defines or wants a ``dfn2_variant_*`` symbol and no symbol names the
     lookahead pair -- the model and the pair are run-time grid fields."""
     work, built = dfn2_objects
-    defines = {'grid': 'dfn2_grid_make', 'process': 'dfn2_compute_features', 'model_io': 'dfn2_model_io_init',
-               'prepost': 'dfn2_prepost_get_mem_size'}
+    defines = {'grid': ('dfn2_grid_make',),
+               'process': ('dfn2_compute_features', 'dfn2_model_io_init', 'dfn2_prepost_get_mem_size')}
     for kind in _KINDS:
         listing = subprocess.run(['nm', str(built[kind])], capture_output=True, text=True,
                                  check=True).stdout
-        assert defines[kind] in listing, (kind, listing)   # the listing is the unit's own
+        for name in defines[kind]:
+            assert name in listing, (kind, name, listing)   # the listing is the unit's own
         assert 'dfn2_variant_' not in listing, kind
         assert 'lookahead_mask' not in listing, kind
 
@@ -234,7 +235,7 @@ _GUARD_DRIVER = r'''
 #include <stdlib.h>
 #include <string.h>
 
-#include "dfn2_prepost.h"
+#include "dfn2_process.h"
 #include "tests/dfn2_lifecycle_driver.h"
 
 #define SR 16000

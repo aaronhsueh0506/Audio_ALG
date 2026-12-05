@@ -1,8 +1,10 @@
-/* DeepFilterNet2 grid (contract: dfn2_grid.h): the spec to grid derivation, its validation and the status texts. */
+/* DeepFilterNet2 grid (contract: dfn2_grid.h): the spec to grid derivation, its validation and the status texts, and
+ * the graph contract: descriptor and state registration. */
 
 #include "dfn2_grid.h"
 
 #include "audio_stft.h"            /* ac_stft_get_mem_size(): the n_fft rule is audiolib's */
+#include "utility/mem_align.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -154,4 +156,52 @@ const char *dfn2_grid_status_text(int status) {
     case DFN2_GRID_ERR_INCONSISTENT:    return "derived grid fields do not match the given ones";
     default:                            return "unknown status";
     }
+}
+
+int dfn2_registration_check(int mask_only, const float *h_gru, size_t h_gru_elements,
+                            const float *df_convp_history, size_t df_convp_history_elements) {
+    const int gru_set = h_gru != NULL || h_gru_elements != 0u;
+    const int gru_ok = h_gru != NULL && h_gru_elements != 0u;
+    const int convp_set = df_convp_history != NULL || df_convp_history_elements != 0u;
+    const int convp_ok = df_convp_history != NULL && df_convp_history_elements != 0u;
+    if (MEM_SIZE_INVALID(ck_mul_size(h_gru_elements, sizeof(float))) ||
+        MEM_SIZE_INVALID(ck_mul_size(df_convp_history_elements, sizeof(float))))
+        return -1;
+    if (mask_only) return !convp_set && (!gru_set || gru_ok) ? 0 : -1;
+    return (!gru_set && !convp_set) || (gru_ok && convp_ok) ? 0 : -1;
+}
+
+/* One list of (field, contract value) drives both the default and the validator,
+ * so they cannot diverge. `g` is the grid. */
+#define DFN2_MODEL_IO_DESCRIPTOR_FIELDS(X)             \
+    X(layout_version, dfn2_model_io_layout_version(g)) \
+    X(sample_rate, g->sample_rate)                     \
+    X(fft_size, g->n_fft)                              \
+    X(hop_size, g->hop)                                \
+    X(spectrum_bins, g->n_bins)                        \
+    X(erb_bands, g->n_erb)                             \
+    X(df_bins, g->df_bins)                             \
+    X(df_order, g->df_order)                           \
+    X(mask_lookahead, g->mask_lookahead)               \
+    X(df_lookahead, g->df_lookahead)                   \
+    X(input_frames, g->input_frames)                   \
+    X(state_tensor_count, g->mask_only ? 1 : 2)
+
+int dfn2_model_io_descriptor_default(const DFN2Grid *g, DFN2ModelIoDescriptor *descriptor) {
+    if (!descriptor) return -1;
+    memset(descriptor, 0, sizeof(*descriptor));
+    if (dfn2_grid_validate(g) != DFN2_GRID_OK) return -1;
+#define DFN2_SET_FIELD(field, value) descriptor->field = (value);
+    DFN2_MODEL_IO_DESCRIPTOR_FIELDS(DFN2_SET_FIELD)
+#undef DFN2_SET_FIELD
+    return 0;
+}
+
+int dfn2_model_io_descriptor_validate(const DFN2Grid *g, const DFN2ModelIoDescriptor *descriptor) {
+    if (!descriptor || dfn2_grid_validate(g) != DFN2_GRID_OK) return -1;
+#define DFN2_CHECK_FIELD(field, value) \
+    if (descriptor->field != (value)) return -1;
+    DFN2_MODEL_IO_DESCRIPTOR_FIELDS(DFN2_CHECK_FIELD)
+#undef DFN2_CHECK_FIELD
+    return 0;
 }

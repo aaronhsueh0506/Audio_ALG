@@ -50,7 +50,7 @@ _AC_INCLUDE = os.path.join(_AC_DIR, 'include')
 
 _SOURCES = (
     *(os.path.join(_DEEPVQE_DIR, name) for name in (
-        'deepvqe_prepost.c', 'deepvqe_process.c', 'deepvqe_grid.c', 'deepvqe_model_io.c')),
+        'deepvqe_process.c', 'deepvqe_grid.c')),
     os.path.join(_STREAM_DIR, 'deepvqe_stream.c'),
 )
 

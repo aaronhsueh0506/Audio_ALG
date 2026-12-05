@@ -27,9 +27,9 @@ _AC_INCLUDE = os.path.join(_AC_DIR, 'include')
 _TEST_SOURCE = os.path.join(_THIS_DIR, 'test_prepost_chains.c')
 
 _ULCNET_SOURCES = tuple(os.path.join(_ULCNET_DIR, name) for name in (
-    'ulcnet_grid.c', 'ulcnet_model_io.c', 'ulcnet_process.c', 'ulcnet_prepost.c'))
+    'ulcnet_grid.c', 'ulcnet_process.c'))
 _DEEPVQE_SOURCES = tuple(os.path.join(_DEEPVQE_DIR, name) for name in (
-    'deepvqe_grid.c', 'deepvqe_model_io.c', 'deepvqe_process.c', 'deepvqe_prepost.c'))
+    'deepvqe_grid.c', 'deepvqe_process.c'))
 
 _SCALAR = ('-DSIMD_KERNELS_FORCE_SCALAR',)
 _ULCNET = ('-DCHAIN_ULCNET',)

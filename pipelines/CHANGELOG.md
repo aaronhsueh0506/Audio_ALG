@@ -3,6 +3,14 @@
 `Audio_ALG/pipelines`（含它建置的 `AINR`、`AIAEC` C 程式）的重要改動記錄在此，格式依
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。README 只寫現況，改動經過寫在這裡。
 
+## [Unreleased] — 2026-12-05 — Align-ULCNet and DeepVQE-S are two files per model, `*_grid` and `*_process`
+
+`lib/aiaec` and the pipeline archive; the DFN2 and `stream/` side is in `AINR/CHANGELOG.md`.
+
+- **Files.** For Align-ULCNet and DeepVQE-S, `*_grid.{c,h}` hold configuration and contract (the grid, the tensor descriptor, `ULCNET_MODEL_IO_LAYOUT_VERSION` / `DEEPVQE_MODEL_IO_LAYOUT_VERSION`, `ulcnet_registration_check()` / `deepvqe_registration_check()`, and for DeepVQE-S the `DeepVqeStateId` enum with `DEEPVQE_TIME_ORDER` / `DEEPVQE_FREQ_TAPS`). `*_process.{c,h}` hold everything at run time: the model state, the signal math and the per-frame `*_prepost_*` functions. `ulcnet_model_io.{c,h}`, `ulcnet_prepost.{c,h}`, `deepvqe_model_io.{c,h}` and `deepvqe_prepost.{c,h}` no longer exist (an include of one becomes the model's `*_process.h`). DFN3, GTCRN and RNNoise-ERB are unchanged. No function, type or macro is renamed, `ULCNET_PREPOST_CARVE_VERSION` (11), `DEEPVQE_PREPOST_CARVE_VERSION` (10) and the layout versions (18, 19, 4) are unchanged, and the audio output is bit-exact.
+- **Archives.** `libaiaec_prepost.a` keeps its name and holds `ulcnet_grid.o`, `ulcnet_process.o`, `deepvqe_grid.o` and `deepvqe_process.o` (it held `ulcnet_model_io.o`, `ulcnet_prepost.o`, `deepvqe_process.o` and `deepvqe_prepost.o`). `libaudio_pipeline_dfn.a` has four members, `ainr_bridge.o`, `dfn2_stream.o`, `dfn2_grid.o` and `dfn2_process.o` (it had six). `make -C stream print-sources` lists `<model>_grid.c` and `<model>_process.c` instead of the model_io and prepost sources; an SDK makefile replaces those sources.
+- **Export metadata.** In a fresh export the Align-ULCNet `c_model_io_state` string is `lib/aiaec/ulcnet/ulcnet_process.c` and the DeepVQE-S source entry is `lib/aiaec/deepvqe_s/deepvqe_process.c/.h`. Graphs exported earlier keep the old strings; nothing reads them at run time.
+
 ## [Unreleased] — 2026-12-05 — Same entry set, descriptor and fill shape in the AI model streams, products and front end
 
 ABI change for `stream/aiaec/aiaec.h` (which also declares the front end), `stream/aiaec/{deepvqe_s,ulcnet}/*_stream.h`, `lib/aiaec` and `pipelines/dfn`; the `stream/ainr` and `lib/ainr` side is in `AINR/CHANGELOG.md`. Rebuild every caller.
