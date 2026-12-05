@@ -84,8 +84,9 @@ test-link: lib
 test-models: test-link
 	"$(OBJ_DIR)/test_ai_audio"
 
-# Every function the two customer headers declare (a declaration starts in column 0).
-CUSTOMER_FUNCS := $(shell sed -nE 's/^[A-Za-z][A-Za-z0-9_ *]*[ *]((ainr|aiaec)_[a-z0-9_]+)[()].*/\1/p' ainr/ainr.h aiaec/aiaec.h)
+# Every function the two customer headers declare (a declaration starts in column 0; the header-only static inline
+# loader is no export). aiaec_front_* live in libaiaec_front.a, whose own audit checks them (aiaec/front/Makefile).
+CUSTOMER_FUNCS := $(filter-out aiaec_front_%,$(shell sed -nE '/^static /d; s/^[A-Za-z][A-Za-z0-9_ *]*[ *]((ainr|aiaec)_[a-z0-9_]+)[()].*/\1/p' ainr/ainr.h aiaec/aiaec.h))
 
 # The members are exactly the parts' sources; every customer function is exported; no debug checker, no stdio.
 audit-symbols: lib

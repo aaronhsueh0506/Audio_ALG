@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "aiaec_front.h"
+#include "aiaec.h"
 #include "stream_test.h"
 
 enum { N = 256 };

@@ -12,7 +12,7 @@ TOOLCHAIN_CHECK ?= 1
 include $(STREAM_ROOT)/common/stream.mk
 
 .PHONY: test test-front-events test-front-scene test-front-block test-front-block-48k test-front-oneshot \
-	test-front-refusal audit-libaiaec-no-aec part-libs _aec_lib
+	test-front-refusal audit-libaiaec-no-aec audit-front-exports part-libs _aec_lib
 
 # The AEC archive, built for the same target and flags (COMMON_DIR / COMMON_LIB reach its sub-make).
 AEC_FWD = BACKEND=$(BACKEND) SIMD=$(SIMD) PROFILE=$(PROFILE) WERROR=$(WERROR) CC='$(CC)' CXX='$(CXX)' \
@@ -82,4 +82,17 @@ audit-libaiaec-no-aec: $(LIB) _aec_lib
 	test -z "$$bad" || { echo "FAIL: $$lib has aec_* symbols: $$bad" >&2; exit 1; }; \
 	echo "audit-libaiaec-no-aec: PASS ($$lib; control: libaiaec_front.a overlaps the AEC archive on $$(echo "$$front_hits" | wc -l | tr -d ' ') symbols)"
 
-test: test-front-events test-front-scene test-front-block test-front-block-48k test-front-oneshot test-front-refusal audit-libaiaec-no-aec
+# Every aiaec_front_* function aiaec.h declares is exported by libaiaec_front.a. The same lookup against libaiaec.a, which
+# has none of them, must miss: otherwise the check could not fail.
+FRONT_FUNCS := $(shell sed -nE '/^static /d; s/^[A-Za-z][A-Za-z0-9_ *]*[ *](aiaec_front_[a-z0-9_]+)[()].*/\1/p' ../aiaec.h)
+audit-front-exports: $(LIB) part-libs
+	@set -e; \
+	test -n "$(FRONT_FUNCS)" || { echo "FAIL: no aiaec_front_* declaration found in aiaec.h" >&2; exit 1; }; \
+	for sym in $(FRONT_FUNCS); do \
+	  nm "$(LIB)" 2>/dev/null | grep -Eq " T _?$$sym$$" || { echo "FAIL: $$sym not exported by $(LIB)" >&2; exit 1; }; \
+	done; \
+	first="$(firstword $(FRONT_FUNCS))"; \
+	if nm "$(AIAEC_LIB)" 2>/dev/null | grep -Eq " T _?$$first$$"; then echo "FAIL: control: $(AIAEC_LIB) exports $$first; the lookup cannot fail" >&2; exit 1; fi; \
+	echo "audit-front-exports: PASS ($(words $(FRONT_FUNCS)) functions of aiaec.h exported by libaiaec_front.a; control: libaiaec.a has none)"
+
+test: test-front-events test-front-scene test-front-block test-front-block-48k test-front-oneshot test-front-refusal audit-libaiaec-no-aec audit-front-exports

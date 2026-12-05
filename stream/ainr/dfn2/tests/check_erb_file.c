@@ -10,7 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "../../ainr_erb_file.h"
+#include "../../ainr.h"
 #include "dfn2_stream.h"
 #include "erb_fixture.h"
 #include "stream_test.h"

@@ -1,12 +1,13 @@
 #!/bin/sh
-# Customer header set (docs/maintenance/models.md, "Customer header set"). The run-contract block of ainr.h and aiaec.h
-# (`#ifndef STREAM_COMMON_RUN_H` to its `#endif`, one per header) equals stream_run.h's, and no header of the set names a
-# model or a model-internal term. Each customer header compiles on its own with its product's root (a release ships no
-# stream_run.h; audiolib roots only for ainr_bridge.h), as C99 -Wpedantic -Werror and as C++11, and the two product
-# headers compile in one unit either way round (the shared guard). The whole set with stream_check.h is one C99 unit and
-# the same unit as C++11: every ainr_ / aiaec_ / stream_ function it declares is referenced, and the C++ object
-# references the same external symbols as the C object, none mangled (header-only static functions have no linkage to
-# keep). A positive control each proves the block compare, the name guard and the mangling scan would fire.
+# Customer header set (docs/maintenance/models.md, "Customer header set"): ainr.h, ainr_bridge.h and aiaec.h, plus the
+# debug extra stream_check.h. The run-contract block of ainr.h and aiaec.h (`#ifndef STREAM_COMMON_RUN_H` to its `#endif`,
+# one per header) equals stream_run.h's, and no header of the set names a model or a model-internal term. Each customer
+# header compiles on its own with its product's root (a release ships no stream_run.h; audiolib roots only for
+# ainr_bridge.h), as C99 -Wpedantic -Werror and as C++11, and the two product headers compile in one unit either way
+# round (the shared guard). The whole set with stream_check.h is one C99 unit and the same unit as C++11: every ainr_ /
+# aiaec_ / stream_ function it declares is referenced, and the C++ object references the same external symbols as the C
+# object, none mangled (header-only static functions have no linkage to keep). A positive control each proves the block
+# compare, the name guard and the mangling scan would fire.
 # Usage: check_public_headers.sh CC CXX COMMON_DIR BUILD_DIR   (run from stream/common)
 set -eu
 CC=$1; CXX=$2; COMMON_DIR=$3; OUT=$4
@@ -41,8 +42,7 @@ if cmp -s "$OUT/run_block.ref" "$OUT/run_block.h"; then
 # "DF" alone is matched case-sensitively and word-bounded, so hex digits and other words stay legal.
 DF_RE='(^|[^[:alnum:]_])DF([^[:alnum:]_]|$)'
 MODEL_RE='(^|[^[:alpha:]])(dfn|deep[ _-]?filter[[:alpha:]]*|deepvqe|ulcnet|gtcrn|rnnoise|cruse|cagcrn|gru|ccm)([^[:alpha:]]|$)'
-CUSTOMER_HEADERS="stream_run.h stream_check.h ../ainr/ainr.h ../aiaec/aiaec.h ../ainr/bridge/ainr_bridge.h
-../aiaec/front/aiaec_front.h ../ainr/ainr_erb_file.h"
+CUSTOMER_HEADERS="stream_run.h stream_check.h ../ainr/ainr.h ../aiaec/aiaec.h ../ainr/bridge/ainr_bridge.h"
 for h in $CUSTOMER_HEADERS; do
     [ -f "$h" ] || { echo "check-public-headers: $h: customer header not found" >&2; exit 1; }
     if hits=$(grep -nEi "$MODEL_RE" "$h" || grep -nE "$DF_RE" "$h"); then
@@ -75,23 +75,19 @@ alone() {
     "$CXX" -x c++ -std=c++11 -Wall -Wextra -Wpedantic -Werror $roots -fsyntax-only "$OUT/alone.c"
 }
 alone "-I../aiaec" aiaec.h
-alone "-I../aiaec/front -I../aiaec" aiaec_front.h
 alone "-I../ainr" ainr.h
-alone "-I../ainr" ainr_erb_file.h
 alone "-I../ainr/bridge -I$COMMON_DIR -I$COMMON_DIR/include" ainr_bridge.h
 # Both products in one unit, either order, product roots only: the shared guard.
 alone "-I../ainr -I../aiaec" ainr.h aiaec.h
 alone "-I../ainr -I../aiaec" aiaec.h ainr.h
 
 # The whole set, stream_check.h included (it includes stream_run.h: the stream/common root).
-ROOTS="-I../ainr -I../ainr/bridge -I../aiaec -I../aiaec/front -I. -I$COMMON_DIR -I$COMMON_DIR/include"
+ROOTS="-I../ainr -I../ainr/bridge -I../aiaec -I. -I$COMMON_DIR -I$COMMON_DIR/include"
 HDR="$OUT/public_headers_probe.h"
 cat > "$HDR" <<'EOF'
 #include "ainr.h"
 #include "ainr_bridge.h"
-#include "ainr_erb_file.h"
 #include "aiaec.h"
-#include "aiaec_front.h"
 #include "stream_check.h"
 EOF
 

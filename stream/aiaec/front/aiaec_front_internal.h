@@ -3,7 +3,7 @@
 #ifndef AIAEC_FRONT_INTERNAL_H
 #define AIAEC_FRONT_INTERNAL_H
 
-#include "aiaec_front.h"
+#include "aiaec.h"
 
 #ifdef __cplusplus
 extern "C" {

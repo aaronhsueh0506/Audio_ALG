@@ -41,11 +41,11 @@ cc app.c -Istream/aiaec -Istream/common -I$AUDIOLIB/common \
    "$(make -s -C stream/aiaec/ulcnet COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" print-lib-path)" \
    "$(make -s -C stream/aiaec/deepvqe_s COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" print-lib-path)" \
    "$COMMON_LIB" -lm -o app</code></pre>
-<p><b>獨立 sample</b>（沒有自己的 AEC）另連結前端 <code>libaiaec_front.a</code> 與它依賴的 AEC 函式庫；<code>libaiaec.a</code> 本身不依賴 AEC。前端只服務混合模型：其他 <code>model_id</code> 回 <code>AIAEC_ERR_INPUT_KIND</code>。每個 <code>make</code> 都帶同一組 <code>COMMON_DIR</code>／<code>COMMON_LIB</code>，使 front、<code>libaiaec.a</code>、backend 與 AEC 的 archive 都對齊同一份 audiolib：</p>
+<p><b>獨立 sample</b>（沒有自己的 AEC）另連結前端 <code>libaiaec_front.a</code> 與它依賴的 AEC 函式庫；<code>libaiaec.a</code> 本身不依賴 AEC。前端宣告在 <code>aiaec.h</code>（不另有前端標頭），只服務混合模型：其他 <code>model_id</code> 回 <code>AIAEC_ERR_INPUT_KIND</code>。每個 <code>make</code> 都帶同一組 <code>COMMON_DIR</code>／<code>COMMON_LIB</code>，使 front、<code>libaiaec.a</code>、backend 與 AEC 的 archive 都對齊同一份 audiolib：</p>
 <pre><code>AEC=/path/to/AEC/c_impl
 make -C stream/aiaec/front COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" lib
 make -C $AEC COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" lib
-cc app.c -Istream/aiaec -Istream/aiaec/front -Istream/common -I$AUDIOLIB/common \
+cc app.c -Istream/aiaec -Istream/common -I$AUDIOLIB/common \
    "$(make -s -C stream/aiaec/front COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" print-lib-path)" \
    "$(make -s -C stream/aiaec COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" print-lib-path)" \
    "$(make -s -C stream/aiaec/ulcnet COMMON_DIR=$AUDIOLIB/common COMMON_LIB="$COMMON_LIB" print-lib-path)" \
@@ -203,8 +203,7 @@ in.u.residual_far.event_count = N;</code></pre>
 <h2>參考</h2>
 <ul>
 <li><a href="reference/core.html">頻域整合、模型張量與狀態</a></li>
-<li><a href="../../../../stream/aiaec/aiaec.h">客戶介面標頭 aiaec.h</a></li>
-<li><a href="../../../../stream/aiaec/front/aiaec_front.h">獨立 sample 的線性 AEC 前端 aiaec_front.h</a></li>
+<li><a href="../../../../stream/aiaec/aiaec.h">客戶介面標頭 aiaec.h（含獨立 sample 的線性 AEC 前端 aiaec_front_*）</a></li>
 <li><a href="../../../../stream/aiaec/ulcnet/ulcnet_stream.h">較低階的 PCM SDK 標頭</a></li>
 <li><a href="../../../../AIAEC/Align_ULCNet/README.md">訓練與匯出</a></li>
 <li><a href="../../../../AIAEC/Align_ULCNet/reference/alignment.md">C 與 Python 的對齊事件差異</a></li>

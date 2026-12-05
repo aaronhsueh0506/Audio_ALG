@@ -129,7 +129,7 @@ The file is renamed `fb_<sr>_<n_erb>.bin` (for example `fb_48000_32.bin`; `<sr>`
 one ERB format of the board samples and the pipeline example mains. The board samples build its name as
 `fb_<cfg.sr>_<gi.n_erb>.bin` (`cfg.sr` is the model grid's rate: a bridge sample on a 16 kHz host uses 48000; `gi.n_erb` comes from `ainr_get_graph_info()`, before `ainr_init`), open it under `SAMPLE_TABLE_DIR` (default
 `/mnt/sd/audio_model/tables`) and load it with `ainr_erb_file_load(path, gi.n_bins, gi.n_erb, erb_fwd, erb_inv)` of the header-only
-`stream/ainr/ainr_erb_file.h`: it checks the header against `n_bins` and `n_erb`, requires the file to end after the two matrices,
+`stream/ainr/ainr.h`: it checks the header against `n_bins` and `n_erb`, requires the file to end after the two matrices,
 and transposes the stored inverse to band-major while reading. The pipeline example mains take the same file as `--erb FILE`; without
 it a unit ERB partition runs, which serves the fail-open smoke run only, and the main prints a notice. This repo holds no board run of
 these samples.

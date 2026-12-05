@@ -3,7 +3,7 @@
  *
  *     AinrConfig cfg = { sr, fft, hop_in, AINR_MODEL_ID_FULL };
  *     ainr_get_mem_size(&cfg, &req);  ainr_get_graph_info(&cfg, &gi);
- *     ...load the gi.n_bins x gi.n_erb ERB tables into cfg (ainr_erb_file.h); allocate req.bytes at req.alignment...
+ *     ...ainr_erb_file_load() the gi.n_bins x gi.n_erb ERB tables into cfg; allocate req.bytes at req.alignment...
  *     ainr_init(&cfg, pool, req.bytes, &ctx);
  *     per block: ainr_preprocess(ctx, pcm_in, &work);         // SUBMIT: run the graph on work; BYPASS: no run
  *                ainr_postprocess(ctx, run_status, pcm_out);  // once per successful preprocess
@@ -14,6 +14,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 /* Shared run contract: the same guarded block is in every AI product header. */
 #ifndef STREAM_COMMON_RUN_H
@@ -199,6 +200,38 @@ int ainr_preprocess_freq(AinrFreqCtx *ctx, const float *est_re, const float *est
 
 /* N * n_bins floats per plane; a run status other than 0 gives app near-identity. */
 int ainr_postprocess_freq(AinrFreqCtx *ctx, int run_status, float *out_re, float *out_im);
+
+/* Header-only, for the sample (no library archive reads a file): the ERB tables of one grid (gi.n_bins, gi.n_erb) from
+ * their file: int32 n_bins, int32 n_erb, forward and inverse float32, both bin-major. erb_fwd gets [n_bins][n_erb],
+ * erb_inv [n_erb][n_bins]. 0, or -1 on an open failure, other dimensions or size; init checks the values. */
+static inline int ainr_erb_file_load(const char *path, int n_bins, int n_erb, float *erb_fwd, float *erb_inv)
+{
+    FILE *fp;
+    int32_t hdr[2];
+    float chunk[64];
+    size_t want, done = 0, k;
+    int rc = 0;
+
+    if (!path || !erb_fwd || !erb_inv || n_bins <= 0 || n_erb <= 0) return -1;
+    want = (size_t)n_bins * (size_t)n_erb;
+    fp = fopen(path, "rb");
+    if (!fp) return -1;
+    if (fread(hdr, sizeof(int32_t), 2, fp) != 2 || hdr[0] != (int32_t)n_bins || hdr[1] != (int32_t)n_erb ||
+        fread(erb_fwd, sizeof(float), want, fp) != want)
+        rc = -1;
+    while (rc == 0 && done < want) {   /* the inverse is stored bin-major: transposed a chunk at a time */
+        size_t n = want - done < 64u ? want - done : 64u;
+        if (fread(chunk, sizeof(float), n, fp) != n) { rc = -1; break; }
+        for (k = 0; k < n; ++k) {
+            size_t e = done + k;
+            erb_inv[(e % (size_t)n_erb) * (size_t)n_bins + e / (size_t)n_erb] = chunk[k];
+        }
+        done += n;
+    }
+    if (rc == 0 && (fgetc(fp) != EOF || ferror(fp))) rc = -1;
+    fclose(fp);
+    return rc;
+}
 
 #ifdef __cplusplus
 }

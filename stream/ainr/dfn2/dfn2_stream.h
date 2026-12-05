@@ -38,7 +38,7 @@ typedef struct DFN2StreamConfig {
      * nothing) and the pool holds no HPF, FFT, STFT / ISTFT or PCM scratch; hpf_enable must be 0. 0: both entry families. */
     int      freq_only;
     /* Required by init (get_mem_size ignores them), borrowed for the stream's life: erb_fwd bin-major [n_bins][n_erb],
-     * erb_inv band-major [n_erb][n_bins], as ainr_erb_file.h loads them. */
+     * erb_inv band-major [n_erb][n_bins], as ainr_erb_file_load() loads them. */
     const float *erb_fwd;
     const float *erb_inv;
 } DFN2StreamConfig;

@@ -8,7 +8,6 @@
 #include <string.h>
 
 #include "aiaec.h"
-#include "aiaec_front.h"
 #include "stream_test.h"
 
 typedef struct FrontPair {

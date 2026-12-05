@@ -14,7 +14,7 @@
 
 #include "aec.h"
 #include "example_cli.h"
-#include "ainr_erb_file.h"
+#include "ainr.h"
 #include "dfn2_grid.h"
 #include "dfn2_grids.h"
 #include "dfn_unit_partition.h"

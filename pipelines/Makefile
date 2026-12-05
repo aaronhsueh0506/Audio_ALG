@@ -96,12 +96,12 @@ STREAM_DFN2_DIR = ../stream/ainr/dfn2
 STREAM_COMMON_DIR = ../stream/common
 # The sample-rate bridge (stream/ainr/bridge) that dfn/dfn_hop.h uses.
 STREAM_BRIDGE_DIR = ../stream/ainr/bridge
-# dfn2_grids.h, ainr.h and ainr_erb_file.h, which dfn/dfn_example_args.h includes.
+# dfn2_grids.h and ainr.h, which dfn/dfn_example_args.h includes.
 STREAM_AINR_DIR = ../stream/ainr
 # Include paths of every TU that includes dfn/dfn_hop.h or dfn/dfn_hop_pool.h.
 DFN_HOP_INC = -I$(STREAM_DFN2_DIR) -I$(STREAM_BRIDGE_DIR) -I$(STREAM_COMMON_DIR) -I$(STREAM_AINR_DIR)
 # The headers dfn/dfn_example_args.h includes from stream/ainr.
-DFN_EXAMPLE_AINR_HDRS = $(STREAM_AINR_DIR)/dfn2_grids.h $(STREAM_AINR_DIR)/ainr_erb_file.h $(STREAM_AINR_DIR)/ainr.h
+DFN_EXAMPLE_AINR_HDRS = $(STREAM_AINR_DIR)/dfn2_grids.h $(STREAM_AINR_DIR)/ainr.h
 
 # DeepFilterNet2 lookahead pair the test programs run: mask 0..2, deep filter 0..4 (the shipped
 # deep filter has 5 taps), plain decimals. The hop glue, the bridge and the example mains hold

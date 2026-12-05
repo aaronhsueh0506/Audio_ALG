@@ -105,7 +105,7 @@ extern "C" {
 
 /* AiaecConfig.model_id; no default (0 is AIAEC_ERR_MODEL_ID). */
 #define AIAEC_MODEL_ID_E2E    1    /* mic and far (AIAEC_INPUT_MIC_FAR) */
-#define AIAEC_MODEL_ID_HYBRID 10   /* a linear AEC's residual and far (AIAEC_INPUT_RESIDUAL_FAR, aiaec_front.h) */
+#define AIAEC_MODEL_ID_HYBRID 10   /* a linear AEC's residual and far (AIAEC_INPUT_RESIDUAL_FAR; aiaec_front_*) */
 
 typedef struct AiaecConfig {
     int sr;        /* Hz */
@@ -154,7 +154,7 @@ typedef struct AiaecGraphInfo {
 } AiaecGraphInfo;
 
 /* samples = hop_in per channel. RESIDUAL_FAR: the linear AEC's full-scale float error (not via int16), the raw far and
- * N events, oldest first; aiaec_front.h fills it. */
+ * N events, oldest first; aiaec_front_preprocess() fills it. */
 typedef struct AiaecInput {
     AiaecInputKind kind;
     int            samples;
@@ -198,6 +198,36 @@ int aiaec_preprocess(AiaecCtx *ctx, const AiaecInput *input, StreamWork *work);
 /* hop_in samples out. A failed run or a non-finite head gives a zero spectrum (MIC_FAR) or the residual spectrum.
  * AIAEC_ERR_SEQUENCE with no open block writes nothing. */
 int aiaec_postprocess(AiaecCtx *ctx, int run_status, int16_t *pcm_out);
+
+/* ---- Linear AEC front end of AIAEC_MODEL_ID_HYBRID, in libaiaec_front.a, which links the AEC library ----
+ * A caller of the end-to-end model links neither. cfg as for aiaec_init(); per block aiaec_front_preprocess() takes the
+ * place of aiaec_preprocess() and aiaec_postprocess() closes the block. */
+
+#define AIAEC_FRONT_ALIGNMENT 16u
+
+enum {
+    AIAEC_FRONT_ERR_AEC = -202   /* the AEC library refused the config or a hop */
+};
+
+typedef struct AiaecFront AiaecFront;
+
+/* AIAEC_OK fills req; a refusal leaves it untouched: NULL, MODEL_ID, INPUT_KIND (a model without residual input),
+ * GRID, IN_HOP, or AIAEC_FRONT_ERR_AEC (the AEC refused). */
+int aiaec_front_get_mem_size(const AiaecConfig *cfg, StreamMemReq *req);
+
+/* Pool: AIAEC_FRONT_ALIGNMENT-aligned, >= req.bytes. Refuses as get_mem_size, then AIAEC_ERR_POOL; *out NULL. */
+int aiaec_front_init(const AiaecConfig *cfg, void *pool, size_t pool_bytes, AiaecFront **out);
+
+/* hop_in int16 samples each, ctx from the same cfg: the linear AEC, then aiaec_preprocess() and its returns. A
+ * refusal zeroes work; NULL or ctx-check refusals touch neither the AEC nor ctx. AIAEC_FRONT_ERR_AEC resets the AEC.
+ * A non-finite residual is refused after the AEC ran: reset the front and ctx. */
+int aiaec_front_preprocess(AiaecFront *f, AiaecCtx *ctx, const int16_t *mic, const int16_t *far, StreamWork *work);
+
+/* The AEC back to its initial state; ctx untouched. */
+void aiaec_front_reset(AiaecFront *f);
+
+/* As aiaec_status_text(), plus AIAEC_FRONT_ERR_*. Never NULL. */
+const char *aiaec_front_status_text(int code);
 
 /* ---- _freq family: each entry as its PCM namesake, spectrum in and out ----
  * The caller owns STFT / ISTFT. Spectra at the AcStft defaults (PCM / 32768, sqrt-Hann, unnormalised rfft),

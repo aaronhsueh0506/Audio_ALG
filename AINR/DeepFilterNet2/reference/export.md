@@ -18,7 +18,7 @@ python3 inference.py calib --model output/dfn2_best.pth \
 
 The library (the config's `erb_fwd` / `erb_inv`, `dfn2_set_erb_matrices`, `dfn2_prepost_set_erb_matrices`) takes pointers to the
 two matrices and reads no file: forward bin-major, inverse band-major. The producer is the headered `erb_matrix.bin` of
-`export_erb_matrix.py --output-dir DIR --format bin`, renamed `fb_<sr>_<n_erb>.bin`; the board samples (`ainr_erb_file.h`) and the
+`export_erb_matrix.py --output-dir DIR --format bin`, renamed `fb_<sr>_<n_erb>.bin`; the board samples (`ainr_erb_file_load()` of `ainr.h`) and the
 pipeline example mains (`--erb <fb_*.bin>`) read that one file (see "The ERB matrices" under
 [Choosing the grid](grid.md#choosing-the-grid)); the other `--output-dir` formats are for toolchain validation.
 
