@@ -68,7 +68,6 @@ _DRIVER = r'''
 #include "audio_stft.h"
 #include "ulcnet_lifecycle_driver.h"
 #include "ulcnet_process.h"
-#include "ulcnet_process.h"
 
 #define CHECK(x) do { if (!(x)) { \
     fprintf(stderr, "CHECK failed at line %d: %s\n", __LINE__, #x); \

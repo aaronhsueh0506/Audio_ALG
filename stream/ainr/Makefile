@@ -28,7 +28,7 @@ dfn2-lib:
 
 $(eval $(call SUB_LIB,DFN2_LIB,dfn2,FWD))
 
-# The test fixtures and the headers the suites include (ERB file reader, graph rows).
+# The test fixtures and the headers the suites include (filterbank loader of ainr.h, graph rows).
 TEST_DEPS += dfn2-lib $(wildcard tests/*.h) dfn2/tests/erb_fixture.h ainr.h graph_io_dfn2.h \
 	$(STREAM_COMMON)/graph_io.h $(STREAM_COMMON)/stream_check.h $(STREAM_COMMON)/tests/stream_test_work.h
 

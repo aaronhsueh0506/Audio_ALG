@@ -19,7 +19,6 @@
 #include "utility/mem_align.h"
 #include "utility/simd_kernels.h"
 #include "../lib/ainr/dfn2/dfn2_process.h"
-#include "../lib/ainr/dfn2/dfn2_process.h"
 #include "../lib/ainr/gtcrn/gtcrn_process.h"
 #include "ainr_test_hop.h"
 #include "dfn2_test_grid.h"

@@ -285,36 +285,35 @@ class _Builds:
         self._exes = {}
         self._counter = itertools.count(1)
 
-    def _compile(self, label, source, flags, simd, units):
+    def _compile(self, label, source, flags, simd):
         stem = '%s_%d' % (label, next(self._counter))
         path = self.work / (stem + '.c')
         path.write_text(source, encoding='utf-8')
         exe = self.work / stem
         done = _cc([*dfn_pairs.house_cflags(simd), *flags, '-I', str(DFN2_C_DIR),
                     str(path),
-                    *[str(dfn_pairs.source_path(FAMILY, u)) for u in units],
+                    *[str(dfn_pairs.source_path(FAMILY, u)) for u in ('grid', 'process')],
                     dfn_pairs.audio_common_lib(simd), '-lm', '-o', str(exe)])
         assert done.returncode == 0, done.stderr
         return exe
 
-    def program(self, label, source, flags=(), simd=1,
-                units=('grid', 'process')):
-        key = (label, tuple(flags), simd, tuple(units))
+    def program(self, label, source, flags=(), simd=1):
+        key = (label, tuple(flags), simd)
         if key not in self._exes:
-            self._exes[key] = self._compile(label, source, flags, simd, units)
+            self._exes[key] = self._compile(label, source, flags, simd)
         return self._exes[key]
 
     def programs(self, specs):
-        """Compile several (label, source, flags, simd, units) at once."""
+        """Compile several (label, source, flags, simd) at once."""
         for simd in SIMD_MODES:     # resolved (and built) before the threads start
             dfn_pairs.house_cflags(simd)
             dfn_pairs.audio_common_lib(simd)
         todo = [s for s in specs
-                if (s[0], tuple(s[2]), s[3], tuple(s[4])) not in self._exes]
+                if (s[0], tuple(s[2]), s[3]) not in self._exes]
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
             for spec, exe in zip(todo, pool.map(lambda s: self._compile(*s), todo)):
-                self._exes[(spec[0], tuple(spec[2]), spec[3], tuple(spec[4]))] = exe
-        return [self._exes[(s[0], tuple(s[2]), s[3], tuple(s[4]))] for s in specs]
+                self._exes[(spec[0], tuple(spec[2]), spec[3])] = exe
+        return [self._exes[(s[0], tuple(s[2]), s[3])] for s in specs]
 
 
 @pytest.fixture(scope='module')
@@ -331,7 +330,7 @@ _VARIANTS = {
 
 @pytest.fixture(scope='module')
 def probes(builds):
-    specs = [('probe_' + name, _probe_source(), flags, 1, ('grid', 'process'))
+    specs = [('probe_' + name, _probe_source(), flags, 1)
              for name, flags in _VARIANTS.items()]
     return dict(zip(_VARIANTS, map(_Probe, builds.programs(specs))))
 
@@ -642,7 +641,7 @@ def ubsan_probe(builds):
     why = _ubsan_unusable(builds.work)
     if why:
         pytest.skip('UBSan unusable on this host: ' + why)
-    return _Probe(builds.program('probe_ubsan', _probe_source(), _UBSAN, 1, ('grid', 'process')))
+    return _Probe(builds.program('probe_ubsan', _probe_source(), _UBSAN, 1))
 
 
 def test_the_extremes_of_make_and_validate_run_clean_under_ubsan(ubsan_probe, probes, dfn_py):
@@ -1286,8 +1285,7 @@ def test_the_wrapper_refuses_a_grid_the_library_refuses(grid_lib):
 @pytest.fixture(scope='module', params=SIMD_MODES, ids=['simd%d' % s for s in SIMD_MODES])
 def stream_driver(request, builds):
     simd = request.param
-    return builds.program('stream', _STREAM_DRIVER, simd=simd,
-                          units=('grid', 'process'))
+    return builds.program('stream', _STREAM_DRIVER, simd=simd)
 
 
 @pytest.fixture(scope='module', params=list(GRIDS))
@@ -1370,7 +1368,7 @@ def test_c_host_stream_reproduces_the_offline_model(stream_driver, stream_case, 
 
 
 def test_the_stream_driver_refuses_a_grid_the_library_refuses(builds, stream_case):
-    exe = builds.program('stream', _STREAM_DRIVER, simd=1, units=('grid', 'process'))
+    exe = builds.program('stream', _STREAM_DRIVER, simd=1)
     tail = _spec_tail(dfn_pairs.dfn2_grid_config(16000, 256, 24, 96))
     done = subprocess.run([str(exe), str(stream_case['source']),
                            str(stream_case['work'] / 'unused.bin'), '0', '16000', '960',

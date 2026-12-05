@@ -713,7 +713,7 @@ def test_pool_bytes_follow_the_grid_and_the_model(pools):
 
 
 class _PoolMirror:
-    """An independent Python mirror of the pool of the pre/post unit (dfn2_prepost_get_mem_size):
+    """An independent Python mirror of the pool of the pre/post class (dfn2_prepost_get_mem_size):
     the byte count, derived from the layout rules alone -- the field
     lists of the four header structs under the platform's alignment rules, every array carved at
     a 16-byte offset -- as a

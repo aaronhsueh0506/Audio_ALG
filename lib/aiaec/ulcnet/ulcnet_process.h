@@ -1,5 +1,5 @@
 /* Align-ULCNet signal math on spectra: the compression exponent and signed power every compressed-domain tensor uses,
- * the feature front end of one frame and the mask back end. */
+ * the feature front end of one frame and the mask back end; then the pre/post class over them. */
 
 #ifndef ULCNET_PROCESS_H
 #define ULCNET_PROCESS_H

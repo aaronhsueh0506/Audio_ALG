@@ -1,4 +1,5 @@
-/* DeepFilterNet2 signal path outside the network, on spectra (C twin of model.py).
+/* DeepFilterNet2 run time on spectra: the signal path outside the network (C twin of model.py), then the model I/O
+ * windows and the per-frame functions.
  * Framing contract: the library holds no window, FFT or STFT object; the application frames with audiolib
  * (AcStft / AcIstft) as trained: sqrt-Hann (audiolib's default window), center 0, hop = n_fft / 2, plain
  * overlap-add (AC_OLA_ACCUMULATE), spec_scale = dfn2_stft_scale(n_fft) (1/sqrt(n_fft)), ispec_scale =

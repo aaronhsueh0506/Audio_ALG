@@ -16,7 +16,7 @@ TEST_DEPS += $(wildcard tests/*.h) ../ainr.h
 .PHONY: test test-check-erb-file verify-vs-oracle test-lifecycle test-freq-only test-freq-entries test-pool-size \
 	test-packet-equiv test-lookahead-blocks test-erb-partition check-header-cxx
 
-# The ERB file reader (../ainr.h) against dfn2_stream_init.
+# The filterbank loader of ../ainr.h against dfn2_stream_init.
 test-check-erb-file: tests/check_erb_file.c $(TEST_DEPS) | _cfg_guard
 	$(call RUN_PER_MODEL,check_erb_file,,,)
 # The stream against an independent re-implementation of its per-hop loop (the oracle); the second run shifts one frame.

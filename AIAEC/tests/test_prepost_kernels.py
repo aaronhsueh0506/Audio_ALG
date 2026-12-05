@@ -24,10 +24,8 @@ _AC_DIR = os.path.abspath(
 _AC_INCLUDE = os.path.join(_AC_DIR, 'include')
 _TEST_SOURCE = os.path.join(_THIS_DIR, 'test_prepost_kernels.c')
 
-_DEEPVQE_SOURCES = tuple(os.path.join(_DEEPVQE_DIR, name) for name in (
-    'deepvqe_grid.c',))
-_ULCNET_SOURCES = tuple(os.path.join(_ULCNET_DIR, name) for name in (
-    'ulcnet_grid.c',))
+_DEEPVQE_SOURCES = (os.path.join(_DEEPVQE_DIR, 'deepvqe_grid.c'),)
+_ULCNET_SOURCES = (os.path.join(_ULCNET_DIR, 'ulcnet_grid.c'),)
 
 _GRID_16K = 'grid=16000,512'
 _GRID_48K = 'grid=48000,1024'

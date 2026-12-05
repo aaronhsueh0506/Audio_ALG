@@ -1,7 +1,8 @@
 /* DeepFilterNet2 grid: the signal grid, model geometry, lookahead pair and normaliser settings one
  * instance runs, as a run-time value. The application builds a DFN2Grid with dfn2_grid_make() and
  * passes it to every object; it must equal the grid the checkpoint was trained and exported for.
- * Which (sample rate, fft size) maps to which geometry and settings is the application's table. */
+ * Which (sample rate, fft size) maps to which geometry and settings is the application's table. The graph
+ * contract follows the grid. */
 
 #ifndef DFN2_GRID_H
 #define DFN2_GRID_H

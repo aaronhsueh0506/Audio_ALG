@@ -1,5 +1,5 @@
 /* DeepVQE-S run-time grid: the sample rate, FFT size, delay depth and frames per call an instance runs, and the checks
- * that make them one grid. */
+ * that make them one grid; then the graph contract. */
 
 #ifndef DEEPVQE_GRID_H
 #define DEEPVQE_GRID_H

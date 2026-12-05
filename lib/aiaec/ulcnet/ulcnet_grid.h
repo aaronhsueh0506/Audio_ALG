@@ -1,5 +1,5 @@
 /* Align-ULCNet run-time grid: the sample rate, FFT size, delay depth and frames per call an instance runs, and the
- * checks that make them one grid. */
+ * checks that make them one grid; then the graph contract. */
 
 #ifndef ULCNET_GRID_H
 #define ULCNET_GRID_H

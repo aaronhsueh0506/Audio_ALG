@@ -1,6 +1,6 @@
 /* DeepFilterNet2 signal path outside the network (contract: dfn2_process.h): the ERB
- * and complex features, mask expansion, the deep filter and the attenuation limit, on spectra.
- * The framing is audiolib's, built by the application. */
+ * and complex features, mask expansion, the deep filter and the attenuation limit, on spectra; then the model I/O
+ * windows and the per-frame functions. The framing is audiolib's, built by the application. */
 
 #include "dfn2_process.h"
 
@@ -42,6 +42,8 @@ static int state_ready(const DFN2State *st) {
     return st && st->grid.n_bins > 0;
 }
 
+/* One region of the pool: `count` elements of `type` into `dest`; a zero count (the mask-only model's
+ * deep-filter heads and identity coefficients) is not carved and leaves `dest` NULL. */
 #define CARVE(dest, count, type)                                                        \
     do {                                                                                \
         void *ptr = NULL;                                                               \
@@ -84,7 +86,6 @@ static int state_layout(DFN2State *st, unsigned char *base, const DFN2Grid *g, s
     *total = ck_align16_size(cursor);
     return MEM_SIZE_INVALID(*total) ? -1 : 0;
 }
-#undef CARVE
 
 size_t dfn2_state_mem_size(const DFN2Grid *grid) {
     size_t total = 0;
@@ -402,14 +403,6 @@ int dfn2_enhance_spectrum_stream(DFN2State *st,
 
 /* ---- Model I/O: the graph's feature windows and the registered recurrent state. */
 
-#define CARVE(dest, count, type)                                                        \
-    do {                                                                                \
-        void *ptr = NULL;                                                               \
-        if ((count) != 0u && ck_carve(base, &cursor, (count), sizeof(type), &ptr) != 0) \
-            return -1;                                                                  \
-        if (base) (dest) = (type *)ptr;                                                 \
-    } while (0)
-
 /* The block's one walk, shared by dfn2_model_io_mem_size() (base==NULL) and dfn2_model_io_init(). */
 static int io_layout(DFN2ModelIoState *state, unsigned char *base, const DFN2Grid *g, size_t *total) {
     size_t cursor = 0;
@@ -420,7 +413,6 @@ static int io_layout(DFN2ModelIoState *state, unsigned char *base, const DFN2Gri
     *total = ck_align16_size(cursor);
     return MEM_SIZE_INVALID(*total) ? -1 : 0;
 }
-#undef CARVE
 
 size_t dfn2_model_io_mem_size(const DFN2Grid *grid) {
     size_t total = 0;
@@ -570,16 +562,6 @@ typedef struct PpBlocks {
     void  *io;           /* DFN2ModelIoState windows */
     size_t io_bytes;
 } PpBlocks;
-
-/* One region of the pool: `count` elements of `type` into `dest`; a zero count (the mask-only model's
- * deep-filter heads and identity coefficients) is not carved and leaves `dest` NULL. */
-#define CARVE(dest, count, type)                                                        \
-    do {                                                                                \
-        void *ptr = NULL;                                                               \
-        if ((count) != 0u && ck_carve(base, &cursor, (count), sizeof(type), &ptr) != 0) \
-            return -1;                                                                  \
-        if (base) (dest) = (type *)ptr;                                                 \
-    } while (0)
 
 /* The layout walk shared by get_mem_size and init so their order agrees: base==NULL sizes
  * it, otherwise it also carves (sub-blocks returned via blocks). */

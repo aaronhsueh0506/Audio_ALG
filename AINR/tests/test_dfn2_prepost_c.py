@@ -2683,7 +2683,7 @@ def _run(driver, case):
 def test_class_matches_the_hand_composed_path(driver):
     """The class vs analysis + dfn2_compute_features + the model-I/O
     transaction + dfn2_enhance_spectrum_stream + synthesis wired up by hand from
-    the two composed TUs, byte-identical over 400 hops -- with the
+    the composed functions, byte-identical over 400 hops -- with the
     attenuation limit both disabled and at -20 dB. Also pins the model
     lookahead (MASK + DF hops): `written` is 0 for exactly the first MASK + DF hops and
     DFN2_HOP_LEN after, and the reported output frame index is unavailable

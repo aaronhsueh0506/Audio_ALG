@@ -435,7 +435,7 @@ def test_dfn2_process_depends_only_on_the_grid_among_the_dfn2_units(tmp_path):
         subprocess.run(
             [cc, '-c', '-O2', '-std=c11', '-ffp-contract=off', '-fno-math-errno',
              '-I', str(DFN2_C_DIR), '-I', str(AC / 'include'), '-I', str(AC),
-             str(DFN2_C_DIR / ('dfn2_%s.c' % unit)), '-o', str(obj)],
+             str(dfn_pairs.source_path('DeepFilterNet2', unit)), '-o', str(obj)],
             check=True, capture_output=True)
         out = subprocess.run(['nm', flag, str(obj)], check=True, capture_output=True, text=True).stdout
         return {line.split()[-1].lstrip('_') for line in out.splitlines() if line.strip()}
