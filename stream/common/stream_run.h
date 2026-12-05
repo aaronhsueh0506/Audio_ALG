@@ -1,5 +1,4 @@
-/* Run contract of the AI products. Library-internal: ainr.h and aiaec.h carry the guarded block below verbatim, pinned
- * by `make -C stream/common check-public-headers`. Edit here, then paste the block into both. */
+/* Run contract of the AI products; ainr.h and aiaec.h carry the block below verbatim (check-public-headers). */
 
 #ifndef STREAM_COMMON_RUN_H
 #define STREAM_COMMON_RUN_H
@@ -11,27 +10,26 @@
 extern "C" {
 #endif
 
-#define STREAM_WORK_MAX_INPUTS  5   /* largest signal count of a graph */
-#define STREAM_WORK_MAX_OUTPUTS 3   /* largest head count of a graph */
-#define STREAM_MAX_IN_PORTS     18  /* largest port lists of a graph, states included */
+/* Largest counts of any graph: signals and heads of a block, then whole port lists (states included). */
+#define STREAM_WORK_MAX_INPUTS  5
+#define STREAM_WORK_MAX_OUTPUTS 3
+#define STREAM_MAX_IN_PORTS     18
 #define STREAM_MAX_OUT_PORTS    17
 
-/* Pool size and alignment a library needs for one config. */
 typedef struct StreamMemReq {
     uint64_t bytes;
     uint32_t alignment;
 } StreamMemReq;
 
-/* Shape of one graph port in the order [b][c][h][w] (a lower rank has leading axes 1); elements = b * c * h * w.
- * peer: for a state port, the index of the same state at the other end; -1 for a signal or a head. */
+/* One graph port, [b][c][h][w] with leading 1s for a lower rank. peer: a state's index at the other end, else -1. */
 typedef struct StreamPortShape {
     unsigned int b, c, h, w;
     size_t       elements;
     int          peer;
 } StreamPortShape;
 
-/* A graph's ports in order: inputs are signal_in_count signals then the states, outputs head_out_count heads then
- * the states; state k is input signal_in_count + k and output head_out_count + k, with one shape at both ends. */
+/* Inputs: signals, then states; outputs: heads, then states. State k is input signal_in_count + k and output
+ * head_out_count + k, one shape at both ends. */
 typedef struct StreamWiring {
     int             signal_in_count;
     int             head_out_count;
@@ -41,14 +39,14 @@ typedef struct StreamWiring {
     StreamPortShape outputs[STREAM_MAX_OUT_PORTS];
 } StreamWiring;
 
-/* Row-major float32 view in the order [b][c][h][w], w innermost; elements == b * c * h * w. */
+/* Row-major float32 view, [b][c][h][w], w innermost. */
 typedef struct StreamTensorIn {
     const float *data;
     size_t elements;
     unsigned int w, h, c, b;
 } StreamTensorIn;
 
-/* As StreamTensorIn, written by the accelerator; preprocess NaN-fills it, so an unwritten element is non-finite. */
+/* Written by the accelerator. Preprocess NaN-fills it, so an unwritten element is caught as non-finite. */
 typedef struct StreamTensorOut {
     float *data;
     size_t elements;
@@ -56,13 +54,12 @@ typedef struct StreamTensorOut {
 } StreamTensorOut;
 
 typedef enum StreamWorkAction {
-    STREAM_WORK_BYPASS = 0,   /* no accelerator call for this block; postprocess is still called once */
-    STREAM_WORK_SUBMIT = 1    /* run the graph once on inputs[], fill outputs[] */
+    STREAM_WORK_BYPASS = 0,   /* no run; postprocess still follows */
+    STREAM_WORK_SUBMIT = 1    /* run the graph once */
 } StreamWorkAction;
 
-/* One block: inputs[] are the graph's signals in order, outputs[] its heads (the entries past the counts are zero);
- * the graph's state stays in the accelerator. The views are valid until the paired postprocess; do not write the
- * inputs. state_generation: see STREAM_RUN_* (0 on a BYPASS block). */
+/* One block: the graph's signals and heads in port order; the states stay in the accelerator. The views are valid
+ * until the paired postprocess. state_generation is 0 on BYPASS. */
 typedef struct StreamWork {
     StreamWorkAction action;
     StreamTensorIn   inputs[STREAM_WORK_MAX_INPUTS];
@@ -72,9 +69,9 @@ typedef struct StreamWork {
     unsigned int     state_generation;
 } StreamWork;
 
-/* Status of a SUBMIT block, passed to postprocess (ignored on BYPASS): OK = every head written by a completed run;
- * NOT_STARTED = no run started, the accelerator state untouched; any other value = the state may be dirty. Before a
- * run, zero that state (all-zero bytes) when state_generation differs from its value at the last zeroing. */
+/* Run status for postprocess, ignored on BYPASS: OK = every head written; NOT_STARTED = state untouched; else the state
+ * may be dirty. Before a run, zero the accelerator state (all-zero bytes) when state_generation differs from its value
+ * at the last zeroing. */
 enum {
     STREAM_RUN_OK          = 0,
     STREAM_RUN_NOT_STARTED = 0x4E53,

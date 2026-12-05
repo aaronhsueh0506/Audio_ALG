@@ -1,10 +1,6 @@
-/* Sample-rate bridge between a host on an 8 or 16 kHz grid and a model on the 48 kHz / 1024 / hop 512 grid. It holds
- * no model: the caller runs it between "take the model-rate spectra" and "put the enhanced spectrum back"; AEC, RES,
- * BF and comfort noise stay on the host grid. Per host hop the caller runs the model for every frame the hop carries
- * (0, 1 or 2). Delay added to the host's own output: ainr_bridge_added_delay_samples(), L = cfg.lookahead_frames being
- * the frames the caller's model trails its newest input by. The 48 kHz AcStft / AcIstft run at audiolib's default
- * scales (1); a model that expects normalised spectra applies its own scale to the views and the inverse to what it
- * puts back. Static pool of ainr_bridge_get_mem_size(); no heap, no stdio.
+/* Sample-rate bridge from an 8 or 16 kHz host grid to the 48 kHz / 1024 model grid; the model is the caller's. Each
+ * host hop carries 0, 1 or 2 model frames. Spectra at audio scale (1): a model with another scale applies it to the
+ * views and its inverse to out_spec. No heap, no stdio.
  *
  *     ainr_bridge_begin(b, E, P);                          // host spectra in
  *     while (ainr_bridge_model_begin(b, &f) > 0) {         // a 48 kHz frame opens
@@ -29,78 +25,67 @@ extern "C" {
 #define AINR_BRIDGE_MODEL_RATE 48000
 #define AINR_BRIDGE_MODEL_FFT  1024
 #define AINR_BRIDGE_MODEL_BINS 513
-/* Largest accepted lookahead_frames. */
 #define AINR_BRIDGE_MAX_LOOKAHEAD 16
 
-/* Host grid (hop = fft_size / 2). */
 typedef struct AinrBridgeConfig {
-    int sample_rate;         /* Hz; a 48 kHz host calls the model directly */
-    int fft_size;            /* 0 = the rate's default */
-    int lookahead_frames;    /* model frames of delay L, 0..AINR_BRIDGE_MAX_LOOKAHEAD */
+    int sample_rate;         /* Hz; a 48 kHz host needs no bridge */
+    int fft_size;            /* 0 = the rate's default; hop = fft_size / 2 */
+    /* Frames L the model trails its newest input by (its queue_frames), 0..AINR_BRIDGE_MAX_LOOKAHEAD. */
+    int lookahead_frames;
 } AinrBridgeConfig;
 
-/* The pool the bridge needs: filled by ainr_bridge_get_mem_size(), passed back unchanged to ainr_bridge_init(); the
- * fields other than alignment and bytes belong to the library. */
+/* From ainr_bridge_get_mem_size(), back unchanged to ainr_bridge_init(); the caller reads only alignment and bytes. */
 typedef struct AinrBridgeMemReq {
     uint32_t descriptor_version;
     uint32_t layout_version;
     uint32_t reserved0;
-    uint32_t build_flags_hash;    /* the library's check word */
-    uint32_t alignment;           /* 16 */
+    uint32_t build_flags_hash;
+    uint32_t alignment;
     uint32_t reserved1;
     uint64_t bytes;
 } AinrBridgeMemReq;
 
 typedef struct AinrBridge AinrBridge;
 
-/* One open model frame. The views are valid until ainr_bridge_model_end(). */
+/* AINR_BRIDGE_MODEL_BINS bins per view, valid until ainr_bridge_model_end(); out_spec starts zeroed. */
 typedef struct AinrBridgeFrame {
-    const Complex *estimate_spec;   /* AINR_BRIDGE_MODEL_BINS bins from the host's estimate lane */
-    const Complex *apply_spec;      /* the same from the apply lane                              */
-    Complex *out_spec;              /* AINR_BRIDGE_MODEL_BINS bins to write; zero-filled at open */
+    const Complex *estimate_spec;
+    const Complex *apply_spec;
+    Complex *out_spec;
 } AinrBridgeFrame;
 
-/* Host grid `sample_rate`, the rate-default fft size, `lookahead_frames` of model delay. */
 AinrBridgeConfig ainr_bridge_default_config(int sample_rate, int lookahead_frames);
 
-/* The pool for cfg: 0, or -1 (req untouched) on NULL, an unsupported rate or fft_size, or a lookahead_frames outside
- * 0..AINR_BRIDGE_MAX_LOOKAHEAD. */
+/* 0, or -1 (req untouched) for NULL or an unsupported config. */
 int ainr_bridge_get_mem_size(const AinrBridgeConfig *cfg, AinrBridgeMemReq *req);
 
-/* Constructs inside the pool (16-byte aligned, >= req->bytes); req is required and must equal what get_mem_size gave
- * for cfg. 0 sets *out and starts reset; -1 leaves *out NULL (a refusal of the config, size, alignment or descriptor
- * leaves the pool unwritten). */
+/* Pool: 16-byte aligned, >= req->bytes; req as get_mem_size filled it for cfg. 0 sets *out; -1 leaves *out NULL, and
+ * a refused config, size, alignment or req leaves the pool unwritten. */
 int ainr_bridge_init(const AinrBridgeConfig *cfg, void *pool, size_t pool_bytes, const AinrBridgeMemReq *req,
                      AinrBridge **out);
 
-/* Resets the resamplers, FIFOs, overlap-adds and the prefill. The model is the caller's to reset. */
+/* Clears the bridge (resamplers, FIFOs, overlap-adds); the model is the caller's to reset. */
 void ainr_bridge_reset(AinrBridge *b);
 
-/* Clears only the overlap-add tail and frame counter of the two host-grid synthesis objects (the added delay is
- * unchanged). Between hops, before ainr_bridge_begin() of the hop on which the host's serial moved. 0, or -1 on
- * NULL or while a hop is in progress (nothing is cleared). */
+/* Clears only the host-grid synthesis tails, before the begin of the hop where the upstream restarted; -1 mid-hop. */
 int ainr_bridge_reset_synthesis(AinrBridge *b);
 
-/* Takes the host spectra (n_freqs bins each). 0, or -1 on NULL arguments, a hop already begun or a bin that is
- * non-finite or beyond 2^68 in magnitude (audio scale; the bridge is left idle). */
+/* n_freqs bins each. -1 (nothing begun) for NULL, a hop already begun, or a bin non-finite or beyond 2^68. */
 int ainr_bridge_begin(AinrBridge *b, const Complex *estimate_spec, const Complex *apply_spec);
 
-/* 1 with the open frame in *frame, 0 when the hop has no further frame, -1 when no hop is begun or a frame is still
- * open. A frame with a bin beyond 2^68 in magnitude (the resamplers and windows can add gain) is not handed out: it is
- * closed with a zero out_spec and the next one is fetched. */
+/* 1 opens *frame, 0 = hop done, -1 = out of order. A frame with a bin beyond 2^68 is skipped (zero output). */
 int ainr_bridge_model_begin(AinrBridge *b, AinrBridgeFrame *frame);
 
-/* 0, or -1 when no frame is open. A frame must be answered with a full out_spec (zero until written). */
+/* 0, or -1 with no open frame. */
 int ainr_bridge_model_end(AinrBridge *b);
 
-/* Writes hop_size floats; 0, or -1 (nothing changes) on NULL, no hop begun, a frame still open or a due frame not
- * fetched. After a -1 from a frame the caller cannot answer, ainr_bridge_reset() is the way out. */
+/* hop_size floats out. -1 (nothing changes) when out of order or a frame is still due; ainr_bridge_reset() recovers. */
 int ainr_bridge_finish(AinrBridge *b, float *out_hop);
 
-int ainr_bridge_hop_size(const AinrBridge *b);      /* -1 on NULL */
-int ainr_bridge_n_freqs(const AinrBridge *b);       /* -1 on NULL */
-/* Host samples the bridge adds to the host's own latency: the floor of the exact value (the model term is whole only
- * when L + 1 is a multiple of 3, so the exact delay is the floored one plus 0, 1/3 or 2/3 of a sample). */
+int ainr_bridge_hop_size(const AinrBridge *b);
+int ainr_bridge_n_freqs(const AinrBridge *b);
+
+/* Host samples added to the host's latency, floored (the exact value is up to 2/3 of a sample more). */
 int ainr_bridge_added_delay_samples(const AinrBridge *b);
 
 #ifdef __cplusplus
