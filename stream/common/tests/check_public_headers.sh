@@ -38,10 +38,10 @@ if cmp -s "$OUT/run_block.ref" "$OUT/run_block.h"; then
     echo "check-public-headers: positive control: a changed block was not seen" >&2; exit 1; fi
 
 # No model name or model-internal term in a customer header, comments included (case-insensitive, matched between
-# non-letters: "DFN2" and "Align_ULCNet" hit, "ERB" stays legal).
+# non-letters: "DFN2", "Align_ULCNet" and "n_erb" hit, "filterbank" stays legal).
 # "DF" alone is matched case-sensitively and word-bounded, so hex digits and other words stay legal.
 DF_RE='(^|[^[:alnum:]_])DF([^[:alnum:]_]|$)'
-MODEL_RE='(^|[^[:alpha:]])(dfn|deep[ _-]?filter[[:alpha:]]*|deepvqe|ulcnet|gtcrn|rnnoise|cruse|cagcrn|gru|ccm)([^[:alpha:]]|$)'
+MODEL_RE='(^|[^[:alpha:]])(dfn|deep[ _-]?filter[[:alpha:]]*|deepvqe|ulcnet|gtcrn|rnnoise|cruse|cagcrn|gru|ccm|erb)([^[:alpha:]]|$)'
 CUSTOMER_HEADERS="stream_run.h stream_check.h ../ainr/ainr.h ../aiaec/aiaec.h ../ainr/bridge/ainr_bridge.h"
 for h in $CUSTOMER_HEADERS; do
     [ -f "$h" ] || { echo "check-public-headers: $h: customer header not found" >&2; exit 1; }
@@ -50,8 +50,9 @@ for h in $CUSTOMER_HEADERS; do
         echo "$hits" >&2; exit 1
     fi
 done
-# Positive control: each term is seen alone on a line and inside a comment; ERB and near misses are not.
-for t in DFN DFN2 DeepFilterNet3 "deep filter" DeepVQE-S Align_ULCNet GTCRN rnnoise_erb CRUSE CAGCRN GRU CCM; do
+# Positive control: each term is seen alone on a line and inside a comment; near misses are not.
+for t in DFN DFN2 DeepFilterNet3 "deep filter" DeepVQE-S Align_ULCNet GTCRN rnnoise_erb CRUSE CAGCRN GRU CCM \
+         ERB n_erb; do
     for line in "$t" "/* the $t model */"; do
         printf '%s\n' "$line" > "$OUT/model_name_probe.h"
         grep -Eiq "$MODEL_RE" "$OUT/model_name_probe.h" ||
@@ -61,7 +62,8 @@ done
 printf '/* the DF stage */\n' > "$OUT/model_name_probe.h"
 grep -Eq "$DF_RE" "$OUT/model_name_probe.h" ||
     { echo "check-public-headers: positive control: 'DF' was not seen" >&2; exit 1; }
-printf '/* ERB tables, an AiaecAlignEvent, a drum, gruel, accommodate, 0xDF, DFT, df */\n' > "$OUT/model_name_probe.h"
+printf '/* filterbank, verb, herbs, superb, erbium, AiaecAlignEvent, drum, gruel, accommodate, 0xDF, DFT, df */\n' \
+    > "$OUT/model_name_probe.h"
 if grep -Eiq "$MODEL_RE" "$OUT/model_name_probe.h" || grep -Eq "$DF_RE" "$OUT/model_name_probe.h"; then
     echo "check-public-headers: positive control: a legal word was flagged" >&2; exit 1; fi
 

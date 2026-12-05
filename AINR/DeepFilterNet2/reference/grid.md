@@ -81,9 +81,9 @@ library: it is what the application registers or the board's accelerator holds, 
   `freq_only`. A descriptor recorded by another grid or build is refused by `dfn2_stream_init`; query the size again.
 
 **Board samples.** The board samples (`audio_sample/`, outside this repo) hold no grid table: each hands `{sr, fft, hop_in}` and the model id (`cfg.model_id`, `AINR_MODEL_ID_FULL` 1, `AINR_MODEL_ID_LITE` 2, `AINR_MODEL_ID_FULL_L0` 3) to
-`stream/ainr/ainr.h` together with the grid's ERB tables; the model's grid table (`stream/ainr/dfn2_grids.h`) resolves the `DFN2GridSpec` row (the model's numbers: `df_order`, the lookahead pair,
+`stream/ainr/ainr.h` together with the grid's filterbank tables; the model's grid table (`stream/ainr/dfn2_grids.h`) resolves the `DFN2GridSpec` row (the model's numbers: `df_order`, the lookahead pair,
 `frames_per_call`; the seven normaliser values are fixed constants in `dfn2_grid.h`) and `ainr_init` refuses a grid it has no row for. The
-graph's ports and the ERB table size are reported by `ainr_get_graph_info()` from the library's own table (`graph_io_dfn2.h`, keyed by (sample rate, FFT size, N); one table serves both full models, the mask-only model has its own). Every entry (`ainr_get_mem_size`, `ainr_get_graph_info`, `ainr_init`, PCM and `_freq`) refuses an N in 1..64 that has no graph row with `AINR_ERR_NO_GRAPH` (an N above 64 is `AINR_ERR_FRAMES_PER_CALL`, checked first). The graph rows: full model (`AINR_MODEL_ID_FULL`) 16 kHz / 256 N 1 and 8, 48 kHz / 1024 N 1 and 2; mask lookahead 0 model (`AINR_MODEL_ID_FULL_L0`) 16 kHz / 256 N 1 and 8, 32 kHz / 512 N 1 and 4, 48 kHz / 1024 N 1 and 2; mask-only model 48 kHz / 1024 N 1. The library reports no file name: every board sample opens `nvt_model.bin` under its `SAMPLE_MODEL_DIR`, and the release decides which graph is delivered. The pipeline example mains (`pipelines/dfn/dfn_example_args.h`) keep a table of their own and
+graph's ports and the filterbank table size are reported by `ainr_get_graph_info()` from the library's own table (`graph_io_dfn2.h`, keyed by (sample rate, FFT size, N); one table serves both full models, the mask-only model has its own). Every entry (`ainr_get_mem_size`, `ainr_get_graph_info`, `ainr_init`, PCM and `_freq`) refuses an N in 1..64 that has no graph row with `AINR_ERR_NO_GRAPH` (an N above 64 is `AINR_ERR_FRAMES_PER_CALL`, checked first). The graph rows: full model (`AINR_MODEL_ID_FULL`) 16 kHz / 256 N 1 and 8, 48 kHz / 1024 N 1 and 2; mask lookahead 0 model (`AINR_MODEL_ID_FULL_L0`) 16 kHz / 256 N 1 and 8, 32 kHz / 512 N 1 and 4, 48 kHz / 1024 N 1 and 2; mask-only model 48 kHz / 1024 N 1. The library reports no file name: every board sample opens `nvt_model.bin` under its `SAMPLE_MODEL_DIR`, and the release decides which graph is delivered. The pipeline example mains (`pipelines/dfn/dfn_example_args.h`) keep a table of their own and
 pass a row to `dfn2_grid_make()`. The three rows below are the defined grids; the board catalog and the example mains
 have two of them, without 32000 / 512, because the AEC in front of the model has no 32 kHz grid; the mask-only model differs in
 its df lookahead (see its row in the second table):
@@ -117,19 +117,19 @@ describes to the accelerator, so a graph with other shapes is left to the accele
 compares the full shape or only the size is not verified. No port comparison tells apart the 48 kHz graphs of the two full models
 (identical ports) or a reorder of same-shape states.
 
-**The ERB matrices.** No library reads a file. `AinrConfig` (and `DFN2StreamConfig`) take two `const float` pointers (`AinrConfig` also `n_erb`, the band count `AinrGraphInfo.n_erb`), forward
-bin-major `[n_bins][n_erb]` and inverse band-major `[n_erb][n_bins]` (float32, `n_bins * n_erb * 4` bytes each: 65,664 on the
+**The ERB matrices.** No library reads a file. `AinrConfig` (`fb_fwd`, `fb_inv`; also `n_bands`, the band count `AinrGraphInfo.n_bands`; the customer's name for the filterbank tables) and `DFN2StreamConfig` (`erb_fwd`, `erb_inv`) take two `const float` pointers, forward
+bin-major `[n_bins][n_bands]` and inverse band-major `[n_bands][n_bins]` (float32, `n_bins * n_bands * 4` bytes each: 65,664 on the
 48000 / 1024 / 32 grid), which the application loads, owns and keeps alive for the context's life; the library checks them at init
 (finite and not negative forward table, inverse a partition of unity: entries in [0, 1], every bin summing to exactly 1.0f) and refuses
-NULL or invalid tables, and an `AinrConfig.n_erb` other than the grid's, with `AINR_ERR_ERB_TABLES` (the pool unwritten). The producer is `export_erb_matrix.py --output-dir DIR --format bin` (also written by
+NULL or invalid tables, and an `AinrConfig.n_bands` other than the grid's, with `AINR_ERR_FB_TABLES` (the pool unwritten). The producer is `export_erb_matrix.py --output-dir DIR --format bin` (also written by
 `--format all`): `erb_matrix.bin` holds `int32 n_bins`, `int32 n_bands`, `float32` forward `[n_bins][n_bands]`, `float32` inverse
 `[n_bins][n_bands]`, little-endian, 8 + 2 * 65,664 bytes on the 48000 / 1024 / 32 grid; both matrices are bin-major.
 
-The file is renamed `fb_<sr>_<n_erb>.bin` (for example `fb_48000_32.bin`; `<sr>` is the model grid's rate, not the host's) and is the
+The file is renamed `fb_<sr>_<n_bands>.bin` (for example `fb_48000_32.bin`; `<sr>` is the model grid's rate, not the host's) and is the
 one ERB format of the board samples and the pipeline example mains. The board samples build its name as
-`fb_<cfg.sr>_<gi.n_erb>.bin` (`cfg.sr` is the model grid's rate: a bridge sample on a 16 kHz host uses 48000; `gi.n_erb` comes from `ainr_get_graph_info()`, before `ainr_init`), open it under `SAMPLE_TABLE_DIR` (default
-`/mnt/sd/audio_model/tables`) and load it with `ainr_erb_file_load(path, gi.n_bins, gi.n_erb, erb_fwd, erb_inv)` of the header-only
-`stream/ainr/ainr.h`: it checks the header against `n_bins` and `n_erb`, requires the file to end after the two matrices,
+`fb_<cfg.sr>_<gi.n_bands>.bin` (`cfg.sr` is the model grid's rate: a bridge sample on a 16 kHz host uses 48000; `gi.n_bands` comes from `ainr_get_graph_info()`, before `ainr_init`), open it under `SAMPLE_TABLE_DIR` (default
+`/mnt/sd/audio_model/tables`) and load it with `ainr_fb_file_load(path, gi.n_bins, gi.n_bands, fb_fwd, fb_inv)` of the header-only
+`stream/ainr/ainr.h`: it checks the header against `n_bins` and `n_bands`, requires the file to end after the two matrices,
 and transposes the stored inverse to band-major while reading. The pipeline example mains take the same file as `--erb FILE`; without
 it a unit ERB partition runs, which serves the fail-open smoke run only, and the main prints a notice. This repo holds no board run of
 these samples.

@@ -526,7 +526,7 @@ make -C AINR -s print-lib-path   # 印出本組態的 archive 絕對路徑</pre>
 inverse 不是 partition of unity 的 ERB 矩陣會被 init 擋下,而不是讓 identity 悄悄變成近似。
 串流層 <code>dfn2_stream_init[_ex]</code>(<code>stream/ainr/dfn2/dfn2_stream.c</code>)
 在 init 用同一條規則(band 由小到大逐 band 以 float32 累加、逐位元比對 <code>1.0f</code>)檢查,不符回 NULL
-(<code>ainr_init*</code> 回 <code>AINR_ERR_ERB_TABLES</code>,<code>AinrConfig.n_erb</code> 不等於 grid 的 n_erb 也是);兩個指標都必填且借用,沒有任何一層讀檔;pool 大小與 descriptor 不含表內容,不變。</li>
+(<code>ainr_init*</code> 回 <code>AINR_ERR_FB_TABLES</code>,<code>AinrConfig.n_bands</code> 不等於 grid 的 n_erb 也是);兩個指標都必填且借用,沒有任何一層讀檔;pool 大小與 descriptor 不含表內容,不變。</li>
 </ul>
 </main>
 </body>

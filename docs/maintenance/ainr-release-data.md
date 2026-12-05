@@ -1,6 +1,6 @@
 # AINR 發布資料（DFN2 full／lite）
 
-客戶介面是 `AinrConfig { sr, fft, hop_in, erb_fwd, erb_inv, n_erb, model_id }`：三個格點值、模型 ID，加上該 grid 的 ERB 表與其 band 數 n_erb（表借用，由 sample 載入；n_erb 不等於 grid 的以 `AINR_ERR_ERB_TABLES` 拒絕）。下列資料屬於產品建置與發布，不放客戶頁面。來源是 `stream/ainr/ainr.h`、`stream/ainr/dfn2_grids.h`（綁定模型的 grid 表）與 `stream/ainr/graph_io_dfn2.h`（函式庫內部的 graph 表，經 `ainr_get_graph_info()` 回報）；本筆記只做索引，數值以原始碼為準。
+客戶介面是 `AinrConfig { sr, fft, hop_in, fb_fwd, fb_inv, n_bands, model_id }`：三個格點值、模型 ID，加上該 grid 的濾波器組表（filterbank）與其 band 數 n_bands（表借用，由 sample 載入；n_bands 不等於 grid 的以 `AINR_ERR_FB_TABLES` 拒絕）。下列資料屬於產品建置與發布，不放客戶頁面。來源是 `stream/ainr/ainr.h`、`stream/ainr/dfn2_grids.h`（綁定模型的 grid 表）與 `stream/ainr/graph_io_dfn2.h`（函式庫內部的 graph 表，經 `ainr_get_graph_info()` 回報）；本筆記只做索引，數值以原始碼為準。
 
 ## 模型選擇
 
@@ -36,7 +36,7 @@ N>1 在任何 mask lookahead 都可用：full 的 48 kHz／1024 有 N = 1、2 �
 
 - `graph_io_dfn2.h` 的每一列只描述 graph 的埠（輸入與輸出的 shape、state 數量），不帶檔名；`AinrGraphInfo` 沒有 `file`，函式庫不回報檔名。每支 board sample 對每個模型、grid 與 N 都開同一個平放的檔 `SAMPLE_MODEL_DIR "/nvt_model.bin"`（巨集，預設 `/mnt/sd/audio_model/16x16`；不同量化放在不同資料夾，檔名相同）；放進去的是哪一個 model.bin，由發布端控管，不在本庫。DeepVQE-S 與 Align-ULCNet 同樣開 `nvt_model.bin`（列見 `graph_io_deepvqe.h`、`graph_io_ulcnet.h`）。
 - graph 與組態不符時，release sample 不做 pre-check：輸入 buffer 依 `gi.ports` 配置並以該 shape 交給加速器，shape 的比對由加速器 SDK 在 `net_set`／`net_proc` 做（比對完整 shape 還是只比 size 未驗證）；兩個 full 模型的 48 kHz graph 埠相同，任何比對都分不出。
-- ERB 矩陣檔依 `(sr, n_erb)` 命名，與量化無關；檔名由 sample 組成 `SAMPLE_TABLE_DIR "/fb_<cfg.sr>_<gi.n_erb>.bin"`（`fb_16000_24.bin`、`fb_32000_28.bin`、`fb_48000_32.bin`；`cfg.sr` 是模型 grid 的取樣率，16 kHz host 上的橋接 sample 用 48000），`gi.n_bins`、`gi.n_erb` 由 `ainr_get_graph_info()` 在 `ainr_init()` 之前給。sample 以 `stream/ainr/ainr.h` 的 `ainr_erb_file_load()` 從 `SAMPLE_TABLE_DIR`（預設 `/mnt/sd/audio_model/tables`）讀入並核對檔頭的 `n_bins`、`n_erb`，把兩個表指標與 `n_erb = gi.n_erb` 放進 `AinrConfig`。格式見 `docs/html/models/dfn2/reference/grid.html` 的 ERB 一節（`export_erb_matrix.py --format bin` 的 `erb_matrix.bin` 改名）。
+- 濾波器組表檔依 `(sr, n_bands)` 命名，與量化無關；檔名由 sample 組成 `SAMPLE_TABLE_DIR "/fb_<cfg.sr>_<gi.n_bands>.bin"`（`fb_16000_24.bin`、`fb_32000_28.bin`、`fb_48000_32.bin`；`cfg.sr` 是模型 grid 的取樣率，16 kHz host 上的橋接 sample 用 48000），`gi.n_bins`、`gi.n_bands` 由 `ainr_get_graph_info()` 在 `ainr_init()` 之前給。sample 以 `stream/ainr/ainr.h` 的 `ainr_fb_file_load()` 從 `SAMPLE_TABLE_DIR`（預設 `/mnt/sd/audio_model/tables`）讀入並核對檔頭的 `n_bins`、`n_bands`，把兩個表指標與 `n_bands = gi.n_bands` 放進 `AinrConfig`。格式見 `docs/html/models/dfn2/reference/grid.html` 的 ERB 一節（`export_erb_matrix.py --format bin` 的 `erb_matrix.bin` 改名）。
 - 登錄的 graph 是否已交付、量化版本是否與該列的 grid 與 N 相符，本庫沒有核對紀錄。full 16 kHz／256／N=8 與 mask_lookahead 0 模型的 32 kHz、48 kHz 各列都只有 graph 列；交付與是否相符待交付端確認。
 
 ## 驗收入口

@@ -84,7 +84,7 @@ static void expect_refused(const AinrConfig *cfg, int want, const char *what) {
     CHECK(ainr_init_freq(cfg, pool, sizeof(pool), &cf) == want && cf == NULL, "%s: init_freq", what);
     memset(&gi, 0x5a, sizeof(gi));
     rc = ainr_get_graph_info(cfg, &gi);
-    CHECK(rc == want && gi.model_id == 0 && gi.frames == 0 && gi.n_erb == 0 && gi.ports.input_count == 0,
+    CHECK(rc == want && gi.model_id == 0 && gi.frames == 0 && gi.n_bands == 0 && gi.ports.input_count == 0,
           "%s: graph info rc=%d, want %d with info zeroed", what, rc, want);
 }
 
@@ -125,7 +125,7 @@ static void check_grid(int model_id, const GridWant *g, const GraphIoRow *rows, 
         rc = ainr_get_graph_info(&cfg, &gi);
         CHECK(rc == AINR_OK && graph_io_expand(row, &w) == GRAPH_IO_OK && stream_test_same_wiring(&gi.ports, &w) &&
               gi.frames == n && gi.model_id == model_id && gi.queue_frames == g->queue_frames &&
-              gi.n_bins == g->fft / 2 + 1 && gi.n_erb == (int)row->input[0][3] && gi.ports.head_out_count == heads,
+              gi.n_bins == g->fft / 2 + 1 && gi.n_bands == (int)row->input[0][3] && gi.ports.head_out_count == heads,
               "model %d %d Hz N %d: graph info rc %d model %d queue %d heads %d, want the row, queue %d, %d heads",
               model_id, g->sr, n, rc, gi.model_id, gi.queue_frames, gi.ports.head_out_count, g->queue_frames, heads);
     }
@@ -148,7 +148,7 @@ static void test_status_table(void)
         { AINR_ERR_SEQUENCE, "preprocess and postprocess not called in pairs" },
         { AINR_ERR_NONFINITE_INPUT, "non-finite or out-of-range input" },
         { AINR_ERR_NO_GRAPH, "no graph of the model at (sr, fft, N)" },
-        { AINR_ERR_ERB_TABLES, "ERB tables missing, of another size or invalid" },
+        { AINR_ERR_FB_TABLES, "filterbank tables missing, of another size or invalid" },
     };
     static const int V[] = { 0, -1, -2, -3, -4, -5, -6, -7, -10, -11, -12 };
     size_t i;

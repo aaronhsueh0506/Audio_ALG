@@ -33,7 +33,7 @@
 typedef enum AinrFixtureErb { ERB_PATTERN = 0, ERB_IDENTITY = 1, ERB_NOT_PARTITION = 2, ERB_BAND0 = 3 } AinrFixtureErb;
 
 /* In-memory ERB tables as AinrConfig takes them: fwd bin-major [n_bins][n_erb], inv band-major [n_erb][n_bins]; n_erb is
- * the AinrConfig.n_erb value (a test may overwrite it). */
+ * the AinrConfig.n_bands value (a test may overwrite it). */
 typedef struct ErbTables { float *fwd, *inv; int n_erb; } ErbTables;
 
 static inline ErbTables erb_tables(int n_bins, int n_erb, AinrFixtureErb mode)
@@ -85,9 +85,9 @@ static inline void erb_tables_free(ErbTables *t)
 static inline AinrConfig ainr_cfg_with(const AinrConfig *cfg, const ErbTables *t)
 {
     AinrConfig c = *cfg;
-    c.erb_fwd = t ? t->fwd : NULL;
-    c.erb_inv = t ? t->inv : NULL;
-    c.n_erb = t ? t->n_erb : cfg->n_erb;
+    c.fb_fwd = t ? t->fwd : NULL;
+    c.fb_inv = t ? t->inv : NULL;
+    c.n_bands = t ? t->n_erb : cfg->n_bands;
     return c;
 }
 

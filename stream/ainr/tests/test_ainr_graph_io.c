@@ -49,7 +49,7 @@ static int info_zeroed(const AinrGraphInfo *gi)
 {
     AinrGraphInfo z;
     memset(&z, 0, sizeof z);
-    return gi->model_id == 0 && gi->frames == 0 && gi->n_bins == 0 && gi->n_erb == 0 && gi->queue_frames == 0 &&
+    return gi->model_id == 0 && gi->frames == 0 && gi->n_bins == 0 && gi->n_bands == 0 && gi->queue_frames == 0 &&
            stream_test_same_wiring(&gi->ports, &z.ports);
 }
 
@@ -247,7 +247,7 @@ static void test_grid_sweep(int *grid_configs_out, int *no_row_out, int *compare
         }
         CHECK(graph_io_expand(row, &gw) == GRAPH_IO_OK, "sr %d fft %d N %d: expand", cfg.sr, cfg.fft, n);
         CHECK(info_rc == AINR_OK && gi.frames == n && gi.model_id == AINR_TEST_MODEL_ID && gi.n_bins == cfg.fft / 2 + 1 &&
-              gi.n_erb == grid->n_erb && gi.queue_frames == grid->mask_lookahead + grid->df_lookahead &&
+              gi.n_bands == grid->n_erb && gi.queue_frames == grid->mask_lookahead + grid->df_lookahead &&
               stream_test_same_wiring(&gi.ports, &gw),
               "sr %d fft %d N %d: graph info rc %d is not the row", cfg.sr, cfg.fft, n, info_rc);
         CHECK((int)gw.outputs[0].w == grid->n_erb, "sr %d fft %d N %d: row erb width %u, grid %d", cfg.sr, cfg.fft, n,

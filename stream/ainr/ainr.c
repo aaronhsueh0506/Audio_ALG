@@ -1,7 +1,7 @@
 /* ainr.h implementation: a block-level (hop_in samples per call) wrapper over dfn2_stream's N-generic entries (N model
  * hops per call). cfg->model_id (AINR_MODEL_ID_*) picks the model a context runs; dfn2_grids.h holds its grids and
  * graph_io_dfn2.h its graph rows with their ports: every entry refuses an N without a row, and ainr_get_graph_info()
- * reports the ports. Running the graph, moving tensors and the ERB tables are the caller's; the library reads no
+ * reports the ports. Running the graph, moving tensors and the filterbank tables are the caller's; the library reads no
  * file. */
 
 #include "ainr.h"
@@ -175,7 +175,7 @@ int ainr_get_graph_info(const AinrConfig *cfg, AinrGraphInfo *info)
     info->model_id = plan.model->model_id;
     info->frames = plan.frames_per_call;
     info->n_bins = plan.grid.n_bins;
-    info->n_erb = plan.grid.n_erb;
+    info->n_bands = plan.grid.n_erb;
     info->queue_frames = dfn2_prepost_latency_frames(&plan.grid);
     return AINR_OK;
 }
@@ -195,16 +195,16 @@ static int ainr_core_init(const AinrConfig *cfg, AinrFamily family, void *pool, 
     if (!pool) return AINR_ERR_NULL;
     if (pool_bytes < plan.total) return AINR_ERR_POOL;
     if (((uintptr_t)pool % (uintptr_t)AINR_ALIGNMENT) != 0u) return AINR_ERR_POOL;
-    if (!cfg->erb_fwd || !cfg->erb_inv || cfg->n_erb != plan.grid.n_erb) return AINR_ERR_ERB_TABLES;
+    if (!cfg->fb_fwd || !cfg->fb_inv || cfg->n_bands != plan.grid.n_erb) return AINR_ERR_FB_TABLES;
 
     memset(pool, 0, plan.total);
     if (ainr_layout(&plan, (unsigned char *)pool, &lay) != 0 ||
         lay.total != plan.total)   /* sizing/carve agreement */
         return AINR_ERR_POOL;
 
-    ainr_stream_config(family, &plan.grid, cfg->erb_fwd, cfg->erb_inv, &scfg);
+    ainr_stream_config(family, &plan.grid, cfg->fb_fwd, cfg->fb_inv, &scfg);
     lay.core->inner = dfn2_stream_init(&scfg, lay.inner_pool, (size_t)plan.inner.bytes, &plan.inner);
-    if (!lay.core->inner) return AINR_ERR_ERB_TABLES;
+    if (!lay.core->inner) return AINR_ERR_FB_TABLES;
 
     lay.core->grid = plan.grid;
     lay.core->block_open = 0;
@@ -374,7 +374,7 @@ const char *ainr_status_text(int code)
     case AINR_ERR_SEQUENCE: return "preprocess and postprocess not called in pairs";
     case AINR_ERR_NONFINITE_INPUT: return "non-finite or out-of-range input";
     case AINR_ERR_NO_GRAPH: return "no graph of the model at (sr, fft, N)";
-    case AINR_ERR_ERB_TABLES: return "ERB tables missing, of another size or invalid";
+    case AINR_ERR_FB_TABLES: return "filterbank tables missing, of another size or invalid";
     default: return "unknown status";
     }
 }

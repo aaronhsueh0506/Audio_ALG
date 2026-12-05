@@ -3,7 +3,8 @@
  *
  *     AinrConfig cfg = { sr, fft, hop_in, AINR_MODEL_ID_FULL };
  *     ainr_get_mem_size(&cfg, &req);  ainr_get_graph_info(&cfg, &gi);
- *     ...ainr_erb_file_load() the gi.n_bins x gi.n_erb ERB tables into cfg; allocate req.bytes at req.alignment...
+ *     ...ainr_fb_file_load() the gi.n_bins x gi.n_bands filterbank tables into cfg;
+ *     ...allocate req.bytes at req.alignment...
  *     ainr_init(&cfg, pool, req.bytes, &ctx);
  *     per block: ainr_preprocess(ctx, pcm_in, &work);         // SUBMIT: run the graph on work; BYPASS: no run
  *                ainr_postprocess(ctx, run_status, pcm_out);  // once per successful preprocess
@@ -115,11 +116,11 @@ typedef struct AinrConfig {
     int fft;       /* model_hop = fft / 2 */
     int hop_in;    /* samples per call, a multiple of model_hop; N = hop_in / model_hop */
     int model_id;  /* AINR_MODEL_ID_* */
-    /* The grid's ERB tables, erb_fwd [n_bins][n_erb] and erb_inv [n_erb][n_bins], borrowed for the context's life
-     * (not needed before init); n_erb must equal gi.n_erb. */
-    const float *erb_fwd;
-    const float *erb_inv;
-    int          n_erb;
+    /* The grid's filterbank tables, fb_fwd [n_bins][n_bands] and fb_inv [n_bands][n_bins], borrowed for the
+     * context's life (not needed before init); n_bands must equal gi.n_bands. */
+    const float *fb_fwd;
+    const float *fb_inv;
+    int          n_bands;
 } AinrConfig;
 
 enum {
@@ -133,7 +134,7 @@ enum {
     AINR_ERR_SEQUENCE = -7,          /* preprocess / postprocess not paired */
     AINR_ERR_NONFINITE_INPUT = -10,  /* _freq bin NaN/Inf or beyond 2^63 * sqrt(fft); NaN/Inf atten_lim */
     AINR_ERR_NO_GRAPH = -11,         /* no graph for (sr, fft, N) */
-    AINR_ERR_ERB_TABLES = -12        /* NULL, wrong n_erb, bad forward values, inverse not a partition of unity */
+    AINR_ERR_FB_TABLES = -12         /* NULL, wrong n_bands, bad forward values, inverse not a partition of unity */
 };
 
 /* Log text for a status code; never NULL. */
@@ -144,7 +145,7 @@ typedef struct AinrGraphInfo {
     int           model_id;
     int           frames;
     StreamWiring  ports;
-    int           n_bins, n_erb;
+    int           n_bins, n_bands;
     int           queue_frames;
 } AinrGraphInfo;
 
@@ -159,7 +160,7 @@ int ainr_get_mem_size(const AinrConfig *cfg, StreamMemReq *req);
 int ainr_get_graph_info(const AinrConfig *cfg, AinrGraphInfo *info);
 
 /* Pool: req.alignment-aligned, >= req.bytes. Refuses as ainr_get_mem_size(), then AINR_ERR_POOL, then
- * AINR_ERR_ERB_TABLES; *ctx NULL. Only invalid table values are refused after the pool is written. */
+ * AINR_ERR_FB_TABLES; *ctx NULL. Only invalid table values are refused after the pool is written. */
 int ainr_init(const AinrConfig *cfg, void *pool, size_t pool_bytes, AinrCtx **ctx);
 
 /* State zeroed, generation advanced, an open block dropped. */
@@ -201,10 +202,11 @@ int ainr_preprocess_freq(AinrFreqCtx *ctx, const float *est_re, const float *est
 /* N * n_bins floats per plane; a run status other than 0 gives app near-identity. */
 int ainr_postprocess_freq(AinrFreqCtx *ctx, int run_status, float *out_re, float *out_im);
 
-/* Header-only, for the sample (no library archive reads a file): the ERB tables of one grid (gi.n_bins, gi.n_erb) from
- * their file: int32 n_bins, int32 n_erb, forward and inverse float32, both bin-major. erb_fwd gets [n_bins][n_erb],
- * erb_inv [n_erb][n_bins]. 0, or -1 on an open failure, other dimensions or size; init checks the values. */
-static inline int ainr_erb_file_load(const char *path, int n_bins, int n_erb, float *erb_fwd, float *erb_inv)
+/* Header-only, for the sample (no library archive reads a file): the filterbank tables of one grid (gi.n_bins,
+ * gi.n_bands) from their file: int32 n_bins, int32 n_bands, forward and inverse float32, both bin-major. fb_fwd gets
+ * [n_bins][n_bands], fb_inv [n_bands][n_bins]. 0, or -1 on an open failure, other dimensions or size; init checks the
+ * values. */
+static inline int ainr_fb_file_load(const char *path, int n_bins, int n_bands, float *fb_fwd, float *fb_inv)
 {
     FILE *fp;
     int32_t hdr[2];
@@ -212,19 +214,19 @@ static inline int ainr_erb_file_load(const char *path, int n_bins, int n_erb, fl
     size_t want, done = 0, k;
     int rc = 0;
 
-    if (!path || !erb_fwd || !erb_inv || n_bins <= 0 || n_erb <= 0) return -1;
-    want = (size_t)n_bins * (size_t)n_erb;
+    if (!path || !fb_fwd || !fb_inv || n_bins <= 0 || n_bands <= 0) return -1;
+    want = (size_t)n_bins * (size_t)n_bands;
     fp = fopen(path, "rb");
     if (!fp) return -1;
-    if (fread(hdr, sizeof(int32_t), 2, fp) != 2 || hdr[0] != (int32_t)n_bins || hdr[1] != (int32_t)n_erb ||
-        fread(erb_fwd, sizeof(float), want, fp) != want)
+    if (fread(hdr, sizeof(int32_t), 2, fp) != 2 || hdr[0] != (int32_t)n_bins || hdr[1] != (int32_t)n_bands ||
+        fread(fb_fwd, sizeof(float), want, fp) != want)
         rc = -1;
     while (rc == 0 && done < want) {   /* the inverse is stored bin-major: transposed a chunk at a time */
         size_t n = want - done < 64u ? want - done : 64u;
         if (fread(chunk, sizeof(float), n, fp) != n) { rc = -1; break; }
         for (k = 0; k < n; ++k) {
             size_t e = done + k;
-            erb_inv[(e % (size_t)n_erb) * (size_t)n_bins + e / (size_t)n_erb] = chunk[k];
+            fb_inv[(e % (size_t)n_bands) * (size_t)n_bins + e / (size_t)n_bands] = chunk[k];
         }
         done += n;
     }

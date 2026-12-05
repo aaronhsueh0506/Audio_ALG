@@ -61,10 +61,10 @@ static void ainr_model(int model_id, int sr, int fft, int freq, const char *name
     CHECK(rc == AINR_OK, "%s %d/%d: get_mem_size rc %d (%s)", name, sr, fft, rc, ainr_status_text(rc));
     if (rc != AINR_OK) return;
     rc = ainr_get_graph_info(&cfg, &gi);
-    CHECK(rc == AINR_OK && gi.model_id == model_id && gi.n_erb > 0 && gi.frames == 1, "%s: graph info rc %d", name, rc);
+    CHECK(rc == AINR_OK && gi.model_id == model_id && gi.n_bands > 0 && gi.frames == 1, "%s: graph info rc %d", name, rc);
     if (rc != AINR_OK) return;
-    make_tables(gi.n_bins, gi.n_erb, &fwd, &inv);
-    cfg.erb_fwd = fwd; cfg.erb_inv = inv; cfg.n_erb = gi.n_erb;
+    make_tables(gi.n_bins, gi.n_bands, &fwd, &inv);
+    cfg.fb_fwd = fwd; cfg.fb_inv = inv; cfg.n_bands = gi.n_bands;
     pool = alloc_aligned((size_t)req.bytes, req.alignment);
     pcm = (int16_t *)calloc((size_t)cfg.hop_in, sizeof(int16_t));
     spec = (float *)calloc((size_t)gi.n_bins, sizeof(float));
@@ -225,7 +225,7 @@ static void shared_status(void) {
         CHECK(pairs[i][0] == pairs[i][1] && strcmp(ainr_status_text(pairs[i][0]), aiaec_status_text(pairs[i][1])) == 0,
               "status %d / %d: \"%s\" vs \"%s\"", pairs[i][0], pairs[i][1], ainr_status_text(pairs[i][0]),
               aiaec_status_text(pairs[i][1]));
-    CHECK(strcmp(aiaec_status_text(AINR_ERR_ERB_TABLES), unknown) == 0, "aiaec knows AINR_ERR_ERB_TABLES");
+    CHECK(strcmp(aiaec_status_text(AINR_ERR_FB_TABLES), unknown) == 0, "aiaec knows AINR_ERR_FB_TABLES");
     CHECK(strcmp(ainr_status_text(AIAEC_ERR_INPUT_KIND), unknown) == 0 && strcmp(ainr_status_text(AIAEC_ERR_INPUT_SIZE), unknown) == 0,
           "ainr knows an AIAEC input code");
 }

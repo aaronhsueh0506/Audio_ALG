@@ -1,7 +1,7 @@
 /* The init gates of both families (PCM, _freq); init recomputes the size itself. A pool one byte short or misaligned is
  * refused (AINR_ERR_POOL) before anything is written; a larger pool is accepted; NULL arguments are AINR_ERR_NULL; NULL ERB
  * tables, tables init refuses (inverse not a partition of unity, a non-finite or negative forward value) and an n_erb other
- * than the grid's are AINR_ERR_ERB_TABLES. Every refusal leaves *ctx NULL and *info untouched (any refusal leaves the
+ * than the grid's are AINR_ERR_FB_TABLES. Every refusal leaves *ctx NULL and *info untouched (any refusal leaves the
  * pool bytes unchanged), and the same pool then initialises normally. Each family's size is the literal of its case (_freq has
  * no analysis, synthesis or PCM buffer), and blocks run on a pool of exactly that size leave the guard bytes around it alone. */
 
@@ -102,7 +102,7 @@ static int test_family(AinrFamily f, const AinrConfig *cfg, const ErbTables *erb
         REQUIRE(c2 == NULL, "%s/%s: NULL cfg: ctx set", label, ainr_family_name(f));
     }
 
-    /* NULL tables, either or both: AINR_ERR_ERB_TABLES, ctx NULL, and the pool not written */
+    /* NULL tables, either or both: AINR_ERR_FB_TABLES, ctx NULL, and the pool not written */
     {
         const ErbTables no_fwd = { NULL, erb->inv, erb->n_erb }, no_inv = { erb->fwd, NULL, erb->n_erb },
                          none = { NULL, NULL, erb->n_erb };
@@ -110,7 +110,7 @@ static int test_family(AinrFamily f, const AinrConfig *cfg, const ErbTables *erb
             { &no_fwd, "NULL erb_fwd" }, { &no_inv, "NULL erb_inv" }, { &none, "NULL erb_fwd and erb_inv" } };
         int c;
         for (c = 0; c < 3; ++c)
-            if (refused(f, cfg, cases[c].t, buf, 0, bytes, bytes + 128, AINR_ERR_ERB_TABLES, cases[c].what, label)) return 1;
+            if (refused(f, cfg, cases[c].t, buf, 0, bytes, bytes + 128, AINR_ERR_FB_TABLES, cases[c].what, label)) return 1;
     }
 
     /* n_erb one below and one above the grid's, over the grid's own tables: the same code, nothing written */
@@ -120,7 +120,7 @@ static int test_family(AinrFamily f, const AinrConfig *cfg, const ErbTables *erb
         for (c = 0; c < 2; ++c) {
             ErbTables wrong = *erb;
             wrong.n_erb = off[c];
-            if (refused(f, cfg, &wrong, buf, 0, bytes, bytes + 128, AINR_ERR_ERB_TABLES,
+            if (refused(f, cfg, &wrong, buf, 0, bytes, bytes + 128, AINR_ERR_FB_TABLES,
                         c == 0 ? "n_erb one below the grid's" : "n_erb one above the grid's", label)) return 1;
         }
     }
@@ -138,7 +138,7 @@ static int test_family(AinrFamily f, const AinrConfig *cfg, const ErbTables *erb
             if (d == 2) bad.fwd[elems - 1u] = (float)INFINITY;
             if (d == 3) bad.fwd[elems / 2u] = -0.5f;
             rc = ainr_family_init(f, cfg, &bad, buf, bytes, &c5);
-            REQUIRE(rc == AINR_ERR_ERB_TABLES, "%s/%s: %s: rc %d (%s)", label, ainr_family_name(f), WHAT[d], rc, ainr_status_text(rc));
+            REQUIRE(rc == AINR_ERR_FB_TABLES, "%s/%s: %s: rc %d (%s)", label, ainr_family_name(f), WHAT[d], rc, ainr_status_text(rc));
             REQUIRE(c5 == NULL, "%s/%s: refused tables: ctx set", label, ainr_family_name(f));
             erb_tables_free(&bad);
         }

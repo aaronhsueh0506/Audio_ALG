@@ -1189,7 +1189,7 @@ def _export_erb_matrix_bin(tmp_path, monkeypatch):
 def test_erb_matrix_bin_matches_the_model(tmp_path, monkeypatch):
     """The exported .bin tables equal DFN2's frozen buffers.
 
-    The board loader (ainr_erb_file_load) reads this file into the caller's tables, so both must
+    The board loader (ainr_fb_file_load) reads this file into the caller's tables, so both must
     reproduce the model's own filterbank bit for bit.
     """
     n_bins, n_erb, fwd, inv = _export_erb_matrix_bin(tmp_path, monkeypatch)

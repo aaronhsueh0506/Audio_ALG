@@ -43,7 +43,7 @@ enum { GRU_ELEMENTS = 5 * 256, CONVP_CHANNELS = 64, CONVP_WINDOW = 5 };
 
 static void *alloc16(size_t bytes) { return aligned_alloc(16, (bytes + 15) & ~(size_t)15); }
 
-/* fb_<sr>_<n_erb>.bin = the exporter's erb_matrix.bin: int32 n_bins, int32 n_bands, float32
+/* fb_<sr>_<n_bands>.bin = the exporter's erb_matrix.bin: int32 n_bins, int32 n_bands, float32
  * fwd[n_bins][n_bands], float32 inv[n_bins][n_bands] (both bin-major). The library wants the
  * inverse band-major [n_erb][n_bins]: transpose it once. Returns 0, or -1. */
 static int load_erb(const char *path, const DFN2Grid *g, float *fwd, float *inv_band_major)

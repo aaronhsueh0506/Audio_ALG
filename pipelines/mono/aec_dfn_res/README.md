@@ -136,7 +136,7 @@ skeleton (default, `--delay-num-filters 1 --cng --atten-lim 12`, `--sample-rate 
 `libaudio_pipeline_dfn.a` holds the DFN2 model stream (`dfn2_stream.o`), the sample-rate bridge
 (`ainr_bridge.o`), the DFN2 grid and process objects (`dfn2_grid.o`, `dfn2_process.o`). The example links it with `libaec` and
 `libaudio_common` (no denoiser, so no `libanr`); the board supplies the stateless model callback
-(`DFN2Model`) and the ERB matrices (one `fb_<sr>_<n_erb>.bin`
+(`DFN2Model`) and the ERB matrices (one `fb_<sr>_<n_bands>.bin`
 from `AINR/DeepFilterNet2/export_erb_matrix.py --format bin`; layout in [`../../dfn/README.md`](../../dfn/README.md)). `main.c` is the board
 skeleton: delay-profile flags in the `aec_wav` spelling, `--erb`, `--sample-rate` (default 16000), `--ai-sample-rate` / `--ai-fft-size` (the model grid, default 48000 / 1024), `--atten-lim`, `--cng`, and a fail-open `run_accelerator()`
 stub to replace with the runtime call (the recurrent state is the accelerator's: it reloads quantized zeros when

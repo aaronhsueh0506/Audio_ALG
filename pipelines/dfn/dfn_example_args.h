@@ -249,7 +249,7 @@ static int dfn_example_load_matrices(const DfnExampleArgs *args, DfnExampleErb *
         printf("%s: no --erb: unit ERB partition, fail-open smoke run only\n", name);
         return 0;
     }
-    if (ainr_erb_file_load(args->erb_path, grid->n_bins, grid->n_erb, fwd, fwd + floats) != 0) {
+    if (ainr_fb_file_load(args->erb_path, grid->n_bins, grid->n_erb, fwd, fwd + floats) != 0) {
         fprintf(stderr, "%s: --erb %s is not a readable ERB file of the model grid "
                 "(n_bins %d, n_erb %d)\n", name, args->erb_path, grid->n_bins, grid->n_erb);
         dfn_example_erb_free(erb);

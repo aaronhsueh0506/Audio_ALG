@@ -98,7 +98,7 @@ the program, not archived. The board supplies the stateless model
 callback (`DFN2Model`; its recurrent state is the accelerator's, reloaded with quantized zeros when
 `job.state_generation` (`dfn_hop_state_generation()`) changes: a reset, a
 refused commit or a run that started and failed; a callback that ran nothing returns `STREAM_RUN_NOT_STARTED` and moves
-nothing) and the ERB matrices (one `fb_<sr>_<n_erb>.bin`
+nothing) and the ERB matrices (one `fb_<sr>_<n_bands>.bin`
 from `AINR/DeepFilterNet2/export_erb_matrix.py --format bin`; layout in [`../README.md`](../README.md), "Build and test"). `main.c` is the board
 skeleton (delay-profile flags, `--sample-rate` (16000 default or 48000), `--ai-sample-rate` / `--ai-fft-size`,
 `--erb`, `--atten-lim`, `--cng`; the helper's default array geometry stands in for

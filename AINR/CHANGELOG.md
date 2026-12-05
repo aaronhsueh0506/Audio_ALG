@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### 2026-12-05: `ainr.h` names no longer say ERB (rename only; ABI unchanged)
+
+- **Renamed.** The customer-visible names of `stream/ainr/ainr.h` that said ERB now say filterbank:
+
+  | Old | New |
+  |---|---|
+  | `AinrConfig.erb_fwd` / `erb_inv` / `n_erb` | `fb_fwd` / `fb_inv` / `n_bands` |
+  | `AinrGraphInfo.n_erb` (`gi.n_erb`) | `n_bands` (`gi.n_bands`) |
+  | `AINR_ERR_ERB_TABLES` | `AINR_ERR_FB_TABLES` (value still -12) |
+  | `ainr_erb_file_load()` | `ainr_fb_file_load()` (same arguments: path, `n_bins`, `n_bands`, `fb_fwd`, `fb_inv`) |
+
+  The `ainr_status_text()` text for -12 is now "filterbank tables missing, of another size or invalid".
+- **ABI.** Struct sizes, field order and offsets, and the value -12 are unchanged; only names changed. The table file name is unchanged: `fb_<sr>_<bands>.bin` (for example `fb_16000_24.bin`; a sample builds it as `fb_<cfg.sr>_<gi.n_bands>.bin`).
+- **Header guard.** `make -C stream/common check-public-headers` now also refuses the whole word `erb` (case-insensitive, between non-letters) in `ainr.h`, `aiaec.h`, `ainr_bridge.h`, `stream_run.h` and `stream_check.h`.
+- **Who must change.** SDK and sample code that sets `AinrConfig`, reads `gi.n_erb`, compares with `AINR_ERR_ERB_TABLES` or calls the loader uses the new names; a sample's loader call becomes `ainr_fb_file_load(path, gi.n_bins, gi.n_bands, fb_fwd, fb_inv)`. Everything inside `lib/` and `DFN2StreamConfig.erb_fwd` / `erb_inv` keep their names.
+
 ### 2026-12-05: DFN2 is two files, `dfn2_grid` and `dfn2_process`; SDK sources change
 
 - **`lib/ainr/dfn2`.** `dfn2_grid.{c,h}` hold configuration and contract: the grid, `DFN2ModelIoDescriptor` with `dfn2_model_io_descriptor_default()` / `_validate()`, `dfn2_model_io_layout_version()` with `DFN2_MODEL_IO_LAYOUT_VERSION_FULL` / `_MASK_ONLY`, and `dfn2_registration_check()`. `dfn2_process.{c,h}` hold everything at run time: the model state, the signal math, the model-I/O feature ring and state registration runtime (`dfn2_model_io_mem_size()`, `_init()`, `_push_features()`, `_validate_state()`, `_reset()`, `_state_generation()` and the rest) and the `dfn2_prepost_*` per-frame functions with `DFN2Model`. `dfn2_model_io.{c,h}` and `dfn2_prepost.{c,h}` no longer exist; an include of `dfn2_prepost.h` or `dfn2_model_io.h` becomes `dfn2_process.h` (which includes `dfn2_grid.h`). No function, type or macro is renamed, `DFN2_PREPOST_CARVE_VERSION` (15) and the layout versions (8, 9) are unchanged, and the audio output is bit-exact.
